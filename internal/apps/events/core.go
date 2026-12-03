@@ -102,6 +102,8 @@ type eventInput struct {
 	// RepeatDates is a pointer so update can tell "not sent" from "cleared" --
 	// an empty list is a real instruction, meaning "back to a one-off".
 	RepeatDates *[]string `json:"repeat_dates"`
+	AddDates    []string  `json:"add_dates"`
+	RemoveDates []string  `json:"remove_dates"`
 	// SkipDates is a pointer for the same reason: an empty list un-skips.
 	SkipDates *[]string `json:"skip_dates"`
 
@@ -238,8 +240,9 @@ func coreUpdate(ctx context.Context, caller *services.Caller, svc *Service, raw 
 		StartsAt: in.StartsAt, EndsAt: in.EndsAt, AllDay: in.AllDay,
 		Timezone: in.Timezone, RRule: in.RepeatRule,
 		RepeatDates: in.RepeatDates,
-		SkipDates:   in.SkipDates,
-		PriceCents:  in.PriceCents, ClearPrice: in.ClearPrice,
+		AddDates:    in.AddDates, RemoveDates: in.RemoveDates,
+		SkipDates:  in.SkipDates,
+		PriceCents: in.PriceCents, ClearPrice: in.ClearPrice,
 		Currency: in.Currency, Capacity: in.Capacity, ClearCapacity: in.ClearCapacity,
 		ExpectedAttendance: in.ExpectedAttendance,
 		RegistrationURL:    in.RegistrationURL,

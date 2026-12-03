@@ -182,6 +182,9 @@ type UpdateParams struct {
 	// not tell those apart, and "the caller omitted this" versus "the caller
 	// removed every date" are opposite intents.
 	RepeatDates *[]string
+	// AddDates and RemoveDates edit the date list in place, after RepeatDates.
+	AddDates    []string
+	RemoveDates []string
 	// SkipDates replaces the upcoming skip list. Nil leaves it alone; an empty
 	// slice un-skips everything still ahead. Past skips are kept either way,
 	// so the calendar's history does not grow back nights that never ran.
@@ -275,6 +278,9 @@ func (s *Service) Update(ctx context.Context, tenantID, id uuid.UUID, p UpdatePa
 		return nil, err
 	}
 	if err := applyRepeatDates(e, p); err != nil {
+		return nil, err
+	}
+	if err := applyDateEdits(e, p); err != nil {
 		return nil, err
 	}
 	if err := applySkipDates(e, p); err != nil {

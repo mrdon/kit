@@ -60,7 +60,13 @@ func parseDates(raw []string, loc *time.Location) ([]time.Time, error) {
 // duration from that pair, a wrong delta would resize the whole series, not
 // just its first date.
 func applyDates(e *Event, extra []time.Time) {
-	all := append([]time.Time{e.StartsAt}, extra...)
+	setDates(e, append([]time.Time{e.StartsAt}, extra...))
+}
+
+// setDates makes `all` the event's complete date list, start included. The
+// caller guarantees it is non-empty. Unlike applyDates it can drop the current
+// start, so the end shifts whichever way the start moves.
+func setDates(e *Event, all []time.Time) {
 	slices.SortFunc(all, func(a, b time.Time) int { return a.Compare(b) })
 	all = slices.CompactFunc(all, func(a, b time.Time) bool { return a.Equal(b) })
 

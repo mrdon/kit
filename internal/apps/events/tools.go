@@ -123,7 +123,14 @@ var eventsTools = []services.ToolMeta{
 				"Repeat rule (weekly or monthly, as in create_event), or empty to stop repeating."),
 			"repeat_dates": stringList(
 				"Replaces the whole list of extra dates. Pass the full list you want, not just additions; " +
-					"an empty list turns the event back into a one-off."),
+					"an empty list turns the event back into a one-off. To add or drop a few dates, use " +
+					"add_dates / remove_dates instead: they need no knowledge of the dates already there."),
+			"add_dates": stringList(
+				"Dates to add to this event's list, keeping every date it already has, e.g. ['2027-01-19']. " +
+					"A bare day takes the event's usual start time; give 'YYYY-MM-DD HH:MM' for a different one."),
+			"remove_dates": stringList(
+				"Days to take off this event's list, e.g. ['2027-02-02'], keeping the rest. Each must be a " +
+					"day the list holds. For a repeat rule, drop a night with skip_dates instead."),
 			"skip_dates": stringList(
 				"Days a repeating event does NOT happen, e.g. ['2026-12-24'] for no trivia on Christmas Eve. " +
 					"Replaces the whole list of upcoming skips, so pass every skip you want kept (get_event shows " +

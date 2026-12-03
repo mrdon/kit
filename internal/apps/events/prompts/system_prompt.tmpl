@@ -37,6 +37,9 @@ Other things worth knowing:
   produces a separate web address and a separate poster upload for each night,
   and the copies drift apart. The start date must itself fall on whatever
   pattern the rule describes.
+  When another night is booked for an existing series, add it with
+  `update_event` `add_dates` rather than cloning the event or resending
+  `repeat_dates`, which replaces the whole list.
   The exception is a run of genuinely *different* events — live music with a
   different band each week. Those each have their own name, description and
   promotion, so they stay separate events.
