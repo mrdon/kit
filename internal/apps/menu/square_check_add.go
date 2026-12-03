@@ -102,6 +102,7 @@ func (p *planner) createItem(b Beer) (sqAdd, bool) {
 			data[k] = v
 		}
 	}
+	stripCategoryOrdinals(data)
 	var vars []any
 	var sizes []string
 	for i, pr := range itemPours(b) {
@@ -124,6 +125,26 @@ func (p *planner) createItem(b Beer) (sqAdd, bool) {
 		Objects: []map[string]any{item},
 		Fresh:   b.Name,
 	}, true
+}
+
+// stripCategoryOrdinals keeps which categories a new item is in but drops
+// the template's place in each. An ordinal is an item's own slot in its
+// category, and Square refuses a second item claiming the same one
+// ("duplicate int value ... for attribute category_id"); without it Square
+// files the new item at the end.
+func stripCategoryOrdinals(data map[string]any) {
+	if cats, ok := data["categories"].([]any); ok {
+		refs := make([]any, 0, len(cats))
+		for _, c := range cats {
+			if m, ok := c.(map[string]any); ok {
+				refs = append(refs, map[string]any{"id": m["id"]})
+			}
+		}
+		data["categories"] = refs
+	}
+	if rc, ok := data["reporting_category"].(map[string]any); ok {
+		data["reporting_category"] = map[string]any{"id": rc["id"]}
+	}
 }
 
 // abbreviation is the two letters on a register button, as the house writes

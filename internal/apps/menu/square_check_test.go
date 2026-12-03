@@ -345,3 +345,38 @@ func TestPlanSquareGlassCapByABV(t *testing.T) {
 		t.Errorf("notices = %s", got)
 	}
 }
+
+// A new item joins its template's categories but not at the template's own
+// slot in each: Square refuses two items with the same category ordinal.
+func TestPlanSquareNewItemDropsCategoryOrdinals(t *testing.T) {
+	tpl := graviton()
+	data := obj(tpl.Raw, "item_data")
+	data["categories"] = []any{
+		map[string]any{"id": "CAT", "ordinal": float64(-2251799713021952)},
+		map[string]any{"id": "NA", "ordinal": float64(-2251799679467520)},
+	}
+	data["reporting_category"] = map[string]any{"id": "CAT", "ordinal": float64(-2251799713021952)}
+	tpl = parseSqItem(tpl.Raw)
+
+	p := planSquare([]Beer{soda("Graviton Grapefruit Soda"), soda("Punch Out Soda")},
+		sqCatalog{Items: []sqItem{tpl}}, map[string]bool{})
+	if len(p.Adds) != 1 {
+		t.Fatalf("want one create, got:\n%s", summaries(p))
+	}
+	got := obj(p.Adds[0].Objects[0], "item_data")
+	cats := got["categories"].([]any)
+	if len(cats) != 2 {
+		t.Fatalf("categories = %v, want both of the template's", cats)
+	}
+	for _, c := range cats {
+		if _, has := c.(map[string]any)["ordinal"]; has {
+			t.Errorf("category %v kept the template's ordinal", c)
+		}
+	}
+	if rc := got["reporting_category"].(map[string]any); rc["id"] != "CAT" || rc["ordinal"] != nil {
+		t.Errorf("reporting_category = %v, want CAT with no ordinal", rc)
+	}
+	if _, has := obj(tpl.Raw, "item_data")["categories"].([]any)[0].(map[string]any)["ordinal"]; !has {
+		t.Error("the template's own categories were changed")
+	}
+}
