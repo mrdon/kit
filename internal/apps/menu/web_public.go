@@ -208,7 +208,8 @@ func (a *App) eventStamp(ctx context.Context, tenantID uuid.UUID, row *BoardRow,
 // every poll.
 func (a *App) expandPanels(ctx context.Context, tenantID uuid.UUID, b *Board, assets map[string]string) string {
 	b.Panels = expandSpotlight(b.Panels, b.Taps)
-	return a.applyEventPanels(ctx, tenantID, b, assets)
+	a.applyToGoPanels(ctx, tenantID, b, assets)
+	return eventVersion(toGoStamp(b.Panels), a.applyEventPanels(ctx, tenantID, b, assets))
 }
 
 // glutenReducedFor loads the gluten reduced list for the wall. A failure to

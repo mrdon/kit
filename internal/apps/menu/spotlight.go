@@ -32,6 +32,12 @@ type SpotlightBeer struct {
 const spotlightBlurbMax = 160
 
 func (p *Panel) validateSpotlight(i int) error {
+	if p.Source == SourceToGo {
+		if len(p.Beers) > 0 {
+			return fmt.Errorf("%w: spotlight panel %d follows Square, so it takes no beers", ErrPayloadInvalid, i+1)
+		}
+		return nil
+	}
 	if len(p.Beers) == 0 {
 		return fmt.Errorf("%w: spotlight panel %d has no beers", ErrPayloadInvalid, i+1)
 	}
@@ -58,7 +64,7 @@ func (p *Panel) validateSpotlight(i int) error {
 func expandSpotlight(panels []Panel, taps []Tap) []Panel {
 	out := make([]Panel, 0, len(panels))
 	for i, p := range panels {
-		if p.Kind != PanelSpotlight {
+		if p.Kind != PanelSpotlight || p.Source == SourceToGo {
 			out = append(out, p)
 			continue
 		}

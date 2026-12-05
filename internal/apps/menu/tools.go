@@ -72,7 +72,11 @@ func toolMetas() []services.ToolMeta {
 				"the rail short. A spotlight panel takes `beers`, a list of {name, image, alt, " +
 				"blurb (at most 160 characters)}: the wall shows only those on tap, one per " +
 				"pass in one slot, with style and ABV from the tap list; name must match the " +
-				"tap list's. An image is 'asset:<key>' from set_menu_asset. NEVER write a " +
+				"tap list's. A spotlight with `source` 'square:togo' and no beers fills itself " +
+				"from Square's Online Shop (bottles, cans, crowlers, growlers, kegs): each " +
+				"item with a photo and something buyable today, with Square's photo, " +
+				"description and price, crowlers and kegs counting only beers on tap. " +
+				"An image is 'asset:<key>' from set_menu_asset. NEVER write a " +
 				"one-off calendar date into a panel: stored text does not expire, so a date " +
 				"typed here is still on the wall long after the event; mark the event " +
 				"featured instead. Recurring wording " +

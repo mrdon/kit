@@ -74,11 +74,13 @@ func (p *Panel) validateEvents(i int) error {
 		want = PanelAgenda
 	case p.Source == SourceFeatured:
 		want = PanelPoster
+	case p.Source == SourceToGo:
+		want = PanelSpotlight
 	case strings.HasPrefix(p.Source, SourceLabel) && len(p.Source) > len(SourceLabel):
 		want = PanelCTA
 	default:
-		return fmt.Errorf("%w: panel %d has unknown source %q (want %s, %s, %s, %s or %s<label>)",
-			ErrPayloadInvalid, i+1, p.Source, SourceUpcoming, SourceTonight, SourceWeekly, SourceFeatured, SourceLabel)
+		return fmt.Errorf("%w: panel %d has unknown source %q (want %s, %s, %s, %s, %s or %s<label>)",
+			ErrPayloadInvalid, i+1, p.Source, SourceUpcoming, SourceTonight, SourceWeekly, SourceFeatured, SourceToGo, SourceLabel)
 	}
 	if p.Kind != want {
 		return fmt.Errorf("%w: panel %d source %q needs kind %q", ErrPayloadInvalid, i+1, p.Source, want)
