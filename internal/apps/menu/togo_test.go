@@ -41,7 +41,7 @@ func toGoFixture() []square.ShopSection {
 }
 
 func TestExpandToGoShowsWhatCanGoHomeToday(t *testing.T) {
-	taps := []Tap{{Name: "Little Dipper"}, {Name: "Wicked Nebula"}}
+	taps := []Tap{{Name: "Little Dipper", ABV: "4%"}, {Name: "Wicked Nebula", ABV: "6.5%"}}
 	panels := []Panel{
 		{Kind: PanelPoster, Image: "asset:x"},
 		{Kind: PanelSpotlight, Label: "To go", Source: SourceToGo},
