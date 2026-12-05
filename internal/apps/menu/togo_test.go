@@ -72,6 +72,14 @@ func TestExpandToGoShowsWhatCanGoHomeToday(t *testing.T) {
 	}
 }
 
+func TestToGoDetailSaysSodaForASodaCrowler(t *testing.T) {
+	taps := []Tap{{Name: "Punch Out Soda"}, {Name: "Little Dipper", ABV: "4%"}}
+	it := square.ShopItem{Variations: []square.ShopVariation{{Name: "Punch Out Soda", PriceCents: 800}}}
+	if got, _ := toGoDetail(it, taps, time.Now()); got != "Any soda on tap · $8" {
+		t.Errorf("soda crowler = %q", got)
+	}
+}
+
 func TestToGoDetailCountsARunningSale(t *testing.T) {
 	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
 	it := square.ShopItem{Variations: []square.ShopVariation{{Name: "750ml Bottle", PriceCents: 2200,

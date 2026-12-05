@@ -84,7 +84,8 @@ func isToGoSection(name string) bool {
 //
 // An item with a variation per beer (a crowler, a keg) counts only the beers
 // on tap: the rest are listed for the shop but cannot be filled today. It
-// reads "Any beer on tap · from $10". Anything else is packaged, and reads as
+// reads "Any beer on tap · from $10", or "Any soda on tap" for one that fills
+// only sodas. Anything else is packaged, and reads as
 // its size and price: "750ml Bottle · $22".
 func toGoDetail(it square.ShopItem, taps []Tap, now time.Time) (string, bool) {
 	// Square marks a variation named after one of our beers with that
@@ -97,13 +98,16 @@ func toGoDetail(it square.ShopItem, taps []Tap, now time.Time) (string, bool) {
 		}
 	}
 	var buyable []square.ShopVariation
+	soda := true // every drink it fills is a soda, which has no ABV, as isSoda reads it
 	for _, v := range it.Variations {
 		if v.SoldOut || v.PriceCents < 0 {
 			continue
 		}
-		if _, onTap := findTap(taps, v.Name); perBeer && !onTap {
+		tap, onTap := findTap(taps, v.Name)
+		if perBeer && !onTap {
 			continue
 		}
+		soda = soda && onTap && strings.TrimSpace(tap.ABV) == ""
 		buyable = append(buyable, v)
 	}
 	if len(buyable) == 0 {
@@ -113,6 +117,9 @@ func toGoDetail(it square.ShopItem, taps []Tap, now time.Time) (string, bool) {
 	price := shortPrice(dollars(low))
 	if low != high {
 		price = "from " + price
+	}
+	if perBeer && soda {
+		return "Any soda on tap · " + price, true
 	}
 	if perBeer {
 		return "Any beer on tap · " + price, true
