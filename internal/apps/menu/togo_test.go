@@ -47,7 +47,9 @@ func TestExpandToGoShowsWhatCanGoHomeToday(t *testing.T) {
 		{Kind: PanelSpotlight, Label: "To go", Source: SourceToGo},
 	}
 
-	got := expandToGo(panels, toGoFixture(), taps, time.Now())
+	photos := map[string]string{"bottle": "data:image/jpeg;base64,x", "gone": "data:image/jpeg;base64,x",
+		"crowler": "data:image/jpeg;base64,x", "hat": "data:image/jpeg;base64,x"}
+	got := expandToGo(panels, toGoFixture(), photos, taps, time.Now())
 
 	if len(got) != 3 {
 		t.Fatalf("got %d panels, want the poster, the bottle and the crowler: %+v", len(got), got)
@@ -67,8 +69,14 @@ func TestExpandToGoShowsWhatCanGoHomeToday(t *testing.T) {
 	// Nothing on tap and the bottle sold out too: the panel is gone.
 	shop := toGoFixture()
 	shop[0].Items[0].Variations[0].SoldOut = true
-	if got := expandToGo(panels, shop, nil, time.Now()); len(got) != 1 {
+	if got := expandToGo(panels, shop, photos, nil, time.Now()); len(got) != 1 {
 		t.Errorf("empty to-go panel left %d panels", len(got))
+	}
+
+	// A photo that did not load, or was refused, takes its item off.
+	delete(photos, "crowler")
+	if got := expandToGo(panels, toGoFixture(), photos, taps, time.Now()); len(got) != 2 {
+		t.Errorf("item with no usable photo still shown: %d panels", len(got))
 	}
 }
 
@@ -182,7 +190,7 @@ func TestShrinkJPEGFitsTheLongEdge(t *testing.T) {
 	if err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 1440, 2880))); err != nil {
 		t.Fatal(err)
 	}
-	out, err := shrinkJPEG(buf.Bytes(), 720)
+	out, err := shrinkJPEG(buf.Bytes(), 720, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,6 +200,24 @@ func TestShrinkJPEGFitsTheLongEdge(t *testing.T) {
 	}
 	if b := img.Bounds(); b.Dx() != 360 || b.Dy() != 720 {
 		t.Errorf("shrunk to %dx%d, want 360x720", b.Dx(), b.Dy())
+	}
+}
+
+func TestGoodPhotoRefusesSmallAndStretched(t *testing.T) {
+	for _, c := range []struct {
+		w, h int
+		ok   bool
+	}{
+		{1400, 933, true},  // a landscape six-pack
+		{933, 1400, true},  // a bottle
+		{600, 400, true},   // just big enough
+		{300, 450, false},  // a thumbnail
+		{2400, 800, false}, // a banner
+		{500, 1500, false}, // too tall
+	} {
+		if err := goodPhoto(c.w, c.h); (err == nil) != c.ok {
+			t.Errorf("goodPhoto(%d, %d) = %v, want ok=%v", c.w, c.h, err, c.ok)
+		}
 	}
 }
 

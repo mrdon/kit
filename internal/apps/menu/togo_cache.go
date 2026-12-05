@@ -39,6 +39,12 @@ const (
 	toGoStale    = 6 * time.Hour
 	toGoTimeout  = 20 * time.Second
 	toGoPhotoMax = 720 // px on the long edge, about twice the panel's width
+	// A photo smaller than this looks soft on the wall, and one more than
+	// toGoPhotoRatio times as long as it is wide loses most of itself to the
+	// panel's crop. Either way the item is left off rather than shown badly.
+	toGoPhotoMinLong  = 600
+	toGoPhotoMinShort = 400
+	toGoPhotoRatio    = 2.0
 )
 
 // toGoShopData is one tenant's shop as of one read.
@@ -129,7 +135,7 @@ func (c *toGoCache) shrink(ctx context.Context, url string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	small, err := shrinkJPEG(raw, toGoPhotoMax)
+	small, err := shrinkJPEG(raw, toGoPhotoMax, goodPhoto)
 	if err != nil {
 		return "", err
 	}
@@ -171,9 +177,22 @@ func fetchPhoto(ctx context.Context, url string) ([]byte, error) {
 	return raw, nil
 }
 
+// goodPhoto refuses a photo too small or too stretched for the panel.
+func goodPhoto(w, h int) error {
+	long, short := max(w, h), min(w, h)
+	switch {
+	case long < toGoPhotoMinLong || short < toGoPhotoMinShort:
+		return fmt.Errorf("photo is %dx%d, under the %dx%d the wall needs", w, h, toGoPhotoMinLong, toGoPhotoMinShort)
+	case float64(long)/float64(short) > toGoPhotoRatio:
+		return fmt.Errorf("photo is %dx%d, too stretched for the panel", w, h)
+	}
+	return nil
+}
+
 // shrinkJPEG fits an image within maxDim on its long edge, never enlarging
-// it, and re-encodes it as JPEG.
-func shrinkJPEG(raw []byte, maxDim int) ([]byte, error) {
+// it, and re-encodes it as JPEG. check, when set, can refuse the photo on
+// its original size.
+func shrinkJPEG(raw []byte, maxDim int, check func(w, h int) error) ([]byte, error) {
 	src, _, err := image.Decode(bytes.NewReader(raw))
 	if err != nil {
 		return nil, fmt.Errorf("decoding photo: %w", err)
@@ -182,6 +201,11 @@ func shrinkJPEG(raw []byte, maxDim int) ([]byte, error) {
 	w, h := b.Dx(), b.Dy()
 	if w == 0 || h == 0 {
 		return nil, errors.New("photo has a zero dimension")
+	}
+	if check != nil {
+		if err := check(w, h); err != nil {
+			return nil, err
+		}
 	}
 	out := image.Image(src)
 	if long := max(w, h); long > maxDim {

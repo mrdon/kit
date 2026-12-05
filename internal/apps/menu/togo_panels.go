@@ -34,7 +34,11 @@ const squareImageAsset = "square-image:"
 // expandToGo turns each to-go panel into one spotlight panel per item worth
 // showing, all in one group so they share a slot. With nothing to show the
 // panel is gone for now, like a spotlight with nothing pouring.
-func expandToGo(panels []Panel, sections []square.ShopSection, taps []Tap, now time.Time) []Panel {
+//
+// photos holds the items whose photo loaded and passed goodPhoto. An item
+// without one is left out: the card is a photo with a caption, and a caption
+// alone on the wall reads as broken.
+func expandToGo(panels []Panel, sections []square.ShopSection, photos map[string]string, taps []Tap, now time.Time) []Panel {
 	out := make([]Panel, 0, len(panels))
 	for i, p := range panels {
 		if p.Source != SourceToGo {
@@ -51,7 +55,7 @@ func expandToGo(panels []Panel, sections []square.ShopSection, taps []Tap, now t
 			}
 			for _, it := range sec.Items {
 				detail, ok := toGoDetail(it, taps, now)
-				if !ok || it.ImageURL == "" {
+				if !ok || photos[it.ID] == "" {
 					continue
 				}
 				out = append(out, Panel{
@@ -186,10 +190,10 @@ func (a *App) applyToGoPanels(ctx context.Context, tenantID uuid.UUID, b *Board,
 	}
 	shop, err := toGoShop.get(ctx, tenantID, func() *time.Location { return a.tenantLocation(ctx, tenantID) })
 	if err != nil {
-		b.Panels = expandToGo(b.Panels, nil, b.Taps, timeNow())
+		b.Panels = expandToGo(b.Panels, nil, nil, b.Taps, timeNow())
 		return
 	}
-	b.Panels = expandToGo(b.Panels, shop.sections, b.Taps, timeNow())
+	b.Panels = expandToGo(b.Panels, shop.sections, shop.images, b.Taps, timeNow())
 	if assets == nil {
 		return
 	}
