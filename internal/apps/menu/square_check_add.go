@@ -47,6 +47,12 @@ func newVariation(it sqItem, id, itemID, name string, cents int) map[string]any 
 	return out
 }
 
+// tracksStock reports a variation Square counts stock of, so one that
+// needs a count before it can be sold.
+func tracksStock(v map[string]any) bool {
+	return obj(v, "item_variation_data")["track_inventory"] == true
+}
+
 func nextOrdinal(it sqItem) int {
 	n := len(it.Vars)
 	for _, v := range it.Vars {

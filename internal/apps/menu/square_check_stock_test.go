@@ -102,3 +102,15 @@ func TestPlanSquareCrowlerKeptWithoutOwnSize(t *testing.T) {
 		t.Fatalf("want Little Dipper counted in and Snickers Tsar deleted, got %v", got)
 	}
 }
+
+// A size added from a card copies the item's stock tracking, and a tracked
+// one is the kind addSize counts in, so a new keg does not start sold out.
+func TestNewSizeTracksStockLikeItsItem(t *testing.T) {
+	kegs := rawItem("KEG", sixtelItem, trackedVar("KEG-T", "Tsar Bomba", 14500))
+	if !tracksStock(newVariation(kegs, "#size", kegs.ID, "Peppermint Tsar Bomba", 17500)) {
+		t.Fatal("a new sixtel should track stock, so addSize counts it in")
+	}
+	if tracksStock(newVariation(littleDipper(), "#size", "LD", "9oz", 500)) {
+		t.Fatal("a new draft pour should not track stock")
+	}
+}

@@ -183,10 +183,21 @@ func addSize(ctx context.Context, client *square.Client, f sqFix) (string, error
 			return fmt.Sprintf("%s already has a %s.", it.Name, f.Name), nil
 		}
 		v := newVariation(it, "#size", it.ID, f.Name, f.Cents)
-		if _, err := client.BatchUpsertCatalog(ctx, uuid.NewString(), []map[string]any{v}); err != nil {
+		ids, err := client.BatchUpsertCatalog(ctx, uuid.NewString(), []map[string]any{v})
+		if err != nil {
 			return "", fmt.Errorf("adding %s to %s: %w", f.Name, it.Name, err)
 		}
-		return fmt.Sprintf("Added %s to %s at %s.", f.Name, it.Name, dollars(f.Cents)), nil
+		msg := fmt.Sprintf("Added %s to %s at %s.", f.Name, it.Name, dollars(f.Cents))
+		if !tracksStock(v) {
+			return msg, nil
+		}
+		// A new stock-tracked size starts at 0, which Square shows as sold
+		// out, so it is counted in the way a check-added listing is.
+		st := &stocker{client: client}
+		if err := st.set(ctx, ids["#size"], inStock); err != nil {
+			return msg + " It is not counted in, so it shows sold out: " + err.Error(), nil
+		}
+		return msg, nil
 	}
 	return "", fmt.Errorf("%w: no item %s in Square any more", ErrPayloadInvalid, f.ObjectID)
 }
