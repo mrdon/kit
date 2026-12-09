@@ -41,7 +41,13 @@ const (
 	screenSpotlightMax = 5
 	// screenAlsoMax keeps the Tonight slide's strip to what fits under it.
 	screenAlsoMax = 4
-	screenSoonMax = 7
+	// screenOverviewMax is the grid: six posters is what reads from the bar.
+	screenOverviewMax = 6
+	// screenSoonMax caps coming soon, which fills a grid when it can.
+	screenSoonMax = 6
+	// screenGridMin is the fewest posters worth a grid. Below it a grid is
+	// two lonely cards, and each gets a slide of its own instead.
+	screenGridMin = 3
 )
 
 // screenCard is one event as a slide shows it.
@@ -98,10 +104,16 @@ type screenAlso struct {
 	Time  string
 }
 
-// screenSlide is one stop in the loop. Spot indexes Spotlight.
+// screenSlide is one stop in the loop. A "spot" slide shows one card, with a
+// pager across its run; a "grid" slide shows several as posters.
 type screenSlide struct {
-	Kind string // "tonight", "week", "spot", "soon"
-	Spot int
+	Kind   string // "tonight", "week", "grid", "spot"
+	Spot   int
+	Card   *screenCard
+	PagerN int
+	Cards  []screenCard
+	Kicker string
+	Title  string
 }
 
 // Screen is everything the slideshow shows. Its JSON form -- posters as ids,
@@ -113,6 +125,7 @@ type Screen struct {
 	Today     string // the local date, so the stamp rolls over at midnight
 	Tonight   *screenTonight
 	Week      []screenDay
+	Overview  []screenCard
 	Spotlight []screenCard
 	Soon      []screenCard
 	Loop      []screenSlide
@@ -150,13 +163,16 @@ func (a *App) buildScreen(ctx context.Context, tenant *models.Tenant) (*Screen, 
 // composeScreen is the pure half of buildScreen, split out so the selection
 // rules can be tested without a database.
 //
-// The loop is mostly one event per slide, with the two slides people look up
-// for -- what is on tonight, and this week -- coming round twice each, with
-// the spotlights A to E between them:
+// The loop is mostly one event per slide. Tonight comes round twice, with the
+// week list once and the poster grid once, and the spotlights A to E and up
+// to three coming-soon nights S between them:
 //
-//	Tonight, A, B, This week, C, Tonight, D, E, This week, Coming soon
+//	Tonight, A, B, This week, C, Tonight, D, E, What's on, Coming soon
 //
-// Anything with nothing to show is left out rather than padded.
+// What's on and Coming soon are poster grids when they have screenGridMin
+// posters or more; below that, What's on is left to the spotlights and each
+// coming-soon night gets a slide of its own. Anything with nothing to show is
+// left out rather than padded.
 func composeScreen(events []Event, now time.Time, venue, site string) *Screen {
 	today := dayStart(now)
 	weekEnd := today.AddDate(0, 0, screenWeekDays)
@@ -164,6 +180,7 @@ func composeScreen(events []Event, now time.Time, venue, site string) *Screen {
 	s := &Screen{Venue: venue, Site: site, Today: today.Format("2006-01-02")}
 	s.Tonight = screenTonightFor(events, now)
 	s.Week = screenWeek(events, now)
+	s.Overview = overviewCards(events, now, today.AddDate(0, 0, screenHorizonDays))
 	taken := map[string]bool{}
 	if s.Tonight != nil && s.Tonight.Main != nil {
 		taken[s.Tonight.Main.EventID] = true
@@ -176,7 +193,8 @@ func composeScreen(events []Event, now time.Time, venue, site string) *Screen {
 		spotlit[c.EventID+c.Date] = true
 	}
 	for _, c := range soonCards(events, now, weekEnd, today.AddDate(0, 0, screenSoonDays)) {
-		if !spotlit[c.EventID+c.Date] {
+		if !spotlit[c.EventID+c.Date] && len(s.Soon) < screenSoonMax {
+			c.Kicker = "Coming soon"
 			s.Soon = append(s.Soon, c)
 		}
 	}
@@ -192,22 +210,51 @@ func screenLoop(s *Screen) []screenSlide {
 			loop = append(loop, screenSlide{Kind: kind})
 		}
 	}
-	spots := func(from, to int) {
-		for i := from; i < min(to, len(s.Spotlight)); i++ {
-			loop = append(loop, screenSlide{Kind: "spot", Spot: i})
+	cards := func(list []screenCard, from, to int) {
+		for i := from; i < min(to, len(list)); i++ {
+			loop = append(loop, screenSlide{Kind: "spot", Spot: i, Card: &list[i], PagerN: len(list)})
 		}
 	}
+	grid := func(list []screenCard, kicker, title string) {
+		loop = append(loop, screenSlide{Kind: "grid", Cards: list, Kicker: kicker, Title: title})
+	}
 	add("tonight", s.Tonight != nil)
-	spots(0, 2)
+	cards(s.Spotlight, 0, 2)
 	add("week", len(s.Week) > 0)
 	if len(s.Spotlight) > 2 {
-		spots(2, 3)
+		cards(s.Spotlight, 2, 3)
 		add("tonight", s.Tonight != nil)
-		spots(3, 5)
-		add("week", len(s.Week) > 0)
+		cards(s.Spotlight, 3, 5)
 	}
-	add("soon", len(s.Soon) > 0)
+	if len(s.Overview) >= screenGridMin {
+		grid(s.Overview, "Coming up", "What's on")
+	}
+	if len(s.Soon) >= screenGridMin {
+		grid(s.Soon, "Save the date", "Coming soon")
+	} else {
+		cards(s.Soon, 0, len(s.Soon))
+	}
 	return loop
+}
+
+// overviewCards is the poster grid: one card per event at its next night,
+// soonest first. One card per event, not per night: weekly trivia is one
+// thing that is on, and eight copies of it would push everything else off.
+// Standing offers are left to the week slide, so they never crowd out the
+// nights people plan around.
+func overviewCards(events []Event, now, horizon time.Time) []screenCard {
+	var out []screenCard
+	for i := range events {
+		e := &events[i]
+		if !e.IsPubliclyVisible() || e.IsStandingOffer() {
+			continue
+		}
+		if occ := nextOccurrence(e, now, horizon); occ != nil {
+			out = append(out, newScreenCard(e, occ.Start.In(now.Location()), now))
+		}
+	}
+	slices.SortStableFunc(out, func(a, b screenCard) int { return a.at.Compare(b.at) })
+	return out[:min(len(out), screenOverviewMax)]
 }
 
 // screenTonightFor is today's slide while anything is left on today, and

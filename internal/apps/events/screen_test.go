@@ -113,7 +113,11 @@ func TestComposeScreenSortsEventsOntoTheRightSlides(t *testing.T) {
 			t.Fatal("a private booking reached the wall")
 		}
 	}
-	if got, want := loopKinds(s), "tonight,spot0,spot1,week,soon"; got != want {
+	// Four posters make the grid; one coming-soon night gets its own slide.
+	if got, want := titles(s.Overview), "Trivia,Bike Night,Anniversary Party,Harvest Fest"; got != want {
+		t.Errorf("overview = %s, want %s", got, want)
+	}
+	if got, want := loopKinds(s), "tonight,spot0,spot1,week,grid,spot0"; got != want {
 		t.Errorf("loop = %s, want %s", got, want)
 	}
 }
@@ -163,7 +167,7 @@ func TestComposeScreenLoopsTonightAndWeekTwice(t *testing.T) {
 	if got := s.Spotlight[0].Kicker; got != "Every week" {
 		t.Errorf("guesstronauts kicker = %q", got)
 	}
-	if got, want := loopKinds(s), "tonight,spot0,spot1,week,spot2,tonight,spot3,spot4,week"; got != want {
+	if got, want := loopKinds(s), "tonight,spot0,spot1,week,spot2,tonight,spot3,spot4,grid"; got != want {
 		t.Errorf("loop = %s, want %s", got, want)
 	}
 
@@ -245,6 +249,7 @@ func TestRenderScreen(t *testing.T) {
 	poster := uuid.New()
 	events := []Event{
 		screenEvent("Bike Night <b>", time.Date(2026, 8, 7, 18, 0, 0, 0, loc)),
+		screenEvent("Quiz", time.Date(2026, 8, 8, 18, 0, 0, 0, loc)),
 		screenEvent("Anniversary", time.Date(2026, 8, 22, 14, 0, 0, 0, loc), func(e *Event) {
 			e.Prominence = ProminenceFeatured
 			e.HeroAttachmentID = &poster
@@ -262,7 +267,7 @@ func TestRenderScreen(t *testing.T) {
 		`data-version="v1"`,
 		`Bike Night &lt;b&gt;`,
 		`src="data:image/jpeg;base64,AAAA"`,
-		`class="s s-week"`, `class="s s-feature kb-a"`,
+		`class="s s-week"`, `class="s s-feature kb-a"`, `class="s s-overview"`,
 		`data-auto-animate`,
 		`style="--i: 2"`,
 		`Reveal.initialize`,
@@ -381,5 +386,10 @@ func TestComposeScreenListsEachSetDateInComingSoon(t *testing.T) {
 	}
 	if got := titles(s.Spotlight); got != "Battles & Brews" {
 		t.Errorf("spotlight = %s, want this week's night only", got)
+	}
+	// Three coming-soon nights are enough for a grid of their own.
+	last := s.Loop[len(s.Loop)-1]
+	if last.Kind != "grid" || last.Title != "Coming soon" || len(last.Cards) != 3 {
+		t.Errorf("last slide = %s %q with %d cards, want the coming-soon grid", last.Kind, last.Title, len(last.Cards))
 	}
 }

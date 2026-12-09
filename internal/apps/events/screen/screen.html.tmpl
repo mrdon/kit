@@ -22,7 +22,6 @@
 <div class="reveal" data-version="{{ .Version }}">
 <div class="slides">
 
-{{- $n := len .Spotlight }}
 {{- range .Loop }}
 
 {{- if eq .Kind "tonight" }}
@@ -100,9 +99,32 @@
   </ol>
 </section>
 
-{{- else if eq .Kind "spot" }}
+{{- else if eq .Kind "grid" }}
+<section class="s s-overview" data-dwell="16000">
+  {{ template "chrome" $ }}
+  <div class="s-head">
+    <p class="kicker" data-in style="--i: 0">{{ .Kicker }}</p>
+    <h1 class="title" data-in style="--i: 1">{{ .Title }}</h1>
+  </div>
+  <div class="grid grid-{{ len .Cards }}">
+    {{- range $i, $c := .Cards }}
+    <article class="card{{ if $c.Featured }} is-featured{{ end }}" data-in style="--i: {{ plus $i 2 }}">
+      {{- with index $.Posters $c.PosterID }}
+      <div class="card-art"><img src="{{ . }}" alt=""></div>
+      {{- else }}
+      <div class="card-art card-date"><span>{{ $c.Month }}</span><b>{{ $c.DayNum }}</b></div>
+      {{- end }}
+      <p class="card-when"><em>{{ $c.Relative }}</em>{{ $c.Date }}{{ with $c.Time }} &middot; {{ . }}{{ end }}</p>
+      <h2 class="card-title">{{ $c.Title }}</h2>
+    </article>
+    {{- end }}
+  </div>
+</section>
+
+{{- else }}
 {{- $i := .Spot }}
-{{- with index $.Spotlight .Spot }}
+{{- $pn := .PagerN }}
+{{- with .Card }}
 <!-- Back-to-back spotlights auto-animate into each other: the kicker and the
      pager are matched by data-id and hold still while the event changes
      around them, so a run of them reads as one segment. -->
@@ -120,8 +142,8 @@
       {{- with .Summary }}
       <p class="feat-summary" data-in style="--i: 4">{{ . }}</p>
       {{- end }}
-      {{- if gt $n 1 }}
-      <div class="pager" data-id="feat-pager">{{ range $j := seq $n }}<i class="{{ if eq $j $i }}on{{ end }}"></i>{{ end }}</div>
+      {{- if gt $pn 1 }}
+      <div class="pager" data-id="feat-pager">{{ range $j := seq $pn }}<i class="{{ if eq $j $i }}on{{ end }}"></i>{{ end }}</div>
       {{- end }}
     </div>
     <div class="feat-art" data-in style="--i: 1">
@@ -135,26 +157,6 @@
 </section>
 {{- end }}
 
-{{- else if eq .Kind "soon" }}
-<section class="s s-soon" data-dwell="14000" data-transition="slide-in fade-out">
-  {{ template "chrome" $ }}
-  <div class="s-head">
-    <p class="kicker" data-in style="--i: 0">Save the date</p>
-    <h1 class="title" data-in style="--i: 1">Coming soon</h1>
-  </div>
-  <ul class="soon">
-    {{- range $i, $c := $.Soon }}
-    <li class="soon-row{{ if $c.Featured }} is-featured{{ end }}" data-in style="--i: {{ plus $i 2 }}">
-      <div class="soon-date"><span>{{ $c.Month }}</span><b>{{ $c.DayNum }}</b></div>
-      <div class="soon-what">
-        <p class="soon-title">{{ $c.Title }}</p>
-        <p class="soon-meta">{{ $c.Day }}{{ with $c.Time }} &middot; {{ . }}{{ end }}{{ if and $c.Offsite $c.Location }} &middot; at {{ $c.Location }}{{ end }}</p>
-      </div>
-      <p class="soon-rel">{{ $c.Relative }}</p>
-    </li>
-    {{- end }}
-  </ul>
-</section>
 {{- end }}
 {{- end }}
 
