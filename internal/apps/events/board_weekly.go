@@ -79,6 +79,23 @@ func everyDays(days []time.Weekday) string {
 	for i, d := range days {
 		names[i] = d.String()[:3]
 	}
+	return joinEvery(names)
+}
+
+// everyDaysLong is everyDays with the names in full, for a screen that has
+// the room: "Every Wednesday", "Every Monday & Tuesday".
+func everyDaysLong(days []time.Weekday) string {
+	if len(days) == 0 {
+		return ""
+	}
+	names := make([]string, len(days))
+	for i, d := range days {
+		names[i] = d.String()
+	}
+	return joinEvery(names)
+}
+
+func joinEvery(names []string) string {
 	if len(names) == 1 {
 		return "Every " + names[0]
 	}

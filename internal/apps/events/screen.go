@@ -26,18 +26,22 @@ import (
 // website.
 
 const (
-	// screenHorizonDays is how far ahead anything on the screen reaches. The
-	// big-events slide is the one that looks furthest, because a featured
-	// night is announced well before it is on the week slide.
+	// screenHorizonDays is how far ahead anything on the screen reaches. A
+	// featured night is the one that looks furthest, because it is announced
+	// well before it is on the week slide.
 	screenHorizonDays = 90
 	// screenSoonDays bounds the coming-soon list. Past six weeks a date is a
-	// save-the-date, and those are what the featured slides are for.
+	// save-the-date, and those are what the featured spotlights are for.
 	screenSoonDays = 45
 	screenWeekDays = 7
 
-	screenOverviewMax = 6
-	screenFeaturedMax = 3
-	screenSoonMax     = 7
+	// screenSpotlightMax caps the one-event slides. Each costs the loop about
+	// as long as the Tonight and week slides it sits between, and past five
+	// the wait to see either of those again is longer than a glance up.
+	screenSpotlightMax = 5
+	// screenAlsoMax keeps the Tonight slide's strip to what fits under it.
+	screenAlsoMax = 4
+	screenSoonMax = 7
 )
 
 // screenCard is one event as a slide shows it.
@@ -55,6 +59,8 @@ type screenCard struct {
 	Long     string // "Saturday, October 11"
 	Time     string // "6pm"; empty for all-day
 	Relative string // "Tonight", "Tomorrow", "In 15 days"
+	Every    string // "Every Wednesday" for a weekly night, else empty
+	Kicker   string // the spotlight's heading: "Big nights ahead", "Every week"
 	PosterID string
 
 	posterID *uuid.UUID
@@ -78,22 +84,43 @@ type screenDay struct {
 	posterID *uuid.UUID
 }
 
+// screenTonight is the Tonight slide: the day's main event, if it has one,
+// and a strip of everything else on that day that is not over yet.
+type screenTonight struct {
+	Label string // "Tonight", "Today" or "Tomorrow"
+	Main  *screenCard
+	Also  []screenAlso
+}
+
+// screenAlso is one line of the Tonight strip.
+type screenAlso struct {
+	Title string
+	Time  string
+}
+
+// screenSlide is one stop in the loop. Spot indexes Spotlight.
+type screenSlide struct {
+	Kind string // "tonight", "week", "spot", "soon"
+	Spot int
+}
+
 // Screen is everything the slideshow shows. Its JSON form -- posters as ids,
 // not bytes -- is what the version stamp hashes, so the fields a slide renders
 // must all be exported.
 type Screen struct {
-	Venue    string
-	Site     string
-	Today    string // the local date, so the stamp rolls over at midnight
-	Overview []screenCard
-	Week     []screenDay
-	Featured []screenCard
-	Soon     []screenCard
+	Venue     string
+	Site      string
+	Today     string // the local date, so the stamp rolls over at midnight
+	Tonight   *screenTonight
+	Week      []screenDay
+	Spotlight []screenCard
+	Soon      []screenCard
+	Loop      []screenSlide
 }
 
 // Empty reports whether there is nothing at all to show.
 func (s *Screen) Empty() bool {
-	return len(s.Overview) == 0 && len(s.Week) == 0 && len(s.Featured) == 0 && len(s.Soon) == 0
+	return len(s.Loop) == 0
 }
 
 // buildScreen assembles the slideshow for right now.
@@ -122,31 +149,201 @@ func (a *App) buildScreen(ctx context.Context, tenant *models.Tenant) (*Screen, 
 
 // composeScreen is the pure half of buildScreen, split out so the selection
 // rules can be tested without a database.
+//
+// The loop is mostly one event per slide, with the two slides people look up
+// for -- what is on tonight, and this week -- coming round twice each, with
+// the spotlights A to E between them:
+//
+//	Tonight, A, B, This week, C, Tonight, D, E, This week, Coming soon
+//
+// Anything with nothing to show is left out rather than padded.
 func composeScreen(events []Event, now time.Time, venue, site string) *Screen {
-	loc := now.Location()
-	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
-	cards := nextCards(events, now, today.AddDate(0, 0, screenHorizonDays))
+	today := dayStart(now)
+	weekEnd := today.AddDate(0, 0, screenWeekDays)
 
 	s := &Screen{Venue: venue, Site: site, Today: today.Format("2006-01-02")}
+	s.Tonight = screenTonightFor(events, now)
 	s.Week = screenWeek(events, now)
-	weekEnd := today.AddDate(0, 0, screenWeekDays)
-	soonEnd := today.AddDate(0, 0, screenSoonDays)
-	for _, c := range cards {
-		if c.Featured && len(s.Featured) < screenFeaturedMax {
-			s.Featured = append(s.Featured, c)
-		}
-		// Standing offers are what the week slide is for. On the overview
-		// and the look-ahead they would crowd out the nights people plan
-		// around, which is the same call the chamber tier makes.
-		if c.standing {
-			continue
-		}
-		if len(s.Overview) < screenOverviewMax {
-			s.Overview = append(s.Overview, c)
+	taken := map[string]bool{}
+	if s.Tonight != nil && s.Tonight.Main != nil {
+		taken[s.Tonight.Main.EventID] = true
+	}
+	s.Spotlight = screenSpotlights(events, now, weekEnd, taken)
+	// A night with its own slide is not listed again; a later date of the
+	// same series still is.
+	spotlit := map[string]bool{}
+	for _, c := range s.Spotlight {
+		spotlit[c.EventID+c.Date] = true
+	}
+	for _, c := range soonCards(events, now, weekEnd, today.AddDate(0, 0, screenSoonDays)) {
+		if !spotlit[c.EventID+c.Date] {
+			s.Soon = append(s.Soon, c)
 		}
 	}
-	s.Soon = soonCards(events, now, weekEnd, soonEnd)
+	s.Loop = screenLoop(s)
 	return s
+}
+
+// screenLoop lays the slides out in the order composeScreen describes.
+func screenLoop(s *Screen) []screenSlide {
+	var loop []screenSlide
+	add := func(kind string, ok bool) {
+		if ok {
+			loop = append(loop, screenSlide{Kind: kind})
+		}
+	}
+	spots := func(from, to int) {
+		for i := from; i < min(to, len(s.Spotlight)); i++ {
+			loop = append(loop, screenSlide{Kind: "spot", Spot: i})
+		}
+	}
+	add("tonight", s.Tonight != nil)
+	spots(0, 2)
+	add("week", len(s.Week) > 0)
+	if len(s.Spotlight) > 2 {
+		spots(2, 3)
+		add("tonight", s.Tonight != nil)
+		spots(3, 5)
+		add("week", len(s.Week) > 0)
+	}
+	add("soon", len(s.Soon) > 0)
+	return loop
+}
+
+// screenTonightFor is today's slide while anything is left on today, and
+// tomorrow's once today is done: at closing, "nothing left tonight" is not
+// worth a slide, and tomorrow is what someone leaving wants to know.
+//
+// The main event is a real night here -- never a standing offer, which is
+// what the strip is for -- featured first, then soonest.
+func screenTonightFor(events []Event, now time.Time) *screenTonight {
+	type item struct {
+		e   *Event
+		occ Occurrence
+	}
+	for off := range 2 {
+		day := dayStart(now).AddDate(0, 0, off)
+		var items []item
+		for i := range events {
+			e := &events[i]
+			if !e.IsPubliclyVisible() || e.Venue == VenueOffsite {
+				continue
+			}
+			for _, occ := range e.Occurrences(day, day.AddDate(0, 0, 1)) {
+				if !occ.End.Before(now) {
+					items = append(items, item{e, occ})
+					break
+				}
+			}
+		}
+		if len(items) == 0 {
+			continue
+		}
+		slices.SortStableFunc(items, func(a, b item) int { return a.occ.Start.Compare(b.occ.Start) })
+		main := -1
+		for i, it := range items {
+			if onTheWall(it.e) && (main < 0 || it.e.IsFeatured() && !items[main].e.IsFeatured()) {
+				main = i
+			}
+		}
+		t := &screenTonight{}
+		for i, it := range items {
+			if i == main {
+				c := newScreenCard(it.e, it.occ.Start.In(now.Location()), now)
+				t.Main = &c
+				continue
+			}
+			if len(t.Also) == screenAlsoMax {
+				continue
+			}
+			a := screenAlso{Title: strings.TrimSpace(it.e.Title)}
+			if !it.e.AllDay {
+				a.Time = timeRange(it.occ.Start.In(now.Location()), it.occ.End.In(now.Location()))
+			}
+			t.Also = append(t.Also, a)
+		}
+		switch {
+		case off == 1:
+			t.Label = "Tomorrow"
+		case t.Main != nil:
+			t.Label = t.Main.Relative
+		case now.Hour() >= 17:
+			t.Label = "Tonight"
+		default:
+			t.Label = "Today"
+		}
+		return t
+	}
+	return nil
+}
+
+// screenSpotlights picks the one-event slides: featured nights up to the
+// horizon, then this week's one-off nights, then the weekly regulars, cut to
+// screenSpotlightMax in that order and then shown soonest first. Standing
+// offers never get one; they are on the Tonight strip and the week slide.
+func screenSpotlights(events []Event, now, weekEnd time.Time, taken map[string]bool) []screenCard {
+	type pick struct {
+		c    screenCard
+		tier int
+	}
+	horizon := dayStart(now).AddDate(0, 0, screenHorizonDays)
+	var picks []pick
+	for i := range events {
+		e := &events[i]
+		if !e.IsPubliclyVisible() || e.IsStandingOffer() || taken[e.ID.String()] {
+			continue
+		}
+		occ := nextOccurrence(e, now, horizon)
+		if occ == nil {
+			continue
+		}
+		at := occ.Start.In(now.Location())
+		thisWeek := at.Before(weekEnd)
+		c := newScreenCard(e, at, now)
+		var tier int
+		switch {
+		case e.IsFeatured():
+			tier, c.Kicker = 0, "Big nights ahead"
+		case e.Venue == VenueOffsite || !thisWeek:
+			continue
+		case e.RRule == "":
+			tier, c.Kicker = 1, "Coming up"
+		default:
+			tier, c.Kicker = 2, "Every week"
+		}
+		if e.RRule != "" {
+			c.Every = everyDaysLong(weekdaysOn(e, now, weekEnd))
+			if !e.IsFeatured() {
+				c.Kicker = "Every week"
+			}
+		}
+		picks = append(picks, pick{c, tier})
+	}
+	slices.SortStableFunc(picks, func(a, b pick) int {
+		if a.tier != b.tier {
+			return a.tier - b.tier
+		}
+		return a.c.at.Compare(b.c.at)
+	})
+	picks = picks[:min(len(picks), screenSpotlightMax)]
+	slices.SortStableFunc(picks, func(a, b pick) int { return a.c.at.Compare(b.c.at) })
+	out := make([]screenCard, len(picks))
+	for i, p := range picks {
+		out[i] = p.c
+	}
+	return out
+}
+
+// weekdaysOn is which days a repeating event falls on in the coming week.
+func weekdaysOn(e *Event, now, weekEnd time.Time) []time.Weekday {
+	var days []time.Weekday
+	for _, occ := range e.Occurrences(dayStart(now), weekEnd) {
+		if d := occ.Start.In(now.Location()).Weekday(); !slices.Contains(days, d) {
+			days = append(days, d)
+		}
+	}
+	slices.Sort(days)
+	return days
 }
 
 // soonCards is the look-ahead: what happens after this week, soonest first.
@@ -180,32 +377,6 @@ func soonCards(events []Event, now, weekEnd, soonEnd time.Time) []screenCard {
 	}
 	slices.SortStableFunc(out, func(a, b screenCard) int { return a.at.Compare(b.at) })
 	return out[:min(len(out), screenSoonMax)]
-}
-
-// nextCards is one card per event, at the next time it actually happens,
-// soonest first.
-//
-// One card per event, not per occurrence: weekly trivia is one thing that is
-// on, and eight copies of it would push everything else off the overview. An
-// occurrence that has already finished today does not count, so a morning
-// yoga class stops being "Today" once it is over.
-func nextCards(events []Event, now, horizon time.Time) []screenCard {
-	var out []screenCard
-	for i := range events {
-		e := &events[i]
-		if !e.IsPubliclyVisible() {
-			continue
-		}
-		for _, occ := range e.Occurrences(dayStart(now), horizon) {
-			if occ.End.Before(now) {
-				continue
-			}
-			out = append(out, newScreenCard(e, occ.Start.In(now.Location()), now))
-			break
-		}
-	}
-	slices.SortStableFunc(out, func(a, b screenCard) int { return a.at.Compare(b.at) })
-	return out
 }
 
 func newScreenCard(e *Event, at, now time.Time) screenCard {

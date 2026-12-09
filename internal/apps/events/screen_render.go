@@ -204,7 +204,10 @@ func (s *Screen) posterIDs() []uuid.UUID {
 			ids = append(ids, *id)
 		}
 	}
-	for _, list := range [][]screenCard{s.Overview, s.Featured, s.Soon} {
+	if s.Tonight != nil && s.Tonight.Main != nil {
+		add(s.Tonight.Main.posterID)
+	}
+	for _, list := range [][]screenCard{s.Spotlight, s.Soon} {
 		for _, c := range list {
 			add(c.posterID)
 		}

@@ -22,30 +22,57 @@
 <div class="reveal" data-version="{{ .Version }}">
 <div class="slides">
 
-{{- if .Overview }}
-<section class="s s-overview" data-dwell="16000">
+{{- $n := len .Spotlight }}
+{{- range .Loop }}
+
+{{- if eq .Kind "tonight" }}
+{{- with $.Tonight }}
+{{- with .Main }}
+<section class="s s-feature s-tonight kb-a" data-dwell="15000">
   {{ template "chrome" $ }}
-  <div class="s-head">
-    <p class="kicker" data-in style="--i: 0">Coming up</p>
-    <h1 class="title" data-in style="--i: 1">What's on</h1>
-  </div>
-  <div class="grid grid-{{ len .Overview }}">
-    {{- range $i, $c := .Overview }}
-    <article class="card{{ if $c.Featured }} is-featured{{ end }}" data-in style="--i: {{ plus $i 2 }}">
-      {{- with index $.Posters $c.PosterID }}
-      <div class="card-art"><img src="{{ . }}" alt=""></div>
-      {{- else }}
-      <div class="card-art card-date"><span>{{ $c.Month }}</span><b>{{ $c.DayNum }}</b></div>
+  <div class="feat">
+    <div class="feat-copy">
+      <p class="kicker">What's on</p>
+      <p class="feat-rel" data-in style="--i: 0">{{ $.Tonight.Label }}</p>
+      <h1 class="feat-title{{ if gt (len .Title) 26 }} is-long{{ end }}" data-in style="--i: 1">{{ .Title }}</h1>
+      {{- with .Time }}
+      <p class="feat-when" data-in style="--i: 2">{{ . }}</p>
       {{- end }}
-      <p class="card-when"><em>{{ $c.Relative }}</em>{{ $c.Date }}{{ with $c.Time }} &middot; {{ . }}{{ end }}</p>
-      <h2 class="card-title">{{ $c.Title }}</h2>
-    </article>
-    {{- end }}
+      {{- with .Summary }}
+      <p class="feat-summary" data-in style="--i: 3">{{ . }}</p>
+      {{- end }}
+      {{- with $.Tonight.Also }}
+      <ul class="also" data-in style="--i: 4">
+        {{- range . }}<li>{{ .Title }}{{ with .Time }}<b>{{ . }}</b>{{ end }}</li>{{ end }}
+      </ul>
+      {{- end }}
+    </div>
+    <div class="feat-art" data-in style="--i: 1">
+      {{- with index $.Posters .PosterID }}
+      <div class="frame kb"><img src="{{ . }}" alt=""></div>
+      {{- else }}
+      <div class="frame frame-date"><span>{{ .Month }}</span><b>{{ .DayNum }}</b><em>{{ .Day }}</em></div>
+      {{- end }}
+    </div>
   </div>
 </section>
+{{- else }}
+<section class="s s-tonight" data-dwell="15000">
+  {{ template "chrome" $ }}
+  <div class="s-head">
+    <p class="kicker" data-in style="--i: 0">What's on</p>
+    <h1 class="title" data-in style="--i: 1">{{ $.Tonight.Label }}</h1>
+  </div>
+  <ul class="also is-big">
+    {{- range $i, $a := $.Tonight.Also }}
+    <li data-in style="--i: {{ plus $i 2 }}">{{ $a.Title }}{{ with $a.Time }}<b>{{ . }}</b>{{ end }}</li>
+    {{- end }}
+  </ul>
+</section>
+{{- end }}
 {{- end }}
 
-{{- if .Week }}
+{{- else if eq .Kind "week" }}
 <section class="s s-week" data-dwell="18000" data-transition="slide-in fade-out">
   {{ template "chrome" $ }}
   <div class="s-head">
@@ -53,7 +80,7 @@
     <h1 class="title" data-in style="--i: 1">This week</h1>
   </div>
   <ol class="week">
-    {{- range $i, $d := .Week }}
+    {{- range $i, $d := $.Week }}
     <li class="day{{ if eq $d.Label "Today" }} is-today{{ end }}" data-in style="--i: {{ plus $i 2 }}">
       <div class="day-when"><b>{{ if $d.Label }}{{ $d.Label }}{{ else }}{{ $d.Day }}{{ end }}</b><span>{{ $d.Date }}</span></div>
       {{- with index $.Posters $d.PosterID }}
@@ -72,25 +99,25 @@
     {{- end }}
   </ol>
 </section>
-{{- end }}
 
-{{- $n := len .Featured }}
-{{- range $i, $c := .Featured }}
-<!-- Consecutive featured slides auto-animate into each other: the kicker and
-     the pager are matched by data-id and hold still while the event changes
-     around them, so a run of big nights reads as one segment. -->
+{{- else if eq .Kind "spot" }}
+{{- $i := .Spot }}
+{{- with index $.Spotlight .Spot }}
+<!-- Back-to-back spotlights auto-animate into each other: the kicker and the
+     pager are matched by data-id and hold still while the event changes
+     around them, so a run of them reads as one segment. -->
 <section class="s s-feature kb-{{ if odd $i }}b{{ else }}a{{ end }}" data-dwell="13000" data-auto-animate>
   {{ template "chrome" $ }}
   <div class="feat">
     <div class="feat-copy">
-      <p class="kicker" data-id="feat-kicker">Big nights ahead</p>
-      <p class="feat-rel" data-in style="--i: 0">{{ $c.Relative }}</p>
-      <h1 class="feat-title{{ if gt (len $c.Title) 26 }} is-long{{ end }}" data-in style="--i: 1">{{ $c.Title }}</h1>
-      <p class="feat-when" data-in style="--i: 2">{{ $c.Long }}{{ with $c.Time }} &middot; {{ . }}{{ end }}</p>
-      {{- if and $c.Offsite $c.Location }}
-      <p class="feat-where" data-in style="--i: 3">At {{ $c.Location }}</p>
+      <p class="kicker" data-id="feat-kicker">{{ .Kicker }}</p>
+      <p class="feat-rel" data-in style="--i: 0">{{ .Relative }}</p>
+      <h1 class="feat-title{{ if gt (len .Title) 26 }} is-long{{ end }}" data-in style="--i: 1">{{ .Title }}</h1>
+      <p class="feat-when" data-in style="--i: 2">{{ if .Every }}{{ .Every }}{{ else }}{{ .Long }}{{ end }}{{ with .Time }} &middot; {{ . }}{{ end }}</p>
+      {{- if and .Offsite .Location }}
+      <p class="feat-where" data-in style="--i: 3">At {{ .Location }}</p>
       {{- end }}
-      {{- with $c.Summary }}
+      {{- with .Summary }}
       <p class="feat-summary" data-in style="--i: 4">{{ . }}</p>
       {{- end }}
       {{- if gt $n 1 }}
@@ -98,25 +125,25 @@
       {{- end }}
     </div>
     <div class="feat-art" data-in style="--i: 1">
-      {{- with index $.Posters $c.PosterID }}
+      {{- with index $.Posters .PosterID }}
       <div class="frame kb"><img src="{{ . }}" alt=""></div>
       {{- else }}
-      <div class="frame frame-date"><span>{{ $c.Month }}</span><b>{{ $c.DayNum }}</b><em>{{ $c.Day }}</em></div>
+      <div class="frame frame-date"><span>{{ .Month }}</span><b>{{ .DayNum }}</b><em>{{ .Day }}</em></div>
       {{- end }}
     </div>
   </div>
 </section>
 {{- end }}
 
-{{- if .Soon }}
-<section class="s s-soon" data-dwell="16000" data-transition="slide-in fade-out">
+{{- else if eq .Kind "soon" }}
+<section class="s s-soon" data-dwell="14000" data-transition="slide-in fade-out">
   {{ template "chrome" $ }}
   <div class="s-head">
     <p class="kicker" data-in style="--i: 0">Save the date</p>
     <h1 class="title" data-in style="--i: 1">Coming soon</h1>
   </div>
   <ul class="soon">
-    {{- range $i, $c := .Soon }}
+    {{- range $i, $c := $.Soon }}
     <li class="soon-row{{ if $c.Featured }} is-featured{{ end }}" data-in style="--i: {{ plus $i 2 }}">
       <div class="soon-date"><span>{{ $c.Month }}</span><b>{{ $c.DayNum }}</b></div>
       <div class="soon-what">
@@ -128,6 +155,7 @@
     {{- end }}
   </ul>
 </section>
+{{- end }}
 {{- end }}
 
 {{- if .Empty }}

@@ -7,6 +7,7 @@ import (
 	"image/png"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -71,17 +72,31 @@ func TestComposeScreenSortsEventsOntoTheRightSlides(t *testing.T) {
 
 	s := composeScreen(events, now, "Gravity", "example.com")
 
-	// One card per event, soonest first; yoga is over, happy hour is a
-	// standing offer, the booking is private and December is past the horizon.
-	if got, want := titles(s.Overview), "Trivia,Bike Night,Anniversary Party,Harvest Fest"; got != want {
-		t.Errorf("overview = %s, want %s", got, want)
+	// Tonight is trivia, with happy hour on the strip. Yoga is over, and the
+	// private booking never reaches the wall.
+	if s.Tonight == nil || s.Tonight.Main == nil || s.Tonight.Main.Title != "Trivia" {
+		t.Fatalf("tonight = %+v, want trivia", s.Tonight)
 	}
-	if got := titles(s.Featured); got != "Anniversary Party" {
-		t.Errorf("featured = %s", got)
+	if s.Tonight.Label != "Tonight" {
+		t.Errorf("tonight label = %q", s.Tonight.Label)
 	}
-	// Coming soon starts after this week, so Bike Night and the weekly trivia
-	// are the week slide's, not repeated here.
-	if got := titles(s.Soon); got != "Anniversary Party,Harvest Fest" {
+	if len(s.Tonight.Also) != 1 || s.Tonight.Also[0].Title != "Happy Hour" || s.Tonight.Also[0].Time != "3 to 5pm" {
+		t.Errorf("tonight strip = %+v", s.Tonight.Also)
+	}
+	// Spotlights: the featured party, then this week's one-off. Trivia has
+	// tonight's slide, happy hour is a standing offer, Harvest Fest is offsite
+	// and not featured, and December is past the horizon.
+	if got, want := titles(s.Spotlight), "Bike Night,Anniversary Party"; got != want {
+		t.Errorf("spotlight = %s, want %s", got, want)
+	}
+	if got := s.Spotlight[1].Relative; got != "In 17 days" {
+		t.Errorf("party relative = %q", got)
+	}
+	if got := s.Spotlight[1].Kicker; got != "Big nights ahead" {
+		t.Errorf("party kicker = %q", got)
+	}
+	// Coming soon starts after this week, and leaves out what has a slide.
+	if got := titles(s.Soon); got != "Harvest Fest" {
 		t.Errorf("soon = %s", got)
 	}
 	if len(s.Week) != 7 {
@@ -98,11 +113,88 @@ func TestComposeScreenSortsEventsOntoTheRightSlides(t *testing.T) {
 			t.Fatal("a private booking reached the wall")
 		}
 	}
-	if got := s.Overview[0].Relative; got != "Tonight" {
-		t.Errorf("trivia at 6:30 today should read Tonight, got %q", got)
+	if got, want := loopKinds(s), "tonight,spot0,spot1,week,soon"; got != want {
+		t.Errorf("loop = %s, want %s", got, want)
 	}
-	if got := s.Featured[0].Relative; got != "In 17 days" {
-		t.Errorf("party relative = %q", got)
+}
+
+func loopKinds(s *Screen) string {
+	out := make([]string, len(s.Loop))
+	for i, l := range s.Loop {
+		out[i] = l.Kind
+		if l.Kind == "spot" {
+			out[i] += strconv.Itoa(l.Spot)
+		}
+	}
+	return strings.Join(out, ",")
+}
+
+func TestComposeScreenLoopsTonightAndWeekTwice(t *testing.T) {
+	now := screenNow(t)
+	loc := now.Location()
+	weekly := func(title, rule string, h int, opts ...func(*Event)) Event {
+		return screenEvent(title, time.Date(2026, 1, 1, h, 0, 0, 0, loc), append(opts, func(e *Event) {
+			e.RRule = rule
+		})...)
+	}
+	events := []Event{
+		weekly("Trivia", "FREQ=WEEKLY;BYDAY=WE", 18),
+		weekly("Vinyl Night", "FREQ=WEEKLY;BYDAY=MO", 17),
+		weekly("Commander Night", "FREQ=WEEKLY;BYDAY=MO,TU", 18),
+		weekly("Guesstronauts", "FREQ=WEEKLY;BYDAY=TH", 18),
+		weekly("Happy Hour", "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR", 15, func(e *Event) { e.Prominence = ProminenceBackground }),
+		screenEvent("Watch Party", time.Date(2026, 8, 9, 11, 0, 0, 0, loc)),
+		screenEvent("Cookie Crawl", time.Date(2026, 8, 8, 11, 0, 0, 0, loc)),
+		screenEvent("Battles & Brews", time.Date(2026, 9, 1, 17, 30, 0, 0, loc), func(e *Event) {
+			e.Prominence = ProminenceFeatured
+		}),
+	}
+
+	s := composeScreen(events, now, "Gravity", "example.com")
+
+	// Featured first, then this week's one-offs, then the regulars until five;
+	// shown soonest first. Commander Night, the latest regular, is cut.
+	if got, want := titles(s.Spotlight), "Guesstronauts,Cookie Crawl,Watch Party,Vinyl Night,Battles & Brews"; got != want {
+		t.Errorf("spotlight = %s, want %s", got, want)
+	}
+	if got := s.Spotlight[0].Every; got != "Every Thursday" {
+		t.Errorf("guesstronauts every = %q", got)
+	}
+	if got := s.Spotlight[0].Kicker; got != "Every week" {
+		t.Errorf("guesstronauts kicker = %q", got)
+	}
+	if got, want := loopKinds(s), "tonight,spot0,spot1,week,spot2,tonight,spot3,spot4,week"; got != want {
+		t.Errorf("loop = %s, want %s", got, want)
+	}
+
+	s = composeScreen([]Event{weekly("Commander Night", "FREQ=WEEKLY;BYDAY=MO,TU", 18)}, now, "Gravity", "example.com")
+	if got := s.Spotlight[0].Every; got != "Every Monday & Tuesday" {
+		t.Errorf("two-night every = %q", got)
+	}
+}
+
+func TestScreenTonightMovesOnWhenTheDayIsDone(t *testing.T) {
+	loc := screenNow(t).Location()
+	events := []Event{
+		screenEvent("Trivia", time.Date(2026, 1, 7, 18, 30, 0, 0, loc), func(e *Event) { e.RRule = "FREQ=WEEKLY;BYDAY=WE" }),
+		screenEvent("Happy Hour", time.Date(2026, 1, 1, 15, 0, 0, 0, loc), func(e *Event) {
+			e.RRule = "FREQ=WEEKLY;BYDAY=WE,TH"
+			e.Prominence = ProminenceBackground
+		}),
+	}
+
+	// Wednesday 10pm: trivia is over, so the slide is Thursday's happy hour,
+	// with no main event to headline it.
+	late := time.Date(2026, 8, 5, 22, 0, 0, 0, loc)
+	tn := screenTonightFor(events, late)
+	if tn == nil || tn.Label != "Tomorrow" || tn.Main != nil || len(tn.Also) != 1 {
+		t.Fatalf("late tonight = %+v", tn)
+	}
+
+	// Wednesday 9pm, trivia still running: it holds the slide.
+	tn = screenTonightFor(events, time.Date(2026, 8, 5, 20, 0, 0, 0, loc))
+	if tn == nil || tn.Label != "Tonight" || tn.Main == nil || tn.Main.Title != "Trivia" {
+		t.Fatalf("evening tonight = %+v", tn)
 	}
 }
 
@@ -170,7 +262,7 @@ func TestRenderScreen(t *testing.T) {
 		`data-version="v1"`,
 		`Bike Night &lt;b&gt;`,
 		`src="data:image/jpeg;base64,AAAA"`,
-		`class="s s-overview"`, `class="s s-week"`, `class="s s-soon"`,
+		`class="s s-week"`, `class="s s-feature kb-a"`,
 		`data-auto-animate`,
 		`style="--i: 2"`,
 		`Reveal.initialize`,
@@ -287,7 +379,7 @@ func TestComposeScreenListsEachSetDateInComingSoon(t *testing.T) {
 	if s.Soon[0].Date != "Aug 25" || s.Soon[2].Date != "Sep 8" {
 		t.Errorf("battles dates = %s, %s", s.Soon[0].Date, s.Soon[2].Date)
 	}
-	if got := titles(s.Overview); got != "Battles & Brews,Watch Party" {
-		t.Errorf("overview = %s, want one card per event", got)
+	if got := titles(s.Spotlight); got != "Battles & Brews" {
+		t.Errorf("spotlight = %s, want this week's night only", got)
 	}
 }
