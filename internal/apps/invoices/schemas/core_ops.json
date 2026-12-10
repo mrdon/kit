@@ -1,0 +1,986 @@
+{
+  "apply_payment": {
+    "description": "Applies a payment's unapplied remainder (the customer's credit) to one or more open invoices\nof the same customer, with explicit amounts. Each amount may not exceed the invoice's balance\n(payment_exceeds_balance) nor what is left on the payment; invoices that are not issued or partially paid\nare refused (invalid_state), as are other customers' invoices. Each invoice's paid amount, balance and status\n(issued → partially_paid → paid) are recomputed. Use get_customer_credit to find payments with credit.",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "apply": {
+          "description": "The invoices and amounts; each must be an open invoice of the payment's customer.",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "amount_cents": {
+                "description": "Cents to apply to it; at most its balance and what is left of the payment.",
+                "type": "integer"
+              },
+              "invoice_id": {
+                "description": "An issued or partially paid invoice of the same customer.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "invoice_id",
+              "amount_cents"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "payment_id": {
+          "description": "The payment whose unapplied remainder (customer credit) to apply.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "payment_id",
+        "apply"
+      ],
+      "type": "object"
+    },
+    "write": true
+  },
+  "ar_summary": {
+    "description": "Accounts receivable as of today: each customer's open invoice balances bucketed by days\npast due (current, 1–30, 31–60, 61–90, over 90), past-due amount, the oldest invoice's age, unapplied credit,\nand totals. Every number is computed by the server; quote them rather than adding them up yourself. Users\nwithout access to payments and AR (the events role) are refused.",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "customer_id": {
+          "description": "Only this customer.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "write": false
+  },
+  "create_draft_invoice": {
+    "description": "Creates a draft invoice for a customer from lines (product_id or sku plus qty, or a free-form line\nwith kind, description and unit_cents). The server prices every line and computes tax and totals; never send\ntotals. Event invoices use room_fee, gratuity and passthrough lines (passthrough needs vendor; put a\ngratuity split in meta.gratuity_split); link a deposit and balance invoice with linked_invoice_id +\nlink_kind. Drafts get no number and run no policy rules; issue_invoice does. Returns the draft with its\nversion and version_hash.",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "customer_id": {
+          "description": "The customer to bill (UUID).",
+          "type": "string"
+        },
+        "kind": {
+          "description": "wholesale, event or other. Defaults from the customer type (event customers get event invoices).",
+          "type": "string"
+        },
+        "lines": {
+          "description": "The lines. The server prices them; never send totals.",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "description": {
+                "description": "The printed label. Defaults to the product name; required for a line without a product. Never call a charge a 'service charge': use a room_fee or gratuity line.",
+                "type": "string"
+              },
+              "keg_serials": {
+                "description": "Keg serial numbers for keg and deposit lines.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "description": "Line kind: keg, case, event_package, fee, deposit, passthrough, room_fee, gratuity or other. Defaults to the product's kind; required without a product.",
+                "type": "string"
+              },
+              "meta": {
+                "additionalProperties": true,
+                "description": "Free-form details kept with the line, e.g. {\"gratuity_split\": {\"vendor\": \"Example Kitchen\", \"share_bp\": 5000}}. Values must be strings, integers, booleans, lists or objects.",
+                "type": "object"
+              },
+              "product_id": {
+                "description": "The catalogue product (UUID). Use this or sku, or neither for a free-form line.",
+                "type": "string"
+              },
+              "qty": {
+                "description": "Quantity as a decimal string with at most 3 decimals, e.g. \"2\" or \"0.5\". Negative only on deposit lines (returned shells).",
+                "type": "string"
+              },
+              "sku": {
+                "description": "The product's SKU, instead of product_id.",
+                "type": "string"
+              },
+              "taxable": {
+                "description": "Override whether the line is taxable. Defaults to the product's setting (true for a line without a product). Deposit lines are never taxed.",
+                "type": "boolean"
+              },
+              "unit_cents": {
+                "description": "Override the unit price in cents. Omit to use the customer's effective price (customer price or promo, else list). A price below the effective price is a discount and may need owner approval. Required for a line without a product.",
+                "type": "integer"
+              },
+              "vendor": {
+                "description": "The outside vendor for a passthrough line (required for passthrough), e.g. a partner kitchen.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "qty"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "link_kind": {
+          "description": "deposit_for (this is the deposit for the linked invoice) or balance_of (this is the balance of it). Required with linked_invoice_id.",
+          "type": "string"
+        },
+        "linked_invoice_id": {
+          "description": "Link to another invoice of the same customer, e.g. the deposit invoice of an event.",
+          "type": "string"
+        },
+        "memo": {
+          "description": "Printed on the invoice.",
+          "type": "string"
+        },
+        "meta": {
+          "additionalProperties": true,
+          "description": "Free-form details, e.g. {\"event_date\": \"2026-12-19\"}. Strings, integers, booleans, lists or objects.",
+          "type": "object"
+        },
+        "po_number": {
+          "description": "The customer's purchase order number.",
+          "type": "string"
+        },
+        "series_id": {
+          "description": "Number the invoice from this series. Defaults to the customer's series, then the rep's, then the default.",
+          "type": "string"
+        },
+        "tax_status": {
+          "description": "Override the customer's tax status for this invoice: resale, taxable or exempt. Exempt needs a valid exemption certificate on file before it can be issued.",
+          "type": "string"
+        },
+        "terms_days": {
+          "description": "Payment terms in days (0-365). Defaults to the customer's terms.",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "customer_id",
+        "lines"
+      ],
+      "type": "object"
+    },
+    "write": true
+  },
+  "get_approval": {
+    "description": "Returns one approval request: its status, why it was needed, who decides, and the\napproved input. Once it is approved, and only for the agent that asked, it includes approval_token:\nretry the exact same operation with it. With on_approve \"execute\" the core has already run it;\nresult holds the outcome.",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "approval_id": {
+          "description": "The approval id (from a pending_approval error or list_approvals).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "approval_id"
+      ],
+      "type": "object"
+    },
+    "write": false
+  },
+  "get_customer": {
+    "description": "Returns one customer with its account summary (open balance, unapplied credit, past-due\ninvoices and the oldest days past due), its documents (exemption certificates, licenses; metadata\nonly) and its current and future per-customer price overrides. not_found when the customer doesn't\nexist or is outside your access.",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "customer_id": {
+          "description": "The customer id.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "customer_id"
+      ],
+      "type": "object"
+    },
+    "write": false
+  },
+  "get_customer_credit": {
+    "description": "Returns a customer's credit: money from succeeded payments not yet applied to an invoice\nor refunded (overpayments, duplicate checks), and which payments hold it. Apply it with apply_payment.",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "customer_id": {
+          "description": "The customer's id.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "customer_id"
+      ],
+      "type": "object"
+    },
+    "write": false
+  },
+  "get_effective_prices": {
+    "description": "Returns what a customer pays for products on a date: unit_cents is the lower of the\ncustomer's own price (else list) and any promo running that day, with source (customer, promo or\nlist) and the baseline the discount rule measures against. Use these unit prices when drafting\ninvoice lines; charging less than unit_cents is a discount that may need approval.",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "customer_id": {
+          "description": "The customer buying.",
+          "type": "string"
+        },
+        "on": {
+          "description": "The date to price on, YYYY-MM-DD (default today in the business's time zone).",
+          "type": "string"
+        },
+        "product_ids": {
+          "description": "Products by id.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "skus": {
+          "description": "Products by sku. With neither product_ids nor skus, every active product is priced.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "customer_id"
+      ],
+      "type": "object"
+    },
+    "write": false
+  },
+  "get_invoice": {
+    "description": "Returns one invoice: status, number, lines as priced, tax, totals, payments applied and the\nbalance, delivery events, linked invoices, the open approval to issue it (if any) and, once issued, the\ncustomer's pay link. Invoices outside what you may see are not_found.",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "invoice_id": {
+          "description": "The invoice id (UUID).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "invoice_id"
+      ],
+      "type": "object"
+    },
+    "write": false
+  },
+  "get_setup_status": {
+    "description": "Shows what is set up and what to do next before the business can invoice: business\ndetails, a tax jurisdiction with a rate, products, a first customer, a payment provider, email, and a\nfirst issued invoice. Each step says which tool does it, or gives a handoff_url when a person must do it\n(connecting Stripe, configuring email). Call it when helping someone get started.",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    },
+    "write": false
+  },
+  "issue_invoice": {
+    "description": "Issues a draft: assigns its number from the series, freezes it, sets the due date (terms from\ntoday until it is marked delivered), creates the customer's pay link and, unless deliver is print_only,\nemails the billing contacts the PDF and pay link. Policy rules run here. If one needs approval (e.g. a\ngratuity that isn't the standard, a discount over the limit, a sales user over the amount limit) or the\ntotal exceeds your grant, you get pending_approval with approval_url: by default the invoice is issued\nautomatically once approved (on_approve token instead gives you a token to retry with). Denials name a\ncode and remedy: credit_hold (lists the past-due invoices), label_not_allowed (relabel as room_fee or\ngratuity), tax_exempt_needs_certificate (call request_customer_document). Editing the draft invalidates a\npending approval.",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "deliver": {
+          "description": "email (default): email the billing contacts the invoice PDF and pay link. print_only: send nothing now (the paper copy is handed over; mark_delivered sends the digital copy).",
+          "type": "string"
+        },
+        "invoice_id": {
+          "description": "The draft to issue.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "invoice_id"
+      ],
+      "type": "object"
+    },
+    "write": true
+  },
+  "list_approvals": {
+    "description": "Lists approval requests you asked for or must decide (owners see all), newest first.\nFilter by status, e.g. \"pending\" for what is waiting.",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "limit": {
+          "description": "At most this many, newest first (1-200, default 50).",
+          "type": "integer"
+        },
+        "status": {
+          "description": "Only this status (pending, approved, denied, expired, invalidated, consumed). Default: all.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "write": false
+  },
+  "list_attention": {
+    "description": "Lists objective facts that may need the caller, computed by the server and limited to what\nthe caller may see: approvals awaiting your decision; invoices past due (with days); provider payments that\nfailed (last 30 days) or have been pending more than 5 business days; unapplied customer credit and provider\noverpayments; invoices waiting on the customer; wholesale invoices issued 2+ days ago and not yet delivered;\ndrafts untouched for 3+ days; grants you issued that expire within 3 days. Each item has a kind, ids, age,\namount and a one-line description. Deciding what to do about them is up to you and the user.",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    },
+    "write": false
+  },
+  "list_invoices": {
+    "description": "Lists invoices you may see, newest first, with filters: status, customer, kind, series, overdue,\nundelivered, issued/due/delivered date ranges (tenant-local YYYY-MM-DD, inclusive) and text over number,\ncustomer name and memo. Page with limit and next_offset.",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "customer_id": {
+          "description": "Only this customer.",
+          "type": "string"
+        },
+        "delivered_from": {
+          "description": "Delivered on or after.",
+          "type": "string"
+        },
+        "delivered_to": {
+          "description": "Delivered on or before.",
+          "type": "string"
+        },
+        "due_from": {
+          "description": "Due on or after.",
+          "type": "string"
+        },
+        "due_to": {
+          "description": "Due on or before.",
+          "type": "string"
+        },
+        "issued_from": {
+          "description": "Issued on or after (YYYY-MM-DD).",
+          "type": "string"
+        },
+        "issued_to": {
+          "description": "Issued on or before.",
+          "type": "string"
+        },
+        "kind": {
+          "description": "Only this kind: wholesale, event or other.",
+          "type": "string"
+        },
+        "limit": {
+          "description": "At most this many (1-200, default 50), newest first.",
+          "type": "integer"
+        },
+        "offset": {
+          "description": "Skip this many (use next_offset from the previous page).",
+          "type": "integer"
+        },
+        "overdue": {
+          "description": "Only issued or partially paid invoices past their due date.",
+          "type": "boolean"
+        },
+        "series_id": {
+          "description": "Only this number series.",
+          "type": "string"
+        },
+        "status": {
+          "description": "Only these statuses (draft, awaiting_customer, pending_approval, issued, partially_paid, paid, void).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "text": {
+          "description": "Matches the invoice number, customer name or memo (case-insensitive substring).",
+          "type": "string"
+        },
+        "undelivered": {
+          "description": "Only issued invoices not yet marked delivered.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "write": false
+  },
+  "list_principals": {
+    "description": "Lists the business's staff users with their roles, status and the identities (email,\nSlack, Google) integrations may use to act for them.",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    },
+    "write": false
+  },
+  "list_products": {
+    "description": "Lists products (sku, name, kind, unit, taxable default, list price in cents), by sku,\npaginated with cursor. For the price a given customer pays on a date use get_effective_prices.",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "active": {
+          "description": "true for active only, false for inactive only; omit for both.",
+          "type": "boolean"
+        },
+        "cursor": {
+          "description": "next_cursor from the previous page.",
+          "type": "string"
+        },
+        "kind": {
+          "description": "Only this kind.",
+          "type": "string"
+        },
+        "limit": {
+          "description": "Page size, 1-200 (default 50).",
+          "type": "integer"
+        },
+        "query": {
+          "description": "Text matched against sku and name (case-insensitive substring).",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "write": false
+  },
+  "mark_delivered": {
+    "description": "Records that an issued invoice was handed over (optionally when, to whom, and a photo of the\nsigned copy). The due date restarts from the delivery date (terms in the business's time zone), and if no\nemail about the invoice has gone yet the customer is emailed the digital copy with the pay link.",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "delivered_at": {
+          "description": "When it was handed over (RFC 3339). Defaults to now; may not be in the future.",
+          "type": "string"
+        },
+        "invoice_id": {
+          "description": "The issued invoice that was handed over.",
+          "type": "string"
+        },
+        "recipient_name": {
+          "description": "Who signed for it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "invoice_id"
+      ],
+      "type": "object"
+    },
+    "write": true
+  },
+  "quote_invoice": {
+    "description": "Dry run: prices the lines for the customer (effective price = the lower of the customer's own\nprice and any promo, else list; overriding unit_cents below it is a discount), applies the customer's tax\njurisdiction and status (or tax_status), and returns totals, a due-date preview and two verdicts for issuing\nit now: policy (allow / require_approval naming the rule, e.g. gratuity_standard or discount_limit / deny with\ncode and remedy, e.g. credit_hold or tax_exempt_needs_certificate) and authority (whether your role and grants\ncover it). Writes nothing. Use it before create_draft_invoice to fix problems first.",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "customer_id": {
+          "description": "The customer to bill (UUID).",
+          "type": "string"
+        },
+        "kind": {
+          "description": "wholesale, event or other. Defaults from the customer type.",
+          "type": "string"
+        },
+        "lines": {
+          "description": "The lines to price.",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "description": {
+                "description": "The printed label. Defaults to the product name; required for a line without a product. Never call a charge a 'service charge': use a room_fee or gratuity line.",
+                "type": "string"
+              },
+              "keg_serials": {
+                "description": "Keg serial numbers for keg and deposit lines.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "description": "Line kind: keg, case, event_package, fee, deposit, passthrough, room_fee, gratuity or other. Defaults to the product's kind; required without a product.",
+                "type": "string"
+              },
+              "meta": {
+                "additionalProperties": true,
+                "description": "Free-form details kept with the line, e.g. {\"gratuity_split\": {\"vendor\": \"Example Kitchen\", \"share_bp\": 5000}}. Values must be strings, integers, booleans, lists or objects.",
+                "type": "object"
+              },
+              "product_id": {
+                "description": "The catalogue product (UUID). Use this or sku, or neither for a free-form line.",
+                "type": "string"
+              },
+              "qty": {
+                "description": "Quantity as a decimal string with at most 3 decimals, e.g. \"2\" or \"0.5\". Negative only on deposit lines (returned shells).",
+                "type": "string"
+              },
+              "sku": {
+                "description": "The product's SKU, instead of product_id.",
+                "type": "string"
+              },
+              "taxable": {
+                "description": "Override whether the line is taxable. Defaults to the product's setting (true for a line without a product). Deposit lines are never taxed.",
+                "type": "boolean"
+              },
+              "unit_cents": {
+                "description": "Override the unit price in cents. Omit to use the customer's effective price (customer price or promo, else list). A price below the effective price is a discount and may need owner approval. Required for a line without a product.",
+                "type": "integer"
+              },
+              "vendor": {
+                "description": "The outside vendor for a passthrough line (required for passthrough), e.g. a partner kitchen.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "qty"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "tax_status": {
+          "description": "Override the customer's tax status: resale, taxable or exempt.",
+          "type": "string"
+        },
+        "terms_days": {
+          "description": "Payment terms in days. Defaults to the customer's terms.",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "customer_id",
+        "lines"
+      ],
+      "type": "object"
+    },
+    "write": false
+  },
+  "record_payment": {
+    "description": "Records money received outside the payment provider: a check, an outside ACH or bank\ntransfer, cash or other. Give the customer, method, amount in cents, the date received and the reference\n(check number). Nothing is applied to invoices unless you say so: pass apply with the exact invoices and\namounts the payer intended (read the memo line; never guess), or auto_apply: \"oldest_first\" only when the\nuser asked for that. Whatever is not applied stays on the customer as credit (see get_customer_credit) and\ncan be applied later with apply_payment or refunded by an owner. A payment with the same customer, method,\nreference and amount within 90 days is refused as conflict with the existing payment id; if it really is a\nsecond payment, retry with allow_duplicate: true. Returns the payment with its applications and remainder.",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "allow_duplicate": {
+          "description": "Set true to record a payment even though one with the same customer, method, reference and amount was recorded within 90 days (a genuine second payment; the money becomes credit unless applied).",
+          "type": "boolean"
+        },
+        "amount_cents": {
+          "description": "The amount received, in cents (> 0).",
+          "type": "integer"
+        },
+        "apply": {
+          "description": "Invoices to apply the money to, in this same call. Omit to leave it all as customer credit.",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "amount_cents": {
+                "description": "Cents to apply to it; at most its balance and what is left of the payment.",
+                "type": "integer"
+              },
+              "invoice_id": {
+                "description": "An issued or partially paid invoice of the same customer.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "invoice_id",
+              "amount_cents"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "auto_apply": {
+          "description": "Set to oldest_first to apply the money to the customer's open invoices, oldest due first. Opt-in only; never combined with apply.",
+          "type": "string"
+        },
+        "customer_id": {
+          "description": "The customer who paid.",
+          "type": "string"
+        },
+        "method": {
+          "description": "check, ach_external (a bank transfer that did not go through the provider), cash or other.",
+          "type": "string"
+        },
+        "payer_note": {
+          "description": "What the payer wrote, e.g. the memo line naming the invoice they meant to pay.",
+          "type": "string"
+        },
+        "received_on": {
+          "description": "The date the money was received (YYYY-MM-DD, tenant-local; not in the future). Defaults to today.",
+          "type": "string"
+        },
+        "reference": {
+          "description": "The check number, bank trace or other reference. Strongly recommended: it drives the duplicate check.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "customer_id",
+        "method",
+        "amount_cents"
+      ],
+      "type": "object"
+    },
+    "write": true
+  },
+  "render_batch_pdf": {
+    "description": "Renders several invoices into one PDF for a print run: give invoice_ids, or a filter such as\nundelivered (issued and not yet marked delivered) with an issue date range. At most 200 invoices.",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "customer_id": {
+          "description": "Filter: one customer.",
+          "type": "string"
+        },
+        "invoice_ids": {
+          "description": "These invoices, in this order. Or use the filter fields instead.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "issued_from": {
+          "description": "Filter: issued on or after (YYYY-MM-DD).",
+          "type": "string"
+        },
+        "issued_to": {
+          "description": "Filter: issued on or before.",
+          "type": "string"
+        },
+        "kind": {
+          "description": "Filter: one kind.",
+          "type": "string"
+        },
+        "status": {
+          "description": "Filter: only these statuses.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "undelivered": {
+          "description": "Filter: issued invoices not yet marked delivered (the delivery-day print run).",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "write": false
+  },
+  "request_customer_document": {
+    "description": "Asks a customer to upload a document (usually a tax_exempt_certificate) through a\nsingle-use link: the core emails the customer's billing contacts a link to its upload page and returns\nupload_url once. With invoice_id, that draft moves to awaiting_customer (webhook\ninvoice.awaiting_customer) and back to draft when the customer uploads (webhook\ncustomer.document_uploaded). Use it when issuing is refused with tax_exempt_needs_certificate.",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "customer_id": {
+          "description": "The customer to ask.",
+          "type": "string"
+        },
+        "document_type": {
+          "description": "tax_exempt_certificate, liquor_license or other.",
+          "type": "string"
+        },
+        "expires_in_days": {
+          "description": "How long the upload link works, 1-60 days (default 14).",
+          "type": "integer"
+        },
+        "invoice_id": {
+          "description": "A draft invoice waiting on this document. It moves to awaiting_customer, and back to draft when the customer uploads.",
+          "type": "string"
+        },
+        "reason": {
+          "description": "One sentence for the email saying why it is needed.",
+          "type": "string"
+        },
+        "send_email": {
+          "description": "Email the link to the customer's billing contacts (default true).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "customer_id",
+        "document_type"
+      ],
+      "type": "object"
+    },
+    "write": true
+  },
+  "search_customers": {
+    "description": "Finds customers by text (name, tags, billing emails, external_key) and filters (type,\ntax_status, sales rep, active). Results are sorted by name and paginated: pass next_cursor back as\ncursor for more. You only see customers your access covers. Use get_customer for balances,\ndocuments and price overrides of one customer.",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "active": {
+          "description": "true for active only, false for inactive only; omit for both.",
+          "type": "boolean"
+        },
+        "cursor": {
+          "description": "next_cursor from the previous page.",
+          "type": "string"
+        },
+        "limit": {
+          "description": "Page size, 1-200 (default 50).",
+          "type": "integer"
+        },
+        "query": {
+          "description": "Text matched (case-insensitive, substring) against the name, tags, billing emails and external_key.",
+          "type": "string"
+        },
+        "rep_principal_id": {
+          "description": "Only customers of this sales rep (staff user id).",
+          "type": "string"
+        },
+        "tax_status": {
+          "description": "Only this tax status: resale, taxable or exempt.",
+          "type": "string"
+        },
+        "type": {
+          "description": "Only this type: wholesale, event or retail.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "write": false
+  },
+  "update_draft_invoice": {
+    "description": "Changes a draft (or awaiting_customer) invoice: replace all its lines and/or header fields\n(kind, tax_status, terms, series, memo, PO number, meta, link). Every edit is a new version with a new\nversion_hash, and invalidates any approval requested for the old version (request it again by issuing).\nIssued invoices can't be edited (invalid_state): void them with replace instead.",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "invoice_id": {
+          "description": "The draft to change.",
+          "type": "string"
+        },
+        "kind": {
+          "description": "New kind: wholesale, event or other.",
+          "type": "string"
+        },
+        "lines": {
+          "description": "Replacement lines (all of them). Omit to keep the current lines.",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "description": {
+                "description": "The printed label. Defaults to the product name; required for a line without a product. Never call a charge a 'service charge': use a room_fee or gratuity line.",
+                "type": "string"
+              },
+              "keg_serials": {
+                "description": "Keg serial numbers for keg and deposit lines.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "description": "Line kind: keg, case, event_package, fee, deposit, passthrough, room_fee, gratuity or other. Defaults to the product's kind; required without a product.",
+                "type": "string"
+              },
+              "meta": {
+                "additionalProperties": true,
+                "description": "Free-form details kept with the line, e.g. {\"gratuity_split\": {\"vendor\": \"Example Kitchen\", \"share_bp\": 5000}}. Values must be strings, integers, booleans, lists or objects.",
+                "type": "object"
+              },
+              "product_id": {
+                "description": "The catalogue product (UUID). Use this or sku, or neither for a free-form line.",
+                "type": "string"
+              },
+              "qty": {
+                "description": "Quantity as a decimal string with at most 3 decimals, e.g. \"2\" or \"0.5\". Negative only on deposit lines (returned shells).",
+                "type": "string"
+              },
+              "sku": {
+                "description": "The product's SKU, instead of product_id.",
+                "type": "string"
+              },
+              "taxable": {
+                "description": "Override whether the line is taxable. Defaults to the product's setting (true for a line without a product). Deposit lines are never taxed.",
+                "type": "boolean"
+              },
+              "unit_cents": {
+                "description": "Override the unit price in cents. Omit to use the customer's effective price (customer price or promo, else list). A price below the effective price is a discount and may need owner approval. Required for a line without a product.",
+                "type": "integer"
+              },
+              "vendor": {
+                "description": "The outside vendor for a passthrough line (required for passthrough), e.g. a partner kitchen.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "qty"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "link_kind": {
+          "description": "deposit_for or balance_of, with linked_invoice_id.",
+          "type": "string"
+        },
+        "linked_invoice_id": {
+          "description": "New linked invoice; empty string to unlink.",
+          "type": "string"
+        },
+        "memo": {
+          "description": "New memo; empty string to clear.",
+          "type": "string"
+        },
+        "meta": {
+          "additionalProperties": true,
+          "description": "Replacement meta object.",
+          "type": "object"
+        },
+        "po_number": {
+          "description": "New PO number; empty string to clear.",
+          "type": "string"
+        },
+        "series_id": {
+          "description": "New number series; empty string to clear.",
+          "type": "string"
+        },
+        "tax_status": {
+          "description": "New tax treatment: resale, taxable or exempt, or customer to use the customer's own status.",
+          "type": "string"
+        },
+        "terms_days": {
+          "description": "New payment terms in days.",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "invoice_id"
+      ],
+      "type": "object"
+    },
+    "write": true
+  },
+  "upsert_customer": {
+    "description": "Creates a customer, or updates one by id or by external_key (your stable key: without id,\nan existing customer with that key is updated, otherwise one is created with it). Only the fields you\nsend change. name and type are required to create. Billing emails are bare addresses. Setting\ntax_status to exempt is allowed, but invoices to that customer still need a valid\ntax_exempt_certificate on file; use request_customer_document to ask the customer for one. For many\ncustomers at once use bulk_upsert_customers.",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "active": {
+          "description": "false hides the customer from default searches.",
+          "type": "boolean"
+        },
+        "address_line1": {
+          "description": "Street address.",
+          "type": "string"
+        },
+        "address_line2": {
+          "description": "Second address line.",
+          "type": "string"
+        },
+        "billing_emails": {
+          "description": "Replaces the billing email list (bare addresses).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "city": {
+          "description": "City.",
+          "type": "string"
+        },
+        "country": {
+          "description": "Two-letter country code (default US).",
+          "type": "string"
+        },
+        "external_key": {
+          "description": "Your stable key for the customer. Without id, an existing customer with this key is updated, else one is created with it.",
+          "type": "string"
+        },
+        "id": {
+          "description": "Update this customer. Omit to create, or to match by external_key.",
+          "type": "string"
+        },
+        "jurisdiction_id": {
+          "description": "Sales-tax jurisdiction id (list_jurisdictions).",
+          "type": "string"
+        },
+        "license_expires_on": {
+          "description": "License expiry, YYYY-MM-DD.",
+          "type": "string"
+        },
+        "license_number": {
+          "description": "Liquor license number.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Name as printed on invoices. Required to create.",
+          "type": "string"
+        },
+        "notes": {
+          "description": "Free-form notes.",
+          "type": "string"
+        },
+        "payment_terms_days": {
+          "description": "Net terms in days, 0-365 (default: the business default, else 30).",
+          "type": "integer"
+        },
+        "phone": {
+          "description": "Phone number.",
+          "type": "string"
+        },
+        "region": {
+          "description": "State or region, e.g. CO.",
+          "type": "string"
+        },
+        "rep_principal_id": {
+          "description": "Sales rep: a staff user id.",
+          "type": "string"
+        },
+        "series_id": {
+          "description": "Invoice series id (list_invoice_series); empty for the default series.",
+          "type": "string"
+        },
+        "tags": {
+          "description": "Replaces the tag list.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "tax_status": {
+          "description": "resale, taxable (default) or exempt. Exempt is allowed, but invoices to an exempt customer still need a valid tax_exempt_certificate on file (request_customer_document).",
+          "type": "string"
+        },
+        "type": {
+          "description": "wholesale, event or retail. Required to create.",
+          "type": "string"
+        },
+        "zip": {
+          "description": "Postal code.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "write": true
+  },
+  "wait_for_approval": {
+    "description": "Waits up to timeout_seconds (max 25) for a pending approval to be decided, then returns\nit like get_approval. If it is still pending, tell the user who must approve (approval_url) and call\nagain later; don't retry the original operation until the status is approved.",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "approval_id": {
+          "description": "The approval to wait for.",
+          "type": "string"
+        },
+        "timeout_seconds": {
+          "description": "How long to wait for a decision, 0-25 seconds (default 20). Call again if it is still pending.",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "approval_id"
+      ],
+      "type": "object"
+    },
+    "write": false
+  },
+  "whoami": {
+    "description": "Returns who you are acting as and what you may do: the integration (with the owner's\nceiling), the user and their role, your agent, your session and task grants, the budget and uses left,\nwhen your access expires, and the list of actions your whole chain allows. Call it first in a new\nconversation, and after a refusal to see which link refused.",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    },
+    "write": false
+  }
+}

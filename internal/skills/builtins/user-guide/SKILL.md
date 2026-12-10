@@ -367,6 +367,19 @@ Once configured, ask:
 
 Tools: `search_emails`, `read_email`, `mark_read`, `send_email` (agent-side only — `send_email` is not exposed via MCP because it's gated).
 
+## Invoices
+
+If your business runs its invoices in a separate invoicing core, Kit can draft, issue and look up invoices and payments for you from Slack. An admin connects it once on the console's **Integrations** page ("Invoicing core": the core's URL, Kit's API key, the webhook secret and the owner's Slack id). The core, not Kit, decides what each person may do, and computes every total.
+
+> "Bill Example Taproom 2 halves of the house lager."
+> "Who owes us money?"
+> "Record check 1042 from Sample Bar for $250 against invoice 26014."
+> "Print everything for tomorrow's delivery run."
+
+When something needs an approval (a discount over the limit, a large invoice), Kit tells you who must approve and the approver gets a card with a link to the invoicing core's approval page. Approving happens on that page, never in Kit; the card closes itself once it's decided and Kit reports back in your thread. A refusal comes with the reason and what to do about it. The owner also gets a morning card listing what needs attention.
+
+Tools: the `invoices_*` family (agent and MCP), e.g. `invoices_create_draft`, `invoices_issue`, `invoices_record_payment`, `invoices_ar_summary`, `invoices_attention`.
+
 ## Vault (shared passwords)
 
 Kit's vault stores team logins — POS accounts, SaaS dashboards, Mailchimp, Squarespace, anything where a small group needs to share one set of credentials. Values are encrypted in the browser before they leave the user's device; Kit and the LLM never see plaintext.

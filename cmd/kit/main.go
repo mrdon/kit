@@ -30,6 +30,7 @@ import (
 	"github.com/mrdon/kit/internal/apps/googlecalendar"
 	"github.com/mrdon/kit/internal/apps/hoppers"
 	"github.com/mrdon/kit/internal/apps/integrations"
+	"github.com/mrdon/kit/internal/apps/invoices"
 	"github.com/mrdon/kit/internal/apps/kiosk"
 	"github.com/mrdon/kit/internal/apps/menu"
 	"github.com/mrdon/kit/internal/apps/posters"
@@ -303,6 +304,12 @@ func main() {
 	// Urgent=true (today: vault's failed-unlock alarm) trigger an
 	// immediate Slack DM in addition to the swipe-stack landing.
 	cards.ConfigurePushNotifier(newCardsPushNotifier(pool, app.Messenger))
+
+	// Invoices is a thin client of the separate invoicing core: the
+	// encryptor reads its stored API key and webhook secret, the base URL
+	// builds batch-PDF download links, cards show approvals (as links to
+	// the core's own page) and the messenger sends DMs.
+	invoices.Configure(enc, cfg.BaseURL, &invoicesCardAdapter{svc: cards.ServiceForGating()}, app.Messenger)
 
 	// Job scheduler, fenced so an orphaned older container stands down
 	// instead of running jobs on stale code.
