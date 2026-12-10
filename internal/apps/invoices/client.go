@@ -206,18 +206,14 @@ const maxRetryWait = 5 * time.Second
 // key still in flight, or an internal error the core itself marks retry.
 // Every policy or permission refusal stops here.
 func retryDelay(e *Error) time.Duration {
-	switch {
-	case e.Status == http.StatusBadGateway || e.Status == http.StatusServiceUnavailable ||
-		e.Status == http.StatusGatewayTimeout:
-		return backoff(e.RetryAfter)
-	case e.Code == "rate_limited" || (e.Code == "conflict" && e.Remedy == "retry") ||
-		(e.Code == "internal" && e.Remedy == "retry"):
-		if d := time.Duration(e.RetryAfter) * time.Second; d > maxRetryWait {
-			return -1
-		}
-		return backoff(e.RetryAfter)
+	transient := e.Status == http.StatusBadGateway || e.Status == http.StatusServiceUnavailable ||
+		e.Status == http.StatusGatewayTimeout ||
+		e.Code == "rate_limited" || (e.Code == "conflict" && e.Remedy == "retry") ||
+		(e.Code == "internal" && e.Remedy == "retry")
+	if !transient || time.Duration(e.RetryAfter)*time.Second > maxRetryWait {
+		return -1
 	}
-	return -1
+	return backoff(e.RetryAfter)
 }
 
 func backoff(retryAfter int) time.Duration {

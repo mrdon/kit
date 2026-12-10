@@ -184,3 +184,17 @@ func TestToolMetasMatchSnapshot(t *testing.T) {
 		t.Error("mark_delivered still asks the model for base64 photo bytes")
 	}
 }
+
+func TestLongRetryAfterGoesBackToTheModel(t *testing.T) {
+	for _, e := range []*Error{
+		{Status: http.StatusServiceUnavailable, Code: "unexpected_response", RetryAfter: 300},
+		{Status: http.StatusTooManyRequests, Code: "rate_limited", RetryAfter: 60},
+	} {
+		if d := retryDelay(e); d >= 0 {
+			t.Errorf("%d %s retry_after=%d: waits %v inside the tool call", e.Status, e.Code, e.RetryAfter, d)
+		}
+	}
+	if d := retryDelay(&Error{Status: http.StatusServiceUnavailable, RetryAfter: 2}); d != 2*time.Second {
+		t.Errorf("short Retry-After: %v", d)
+	}
+}

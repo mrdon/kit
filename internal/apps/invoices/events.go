@@ -95,19 +95,18 @@ func (a *App) ensureApprovalCardAs(ctx context.Context, tenantID uuid.UUID, cfg 
 }
 
 func (a *App) onApprovalDecided(ctx context.Context, tenantID uuid.UUID, d eventData) error {
-	row, err := getCardRow(ctx, a.pool, tenantID, approvalRef(d.ApprovalID))
-	if err != nil || row == nil {
+	if d.ApprovalID == "" {
+		return nil
+	}
+	ref := approvalRef(d.ApprovalID)
+	// Delivered before its approval.requested: record it as settled so the
+	// late request posts no card that nothing would ever close.
+	if tomb, err := claimClosed(ctx, a.pool, tenantID, ref); err != nil || tomb {
 		return err
 	}
-	closed, err := markClosed(ctx, a.pool, tenantID, row.Ref)
-	if err != nil || !closed {
+	row, first, err := a.closeRef(ctx, tenantID, ref, "Decided in the invoicing core: "+firstNonEmpty(d.Status, "closed")+".")
+	if row == nil || !first {
 		return err
-	}
-	note := "Decided in the invoicing core: " + firstNonEmpty(d.Status, "closed") + "."
-	if row.CardID != uuid.Nil && a.cards != nil {
-		if err := a.cards.CloseCard(ctx, tenantID, row.CardID, note); err != nil {
-			return fmt.Errorf("closing approval card: %w", err)
-		}
 	}
 	msg := fmt.Sprintf("The approval for %q was *%s*.", strings.TrimPrefix(row.Summary, "This needs approval: "),
 		firstNonEmpty(d.Status, "closed"))
@@ -115,7 +114,29 @@ func (a *App) onApprovalDecided(ctx context.Context, tenantID uuid.UUID, d event
 		msg += " The core runs it now if it was set to run on approval."
 	}
 	a.tellRequester(ctx, tenantID, row, msg)
-	return nil
+	return err
+}
+
+// closeRef marks ref closed, then closes its card. The row is stamped first
+// and re-read after, so a card being created at the same moment is either
+// seen here or sees the stamp (postClaimedCard). Closing the card is
+// idempotent, so a redelivery after a failed close tries again; first says
+// whether this call did the stamping, so people are told only once.
+func (a *App) closeRef(ctx context.Context, tenantID uuid.UUID, ref, note string) (*cardRow, bool, error) {
+	first, err := markClosed(ctx, a.pool, tenantID, ref)
+	if err != nil {
+		return nil, false, err
+	}
+	row, err := getCardRow(ctx, a.pool, tenantID, ref)
+	if err != nil || row == nil {
+		return nil, false, err
+	}
+	if row.CardID != uuid.Nil && a.cards != nil {
+		if err := a.cards.CloseCard(ctx, tenantID, row.CardID, note); err != nil {
+			return row, first, fmt.Errorf("closing card for %s: %w", ref, err)
+		}
+	}
+	return row, first, nil
 }
 
 // tellRequester reports back in the thread the request came from, or by
@@ -164,15 +185,19 @@ func (a *App) onPaymentFailed(ctx context.Context, tenantID uuid.UUID, cfg *Conf
 	if d.InvoiceID != "" {
 		body += " Invoice id: " + d.InvoiceID + "."
 	}
-	a.notifyChannel(ctx, tenantID, cfg, body)
-	if a.cards == nil {
-		return nil
+	// The card first: if it fails the core retries, and the channel notice
+	// (sent last) isn't posted once per attempt.
+	if a.cards != nil {
+		_, err := a.cards.CreateBriefing(ctx, tenantID, CardInput{
+			Title: "Invoice payment failed", Body: body + "\n\nAsk Kit about it, or open the invoicing core.",
+			Roles: []string{models.RoleAdmin}, Severity: "important",
+		})
+		if err != nil {
+			return fmt.Errorf("creating payment-failed card: %w", err)
+		}
 	}
-	_, err := a.cards.CreateBriefing(ctx, tenantID, CardInput{
-		Title: "Invoice payment failed", Body: body + "\n\nAsk Kit about it, or open the invoicing core.",
-		Roles: []string{models.RoleAdmin}, Severity: "important",
-	})
-	return err
+	a.notifyChannel(ctx, tenantID, cfg, body)
+	return nil
 }
 
 func (a *App) onAwaitingCustomer(ctx context.Context, tenantID uuid.UUID, cfg *Config, d eventData) error {
@@ -181,35 +206,34 @@ func (a *App) onAwaitingCustomer(ctx context.Context, tenantID uuid.UUID, cfg *C
 	}
 	body := fmt.Sprintf("Invoice %s is waiting on the customer for a document (%s). It goes ahead once they upload it.",
 		invoiceLabel(d), firstNonEmpty(d.DocumentType, "document"))
-	a.notifyChannel(ctx, tenantID, cfg, body)
 	row := cardRow{Ref: "awaiting:" + d.InvoiceID, InvoiceID: d.InvoiceID, Summary: body}
 	claimed, err := claimCard(ctx, a.pool, tenantID, row)
-	if err != nil || !claimed || a.cards == nil {
+	if err != nil {
 		return err
 	}
-	cardID, err := a.cards.CreateBriefing(ctx, tenantID, CardInput{
-		Title: "Waiting on a customer document", Body: body, Roles: []string{models.RoleAdmin}, Severity: "notable",
-	})
-	if err != nil {
-		return fmt.Errorf("creating awaiting-customer card: %w", err)
+	if claimed && a.cards != nil {
+		_, err = a.postClaimedCard(ctx, tenantID, row.Ref, func() (uuid.UUID, error) {
+			return a.cards.CreateBriefing(ctx, tenantID, CardInput{
+				Title: "Waiting on a customer document", Body: body, Roles: []string{models.RoleAdmin}, Severity: "notable",
+			})
+		})
+		if err != nil {
+			return fmt.Errorf("creating awaiting-customer card: %w", err)
+		}
 	}
-	return setCardID(ctx, a.pool, tenantID, row.Ref, cardID)
+	// Last, so a failed attempt that the core retries doesn't post it twice.
+	a.notifyChannel(ctx, tenantID, cfg, body)
+	return nil
 }
 
 func (a *App) onDocumentUploaded(ctx context.Context, tenantID uuid.UUID, cfg *Config, d eventData) error {
+	if d.InvoiceID != "" {
+		if _, _, err := a.closeRef(ctx, tenantID, "awaiting:"+d.InvoiceID, "The customer uploaded the document."); err != nil {
+			return err
+		}
+	}
 	a.notifyChannel(ctx, tenantID, cfg, fmt.Sprintf("A customer uploaded a %s.", firstNonEmpty(d.Type, "document")))
-	if d.InvoiceID == "" {
-		return nil
-	}
-	row, err := getCardRow(ctx, a.pool, tenantID, "awaiting:"+d.InvoiceID)
-	if err != nil || row == nil {
-		return err
-	}
-	closed, err := markClosed(ctx, a.pool, tenantID, row.Ref)
-	if err != nil || !closed || row.CardID == uuid.Nil || a.cards == nil {
-		return err
-	}
-	return a.cards.CloseCard(ctx, tenantID, row.CardID, "The customer uploaded the document.")
+	return nil
 }
 
 // notifyChannel posts to the tenant's notification channel, if one is set.

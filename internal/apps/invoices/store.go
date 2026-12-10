@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -65,13 +66,41 @@ func attachOrigin(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID, r
 	return nil
 }
 
-func setCardID(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID, ref string, cardID uuid.UUID) error {
-	_, err := pool.Exec(ctx, `UPDATE app_invoices_cards SET card_id = $3 WHERE tenant_id = $1 AND ref = $2`,
-		tenantID, ref, cardID)
+// setCardID records the card posted for ref. It reports whether the row was
+// already closed: a decision that landed while the card was being created
+// found no card to close, so the caller must close it.
+func setCardID(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID, ref string, cardID uuid.UUID) (bool, error) {
+	var closed bool
+	err := pool.QueryRow(ctx, `UPDATE app_invoices_cards SET card_id = $3 WHERE tenant_id = $1 AND ref = $2
+		RETURNING closed_at IS NOT NULL`, tenantID, ref, cardID).Scan(&closed)
 	if err != nil {
-		return fmt.Errorf("recording card for %s: %w", ref, err)
+		return false, fmt.Errorf("recording card for %s: %w", ref, err)
 	}
-	return nil
+	return closed, nil
+}
+
+// releaseClaim drops a claim whose card was never posted, so the next
+// attempt (the core's webhook retry, or the webhook after a failed
+// synchronous try) can post it instead of finding the ref taken forever.
+// A closed row stays: it records that there is nothing left to post.
+func releaseClaim(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID, ref string) {
+	_, err := pool.Exec(context.WithoutCancel(ctx), `DELETE FROM app_invoices_cards
+		WHERE tenant_id = $1 AND ref = $2 AND card_id IS NULL AND closed_at IS NULL`, tenantID, ref)
+	if err != nil {
+		slog.Warn("invoices: releasing card claim", "tenant_id", tenantID, "ref", ref, "error", err)
+	}
+}
+
+// claimClosed records ref as settled when no row exists yet (a decision
+// delivered before its request), so a late request posts no card. It
+// reports whether it inserted the row.
+func claimClosed(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID, ref string) (bool, error) {
+	tag, err := pool.Exec(ctx, `INSERT INTO app_invoices_cards (tenant_id, ref, closed_at)
+		VALUES ($1, $2, NOW()) ON CONFLICT (tenant_id, ref) DO NOTHING`, tenantID, ref)
+	if err != nil {
+		return false, fmt.Errorf("recording settled %s: %w", ref, err)
+	}
+	return tag.RowsAffected() == 1, nil
 }
 
 const cardCols = `ref, card_id, invoice_id, approval_url, summary, requester_user_id,
@@ -153,6 +182,6 @@ func recordEvent(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID, ev
 // forgetEvent removes an event id after its handler failed, so the core's
 // retry is processed rather than acknowledged as a duplicate.
 func forgetEvent(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID, eventID string) {
-	_, _ = pool.Exec(ctx, `DELETE FROM app_invoices_webhook_events WHERE tenant_id = $1 AND event_id = $2`,
+	_, _ = pool.Exec(context.WithoutCancel(ctx), `DELETE FROM app_invoices_webhook_events WHERE tenant_id = $1 AND event_id = $2`,
 		tenantID, eventID)
 }

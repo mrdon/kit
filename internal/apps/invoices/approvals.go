@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -124,15 +125,47 @@ func (a *App) ensureApprovalCard(ctx context.Context, tenantID uuid.UUID, cfg *C
 	if len(in.UserIDs) == 0 {
 		in.Roles = []string{models.RoleAdmin}
 	}
-	cardID, err := a.cards.CreateApprovalCard(ctx, tenantID, in)
+	// The card leaves the stack when the approval would expire in the core,
+	// even if no approval.decided ever reaches Kit.
+	if exp, err := time.Parse(time.RFC3339, n.ExpiresAt); err == nil {
+		in.ExpiresAt = &exp
+	}
+	posted, err := a.postClaimedCard(ctx, tenantID, row.Ref, func() (uuid.UUID, error) {
+		return a.cards.CreateApprovalCard(ctx, tenantID, in)
+	})
 	if err != nil {
 		return approvers, fmt.Errorf("creating approval card: %w", err)
 	}
-	if err := setCardID(ctx, a.pool, tenantID, row.Ref, cardID); err != nil {
-		return approvers, err
+	if posted {
+		a.dmApprovers(ctx, tenantID, n, approvers)
 	}
-	a.dmApprovers(ctx, tenantID, n, approvers)
 	return approvers, nil
+}
+
+// postClaimedCard creates the card for a ref this call claimed and records
+// it. If creating fails, the claim is released so a later attempt can post
+// it. If the row was closed while the card was being created (the decision
+// or upload arrived meanwhile), the new card is closed straight away and
+// posted is false.
+func (a *App) postClaimedCard(ctx context.Context, tenantID uuid.UUID, ref string,
+	create func() (uuid.UUID, error),
+) (bool, error) {
+	cardID, err := create()
+	if err != nil {
+		releaseClaim(ctx, a.pool, tenantID, ref)
+		return false, err
+	}
+	closed, err := setCardID(ctx, a.pool, tenantID, ref, cardID)
+	if err != nil {
+		return false, err
+	}
+	if !closed {
+		return true, nil
+	}
+	if err := a.cards.CloseCard(ctx, tenantID, cardID, "Already settled in the invoicing core."); err != nil {
+		return false, fmt.Errorf("closing settled card: %w", err)
+	}
+	return false, nil
 }
 
 func approvalCardBody(n approvalNotice, approvers []approver) string {

@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -100,28 +101,41 @@ type fakeCards struct {
 	created []CardInput
 	ids     []uuid.UUID
 	closed  map[uuid.UUID]string
+	// failCreates / failCloses make the next n calls fail, to test retries.
+	failCreates int
+	failCloses  int
 }
 
-func (c *fakeCards) add(in CardInput) uuid.UUID {
+var errFakeCards = errors.New("fake cards: injected failure")
+
+func (c *fakeCards) add(in CardInput) (uuid.UUID, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.failCreates > 0 {
+		c.failCreates--
+		return uuid.Nil, errFakeCards
+	}
 	id := uuid.New()
 	c.created = append(c.created, in)
 	c.ids = append(c.ids, id)
-	return id
+	return id, nil
 }
 
 func (c *fakeCards) CreateApprovalCard(_ context.Context, _ uuid.UUID, in CardInput) (uuid.UUID, error) {
-	return c.add(in), nil
+	return c.add(in)
 }
 
 func (c *fakeCards) CreateBriefing(_ context.Context, _ uuid.UUID, in CardInput) (uuid.UUID, error) {
-	return c.add(in), nil
+	return c.add(in)
 }
 
 func (c *fakeCards) CloseCard(_ context.Context, _, cardID uuid.UUID, note string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.failCloses > 0 {
+		c.failCloses--
+		return errFakeCards
+	}
 	if c.closed == nil {
 		c.closed = map[uuid.UUID]string{}
 	}

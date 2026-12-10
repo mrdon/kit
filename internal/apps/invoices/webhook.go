@@ -1,6 +1,7 @@
 package invoices
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -29,6 +30,10 @@ const webhookTolerance = 5 * time.Minute
 
 // maxWebhookBody bounds a delivery. Payloads are a few hundred bytes.
 const maxWebhookBody = 1 << 20
+
+// webhookWorkTimeout bounds handling one verified event, detached from the
+// core's connection.
+const webhookWorkTimeout = 2 * time.Minute
 
 var (
 	errSigMissing  = errors.New("missing or malformed signature")
@@ -96,7 +101,12 @@ type envelope struct {
 // path. It answers 2xx for anything handled, ignored or already seen; 401
 // for a bad signature; 500 when a handler failed, so the core retries.
 func (a *App) handleWebhook(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
+	// The core gives up on a delivery after 10 seconds and the approval
+	// handler calls back into the core, so the work must not die with the
+	// request: a half-done handler that then fails to forget the event id
+	// would have its retry acknowledged as a duplicate and the event lost.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), webhookWorkTimeout)
+	defer cancel()
 	tenant, err := models.GetTenantBySlug(ctx, a.pool, r.PathValue("slug"))
 	if err != nil || tenant == nil {
 		http.NotFound(w, r)

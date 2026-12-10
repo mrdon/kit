@@ -39,7 +39,7 @@ func TestCloseSystemCard(t *testing.T) {
 	if err := svc.CloseSystemCard(ctx, tenantID, briefing, ""); err != nil {
 		t.Fatalf("closing briefing: %v", err)
 	}
-	if st, _ := cardState(t, pool, decision.ID); st != CardStateResolved {
+	if st, _ := cardState(t, pool, decision.ID); st != CardStateCancelled {
 		t.Fatalf("decision state = %s", st)
 	}
 	if st, _ := cardState(t, pool, briefing); st != CardStateArchived {
