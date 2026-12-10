@@ -38,6 +38,8 @@ type fakeCore struct {
 	mu      sync.Mutex
 	calls   []coreCall
 	answers map[string][]cannedAnswer // per op, consumed in order; the last repeats
+	// oauth, when set, serves the core's /oauth/ endpoints (oauth_test.go).
+	oauth http.Handler
 }
 
 type cannedAnswer struct {
@@ -60,6 +62,13 @@ func (f *fakeCore) on(op string, status int, body string) {
 }
 
 func (f *fakeCore) serve(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	oauth := f.oauth
+	f.mu.Unlock()
+	if oauth != nil && strings.HasPrefix(r.URL.Path, "/oauth/") {
+		oauth.ServeHTTP(w, r)
+		return
+	}
 	op := strings.TrimPrefix(r.URL.Path, "/v1/ops/")
 	raw, _ := io.ReadAll(r.Body)
 	var body map[string]any

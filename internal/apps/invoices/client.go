@@ -3,6 +3,8 @@ package invoices
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,9 +17,12 @@ import (
 )
 
 // Request headers of the core's REST contract (internal/api/auth.go in the
-// core). Kit authenticates with one integration API key and asserts which
-// Slack user it acts for; the core decides what that user may do.
+// core). Kit calls either with a person's own OAuth access token (they
+// connected once; preferred), or with its integration API key asserting
+// which Slack user it acts for (the fallback). The core decides what that
+// user may do.
 const (
+	headerRequestID      = "X-Request-Id"
 	headerActingProvider = "Invoices-Acting-User-Provider"
 	headerActingUser     = "Invoices-Acting-User"
 	headerAgent          = "Invoices-Agent"
@@ -49,10 +54,37 @@ const defaultTimeout = 45 * time.Second
 
 // Identity is who a call acts for: the Slack user, and which of Kit's
 // agents is calling. The core maps the Slack id to one of its users.
+//
+// With Tokens set, the call carries the person's own OAuth access token
+// and no acting-user or agent headers (the core refuses those with an
+// OAuth token: it already knows the user and the agent they consented
+// to). AgentLabel then only names Kit's surface in the request id, which
+// the core writes to its audit log.
 type Identity struct {
 	SlackUserID string
 	AgentLabel  string
 	AgentKind   string
+	Tokens      tokenSource
+}
+
+func (id Identity) oauth() bool { return id.Tokens != nil }
+
+// requestID names Kit's surface in the request id the core records with
+// every audit event ("kit.slack-chat.<random>"), so one OAuth connection
+// used from Slack, MCP and jobs can still be told apart.
+func requestID(label string) string {
+	surface := strings.Map(func(r rune) rune {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' {
+			return r
+		}
+		return '-'
+	}, strings.ToLower(strings.TrimPrefix(label, "kit/")))
+	if surface == "" {
+		surface = "kit"
+	}
+	b := make([]byte, 8)
+	_, _ = rand.Read(b)
+	return "kit." + surface + "." + hex.EncodeToString(b)
 }
 
 // CallOptions are the per-call headers beyond identity.
@@ -100,9 +132,17 @@ func (c *Client) Call(ctx context.Context, id Identity, op string, write bool, i
 	if write && opts.IdempotencyKey == "" {
 		return nil, fmt.Errorf("calling %s: a write needs an idempotency key", op)
 	}
-	if id.SlackUserID == "" {
+	if !id.oauth() && id.SlackUserID == "" {
 		return nil, fmt.Errorf("calling %s: no Slack user to act for", op)
 	}
+	bearer := c.apiKey
+	if id.oauth() {
+		var err error
+		if bearer, err = id.Tokens.AccessToken(ctx, ""); err != nil {
+			return nil, fmt.Errorf("calling %s: %w", op, err)
+		}
+	}
+	rid := requestID(id.AgentLabel)
 	body, err := json.Marshal(input)
 	if err != nil {
 		return nil, fmt.Errorf("encoding %s input: %w", op, err)
@@ -111,8 +151,18 @@ func (c *Client) Call(ctx context.Context, id Identity, op string, write bool, i
 		body = []byte("{}")
 	}
 	var lastErr error
+	renewed := false
 	for attempt := 1; attempt <= c.maxAttempts; attempt++ {
-		res, wait, err := c.attempt(ctx, id, op, body, opts)
+		res, wait, err := c.attempt(ctx, id, bearer, rid, op, body, opts)
+		if err != nil && id.oauth() && !renewed && tokenRejected(err) {
+			// The access token died early (revoked, or the clock is off):
+			// get a fresh one once and try again straight away.
+			renewed = true
+			if bearer, err = id.Tokens.AccessToken(ctx, bearer); err != nil {
+				return nil, fmt.Errorf("calling %s: %w", op, err)
+			}
+			res, wait, err = c.attempt(ctx, id, bearer, rid, op, body, opts)
+		}
 		if err == nil {
 			return res, nil
 		}
@@ -129,12 +179,13 @@ func (c *Client) Call(ctx context.Context, id Identity, op string, write bool, i
 
 // attempt makes one request. wait >= 0 means the failure is safe to retry
 // after that delay; wait < 0 means stop.
-func (c *Client) attempt(ctx context.Context, id Identity, op string, body []byte, opts CallOptions) (*Result, time.Duration, error) {
+func (c *Client) attempt(ctx context.Context, id Identity, bearer, rid, op string, body []byte, opts CallOptions,
+) (*Result, time.Duration, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/v1/ops/"+op, bytes.NewReader(body))
 	if err != nil {
 		return nil, -1, fmt.Errorf("building %s request: %w", op, err)
 	}
-	c.setHeaders(req, id, opts)
+	c.setHeaders(req, id, bearer, rid, opts)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -158,18 +209,21 @@ func (c *Client) attempt(ctx context.Context, id Identity, op string, body []byt
 	return nil, retryDelay(apiErr), apiErr
 }
 
-func (c *Client) setHeaders(req *http.Request, id Identity, opts CallOptions) {
-	req.Header.Set("Authorization", "Bearer "+c.apiKey)
+func (c *Client) setHeaders(req *http.Request, id Identity, bearer, rid string, opts CallOptions) {
+	req.Header.Set("Authorization", "Bearer "+bearer)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "kit-invoices/1")
-	req.Header.Set(headerActingProvider, "slack")
-	req.Header.Set(headerActingUser, id.SlackUserID)
-	if id.AgentLabel != "" {
-		req.Header.Set(headerAgent, id.AgentLabel)
-	}
-	if id.AgentKind != "" {
-		req.Header.Set(headerAgentKind, id.AgentKind)
+	req.Header.Set(headerRequestID, rid)
+	if !id.oauth() {
+		req.Header.Set(headerActingProvider, "slack")
+		req.Header.Set(headerActingUser, id.SlackUserID)
+		if id.AgentLabel != "" {
+			req.Header.Set(headerAgent, id.AgentLabel)
+		}
+		if id.AgentKind != "" {
+			req.Header.Set(headerAgentKind, id.AgentKind)
+		}
 	}
 	if opts.IdempotencyKey != "" {
 		req.Header.Set(headerIdempotencyKey, opts.IdempotencyKey)
@@ -194,6 +248,13 @@ func decodeSuccess(raw []byte) (*Result, error) {
 		return nil, err
 	}
 	return &Result{Data: env.Data, RequestID: env.Meta.RequestID, Replayed: env.Meta.Replayed}, nil
+}
+
+// tokenRejected reports whether the core refused the credential itself
+// (an expired or revoked access token), as opposed to the request.
+func tokenRejected(err error) bool {
+	var e *Error
+	return errors.As(err, &e) && e.Status == http.StatusUnauthorized
 }
 
 // maxRetryWait is the longest Retry-After Kit will sit through inside one

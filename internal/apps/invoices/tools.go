@@ -39,16 +39,20 @@ const maxResultChars = 12000
 
 // runTool executes one invoices tool for inv.
 func (a *App) runTool(ctx context.Context, inv invocation, tool string, raw json.RawMessage) outcome {
+	if isLocalTool(tool) {
+		return a.runLocalTool(ctx, inv, tool)
+	}
 	spec, ok := specFor(tool)
 	if !ok {
 		return outcome{Text: "Unknown invoices tool " + tool + ".", Failed: true}
 	}
-	if inv.Identity.SlackUserID == "" {
-		return outcome{Text: "The invoicing core only acts for a person with a Slack identity; this caller has none.", Failed: true}
-	}
 	client, cfg, err := a.clientFor(ctx, inv.TenantID)
 	if err != nil {
 		return outcome{Text: notConnectedText(err), Failed: true}
+	}
+	var refusal string
+	if inv.Identity, refusal = a.identityFor(ctx, inv, cfg); refusal != "" {
+		return outcome{Text: refusal, Failed: true}
 	}
 	input, ref, err := splitInput(raw)
 	if err != nil {
@@ -74,6 +78,9 @@ func (a *App) runTool(ctx context.Context, inv invocation, tool string, raw json
 func (a *App) failure(ctx context.Context, inv invocation, cfg *Config, client *Client, spec toolSpec,
 	input json.RawMessage, err error,
 ) outcome {
+	if text, ok := a.callFailureText(ctx, inv.TenantID, err); ok {
+		return outcome{Text: text, Failed: true}
+	}
 	var ce *Error
 	if !errors.As(err, &ce) {
 		slog.Warn("invoices: core call failed", "tenant_id", inv.TenantID, "op", spec.Op, "error", err)

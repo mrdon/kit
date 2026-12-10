@@ -34,6 +34,11 @@ type Config struct {
 	WebhookSecret    string
 	OwnerSlackUserID string
 	NotifyChannel    string
+	// AllowAssertedIdentity lets Kit fall back to asserting a person's
+	// Slack id (with APIKey) when they haven't connected their own
+	// invoicing account. Default true while people connect; turn it off
+	// once everyone has, and drop identity.assert from the core's ceiling.
+	AllowAssertedIdentity bool
 }
 
 // typeSpec declares the integration form. The API key and the webhook
@@ -45,8 +50,9 @@ func typeSpec() integrations.TypeSpec {
 		AuthType:    AuthType,
 		DisplayName: "Invoicing core",
 		Description: "Connect Kit to your invoicing core so people can draft, issue and look up invoices from Slack. " +
-			"In the core, an owner installs an api_key integration for Kit (its ceiling must include identity.assert), " +
-			"issues it an API key, and adds a webhook subscription pointing at Kit's receiver URL " +
+			"Each person then connects their own invoicing account once (Kit acts as them, within what they allow). " +
+			"In the core, an owner installs an api_key integration for Kit (with identity.assert while people still " +
+			"use the fallback), issues it an API key, and adds a webhook subscription pointing at Kit's receiver URL " +
 			"(https://<kit>/<workspace>/apps/invoices/webhook).",
 		Scope: integrations.ScopeTenant,
 		Fields: []integrations.FieldSpec{
@@ -61,6 +67,10 @@ func typeSpec() integrations.TypeSpec {
 				Help: "The owner Kit acts for in the background: the daily attention digest and looking up approvers for webhooks. e.g. U0123ABCD"},
 			{Name: "notify_channel", Label: "Notification channel id (optional)", InputType: "text", Required: false,
 				Help: "A Slack channel id where Kit posts invoice and payment events. Leave blank for none."},
+			{Name: "allow_asserted_identity", Label: "Act for people who haven't connected (yes/no)", InputType: "text",
+				Required: false, Default: "yes",
+				Help: "yes: someone who hasn't connected their own invoicing account is still served, with Kit asserting " +
+					"their Slack id (needs identity.assert in the core). no: they're asked to connect first."},
 		},
 	}
 }
@@ -86,9 +96,10 @@ func (a *App) LoadConfig(ctx context.Context, tenantID uuid.UUID) (*Config, erro
 		return nil, ErrNotConfigured
 	}
 	cfg := &Config{
-		BaseURL:          configString(integ.Config, "base_url"),
-		OwnerSlackUserID: configString(integ.Config, "owner_slack_user_id"),
-		NotifyChannel:    configString(integ.Config, "notify_channel"),
+		BaseURL:               configString(integ.Config, "base_url"),
+		OwnerSlackUserID:      configString(integ.Config, "owner_slack_user_id"),
+		NotifyChannel:         configString(integ.Config, "notify_channel"),
+		AllowAssertedIdentity: allowAsserted(configString(integ.Config, "allow_asserted_identity")),
 	}
 	if cfg.APIKey, err = a.enc.Decrypt(primaryEnc); err != nil {
 		return nil, fmt.Errorf("decrypting invoices API key: %w", err)
@@ -121,6 +132,16 @@ func validBaseURL(raw string) error {
 		return fmt.Errorf("the invoicing core URL %q is not an absolute http(s) URL; reconnect the integration", raw)
 	}
 	return nil
+}
+
+// allowAsserted reads the fallback switch: on unless explicitly turned off.
+func allowAsserted(v string) bool {
+	switch strings.ToLower(v) {
+	case "no", "false", "off", "0":
+		return false
+	default:
+		return true
+	}
 }
 
 func configString(cfg map[string]any, key string) string {

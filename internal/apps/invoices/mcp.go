@@ -38,16 +38,17 @@ func mcpHandler(a *App, name string) mcpserver.ToolHandlerFunc {
 	})
 }
 
-// mcpInvocation acts for the MCP caller. Only a person (with a Slack
-// identity) can act in the core; devices and job actors carry none.
+// mcpInvocation acts for the MCP caller. Only a person can act in the
+// core (with their own connection, or a Slack identity Kit vouches for);
+// devices and job actors carry neither.
 func mcpInvocation(a *App, c *services.Caller) invocation {
 	inv := invocation{
 		TenantID: c.TenantID,
-		UserID:   c.UserID,
 		Identity: Identity{AgentLabel: AgentMCP, AgentKind: KindInteractive},
 		Scope:    MCPScope(c.UserID, a.now()),
 	}
 	if c.Kind == "" || c.Kind == services.CallerUser {
+		inv.UserID = c.UserID
 		inv.Identity.SlackUserID = c.Identity
 	}
 	return inv

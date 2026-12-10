@@ -20,9 +20,11 @@ func registerAgentTools(r *tools.Registry, a *App) {
 	}
 }
 
-// agentInvocation reads who and where from an agent run. A scheduled job
-// acts for its owner through Kit's headless scheduler agent; anything else
-// is the person chatting with Kit.
+// agentInvocation reads who and where from an agent run: the person
+// chatting with Kit, or for a scheduled job its owner. Either way the call
+// uses that person's own invoicing connection when they have one (the
+// label then only names the surface in the core's request id), else the
+// asserted fallback through Kit's slack-chat or headless scheduler agent.
 func agentInvocation(ec *tools.ExecContext) invocation {
 	inv := invocation{Channel: ec.Channel, ThreadTS: ec.ThreadTS}
 	if ec.Tenant != nil {

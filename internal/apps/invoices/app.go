@@ -25,6 +25,7 @@ import (
 
 	"github.com/mrdon/kit/internal/apps"
 	"github.com/mrdon/kit/internal/apps/integrations"
+	"github.com/mrdon/kit/internal/auth"
 	"github.com/mrdon/kit/internal/crypto"
 	"github.com/mrdon/kit/internal/models"
 	"github.com/mrdon/kit/internal/prompts"
@@ -53,6 +54,7 @@ func init() {
 type App struct {
 	pool       *pgxpool.Pool
 	enc        *crypto.Encryptor
+	signer     *auth.SessionSigner
 	baseURL    string
 	cards      CardSurface
 	notifier   Notifier
@@ -69,14 +71,16 @@ func (a *App) Init(pool *pgxpool.Pool) {
 	a.registerScheduledTasks()
 }
 
-// Configure wires the encryptor (stored secrets), Kit's public base URL
-// (download links), the card surface and the messenger. Called once from
-// main.go.
-func Configure(enc *crypto.Encryptor, baseURL string, cards CardSurface, m messenger.Messenger) {
+// Configure wires the encryptor (stored secrets), the session signer (the
+// per-user connect page sits behind Kit's login), Kit's public base URL
+// (download links, OAuth client id and redirect), the card surface and the
+// messenger. Called once from main.go.
+func Configure(enc *crypto.Encryptor, signer *auth.SessionSigner, baseURL string, cards CardSurface, m messenger.Messenger) {
 	if instance == nil {
 		return
 	}
 	instance.enc = enc
+	instance.signer = signer
 	instance.baseURL = baseURL
 	instance.cards = cards
 	instance.notifier = &slackNotifier{pool: instance.pool, enc: enc, messenger: m}
@@ -126,8 +130,10 @@ func (a *App) RegisterMCPTools(_ *pgxpool.Pool, _ *services.Services) []mcpserve
 	return buildMCPTools(a)
 }
 
-// RegisterRoutes adds the webhook receiver. Its {slug} makes the
-// enablement gate 404 it for tenants that turned the app off.
+// RegisterRoutes adds the webhook receiver and the per-user connect. The
+// {slug} routes are 404'd by the enablement gate for tenants that turned
+// the app off; the tenant-less callback checks enablement itself.
 func (a *App) RegisterRoutes(mux apps.Mux) {
 	mux.HandleFunc("POST /{slug}/apps/invoices/webhook", a.handleWebhook)
+	a.registerOAuthRoutes(mux)
 }

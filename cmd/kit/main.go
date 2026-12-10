@@ -309,7 +309,7 @@ func main() {
 	// encryptor reads its stored API key and webhook secret, the base URL
 	// builds batch-PDF download links, cards show approvals (as links to
 	// the core's own page) and the messenger sends DMs.
-	invoices.Configure(enc, cfg.BaseURL, &invoicesCardAdapter{svc: cards.ServiceForGating()}, app.Messenger)
+	invoices.Configure(enc, sessionSigner, cfg.BaseURL, &invoicesCardAdapter{svc: cards.ServiceForGating()}, app.Messenger)
 
 	// Job scheduler, fenced so an orphaned older container stands down
 	// instead of running jobs on stale code.

@@ -118,7 +118,20 @@ func invoicesToolMetas() []services.ToolMeta {
 		}
 		out = append(out, services.ToolMeta{Name: s.Tool, Description: desc, Schema: schema})
 	}
-	return out
+	return append(out, localToolMetas()...)
+}
+
+// localToolMetas are Kit's own tools for a person's invoicing connection.
+func localToolMetas() []services.ToolMeta {
+	empty := map[string]any{"type": "object", "properties": map[string]any{}}
+	return []services.ToolMeta{
+		{Name: toolConnect, Schema: empty, Description: "Whether the person has connected their own invoicing " +
+			"account, and the link to connect (or reconnect). Connecting once lets Kit act as them in the invoicing " +
+			"core, within what they allow on the core's own page. Use it when they ask to connect, when a tool says " +
+			"they aren't connected, or to change what Kit may do for them."},
+		{Name: toolDisconnect, Schema: empty, Description: "Disconnect the person's invoicing account: the core " +
+			"revokes Kit's access for them and Kit forgets it. Only when the person asks."},
+	}
 }
 
 func asMap(v any) map[string]any {

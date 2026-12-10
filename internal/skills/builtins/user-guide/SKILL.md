@@ -376,9 +376,11 @@ If your business runs its invoices in a separate invoicing core, Kit can draft, 
 > "Record check 1042 from Sample Bar for $250 against invoice 26014."
 > "Print everything for tomorrow's delivery run."
 
+Each person then connects their own invoicing account once: ask Kit to "connect invoicing" (or open the link it gives you), sign in to the invoicing core and choose what Kit may do for you. From then on Kit acts as you there, within what you allowed. "Disconnect invoicing" revokes it. Until you connect, Kit may vouch for your Slack identity instead, if your admin allows that.
+
 When something needs an approval (a discount over the limit, a large invoice), Kit tells you who must approve and the approver gets a card with a link to the invoicing core's approval page. Approving happens on that page, never in Kit; the card closes itself once it's decided and Kit reports back in your thread. A refusal comes with the reason and what to do about it. The owner also gets a morning card listing what needs attention.
 
-Tools: the `invoices_*` family (agent and MCP), e.g. `invoices_create_draft`, `invoices_issue`, `invoices_record_payment`, `invoices_ar_summary`, `invoices_attention`.
+Tools: the `invoices_*` family (agent and MCP), e.g. `invoices_connect`, `invoices_create_draft`, `invoices_issue`, `invoices_record_payment`, `invoices_ar_summary`, `invoices_attention`.
 
 ## Vault (shared passwords)
 

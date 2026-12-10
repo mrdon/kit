@@ -164,9 +164,16 @@ func TestIdempotencyKeyIsDeterministic(t *testing.T) {
 }
 
 func TestToolMetasMatchSnapshot(t *testing.T) {
-	metas := invoicesToolMetas()
-	if len(metas) != len(toolSpecs) {
-		t.Fatalf("metas = %d, specs = %d", len(metas), len(toolSpecs))
+	all := invoicesToolMetas()
+	local := localToolMetas()
+	if len(all) != len(toolSpecs)+len(local) {
+		t.Fatalf("metas = %d, specs = %d + %d local", len(all), len(toolSpecs), len(local))
+	}
+	metas := all[:len(toolSpecs)]
+	for i, m := range all[len(toolSpecs):] {
+		if m.Name != local[i].Name || !isLocalTool(m.Name) {
+			t.Fatalf("local tool %d = %s", i, m.Name)
+		}
 	}
 	seen := map[string]bool{}
 	for i, m := range metas {
