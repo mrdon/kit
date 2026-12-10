@@ -24,7 +24,8 @@ become a card that links to the core's own approval page.
    connects again.
 2. An **`api_key` integration for Kit**, installed by an owner, for the
    fallback and background work. Its ceiling includes **`identity.assert`**
-   while people still use the fallback (Kit asserts their Slack id) plus
+   (Kit asserts the owner's Slack id for background work, and people's for
+   the fallback; keep it even after everyone has connected) plus
    whatever Kit should be able to do (e.g. `invoice.read`, `invoice.draft`,
    `invoice.issue`, `invoice.deliver`, `customer.read`, `customer.write`,
    `payment.read`, `payment.record`, `payment.apply`, `document.request`,
@@ -100,8 +101,10 @@ the core's Dynamic Client Registration instead (stored per core in
   deletes the row. People can also revoke Kit on the core's Connections page.
 - **Fallback.** Not connected and the workspace allows it: the asserted path
   below. Not allowed: the tool answers with the person's connect link and
-  sends nothing. When everyone has connected, set the switch to `no` and drop
-  `identity.assert` from the api_key integration's ceiling.
+  sends nothing. When everyone has connected, set the switch to `no`. Keep
+  `identity.assert` in the api_key integration's ceiling: the background
+  work below still asserts the owner's Slack id, and the digest and webhook
+  approver lookups fail without it.
 
 ## Background work (no person in the loop)
 

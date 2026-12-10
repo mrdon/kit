@@ -34,6 +34,9 @@ type fakeAS struct {
 	// failRefresh answers every refresh with invalid_grant.
 	failRefresh bool
 	expiresIn   int64
+	// onRotate runs while a refresh request is in flight, before it is
+	// answered.
+	onRotate func()
 }
 
 type fakeCode struct {
@@ -144,6 +147,9 @@ func (as *fakeAS) exchange(w http.ResponseWriter, f url.Values) {
 
 func (as *fakeAS) rotate(w http.ResponseWriter, f url.Values) {
 	time.Sleep(as.refreshDelay)
+	if as.onRotate != nil {
+		as.onRotate()
+	}
 	as.mu.Lock()
 	defer as.mu.Unlock()
 	as.refreshes++

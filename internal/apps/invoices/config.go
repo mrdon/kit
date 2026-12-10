@@ -37,7 +37,9 @@ type Config struct {
 	// AllowAssertedIdentity lets Kit fall back to asserting a person's
 	// Slack id (with APIKey) when they haven't connected their own
 	// invoicing account. Default true while people connect; turn it off
-	// once everyone has, and drop identity.assert from the core's ceiling.
+	// once everyone has. The core's ceiling keeps identity.assert either
+	// way: background work (digest, webhook approver lookups) asserts the
+	// owner's Slack id.
 	AllowAssertedIdentity bool
 }
 
@@ -51,8 +53,8 @@ func typeSpec() integrations.TypeSpec {
 		DisplayName: "Invoicing core",
 		Description: "Connect Kit to your invoicing core so people can draft, issue and look up invoices from Slack. " +
 			"Each person then connects their own invoicing account once (Kit acts as them, within what they allow). " +
-			"In the core, an owner installs an api_key integration for Kit (with identity.assert while people still " +
-			"use the fallback), issues it an API key, and adds a webhook subscription pointing at Kit's receiver URL " +
+			"In the core, an owner installs an api_key integration for Kit (its ceiling must include identity.assert, " +
+			"for background work and the fallback), issues it an API key, and adds a webhook subscription pointing at Kit's receiver URL " +
 			"(https://<kit>/<workspace>/apps/invoices/webhook).",
 		Scope: integrations.ScopeTenant,
 		Fields: []integrations.FieldSpec{

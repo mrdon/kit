@@ -75,11 +75,21 @@ func (u *userTokens) lock() func() {
 	return mu.Unlock
 }
 
+// refreshTimeout bounds a whole refresh: the row lock wait, the token
+// request and the save.
+const refreshTimeout = 2 * oauthTimeout
+
 // refresh rotates the user's tokens under a row lock. Whoever gets the
 // lock second finds the new token and uses it. A dead grant (invalid_grant)
 // deletes the connection and returns ErrReconnect.
+//
+// It runs detached from the caller's cancellation: once the core has
+// rotated the refresh token, the new pair must be saved, or the next
+// refresh replays the old one and the core revokes the whole session.
 func (u *userTokens) refresh(ctx context.Context, rejected string) (string, error) {
 	defer u.lock()()
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refreshTimeout)
+	defer cancel()
 	var access string
 	dead := false
 	err := pgx.BeginFunc(ctx, u.app.pool, func(tx pgx.Tx) error {
@@ -94,25 +104,8 @@ func (u *userTokens) refresh(ctx context.Context, rejected string) (string, erro
 			access = row.AccessToken
 			return nil
 		}
-		if row.RefreshToken == "" {
-			dead = true
-			return u.app.deleteUserToken(ctx, tx, u.tenantID, u.userID)
-		}
-		ans, err := u.app.refreshGrant(ctx, row)
-		if grantDead(err) {
-			dead = true
-			return u.app.deleteUserToken(ctx, tx, u.tenantID, u.userID)
-		}
-		if err != nil {
-			return err
-		}
-		next := *row
-		next.AccessToken, next.AccessExpiresAt = ans.AccessToken, u.app.expiresAt(ans)
-		if ans.RefreshToken != "" {
-			next.RefreshToken = ans.RefreshToken
-		}
-		access = next.AccessToken
-		return u.app.saveUserToken(ctx, tx, u.tenantID, u.userID, next, true)
+		access, dead, err = u.rotate(ctx, tx, row, rejected)
+		return err
 	})
 	if err != nil {
 		return "", fmt.Errorf("refreshing invoices token: %w", err)
@@ -125,26 +118,60 @@ func (u *userTokens) refresh(ctx context.Context, rejected string) (string, erro
 	return access, nil
 }
 
-// disconnect revokes the user's session at the core and forgets it. The
+// rotate trades row's refresh token for a new pair inside tx (row locked).
+// dead means the grant can never work again and the row was deleted.
+func (u *userTokens) rotate(ctx context.Context, tx pgx.Tx, row *userTokenRow, rejected string) (string, bool, error) {
+	if row.RefreshToken == "" {
+		// Nothing to refresh with: use the access token until it actually
+		// expires or the core refuses it.
+		if row.AccessToken != rejected && u.app.now().Before(row.AccessExpiresAt) {
+			return row.AccessToken, false, nil
+		}
+		return "", true, u.app.deleteUserToken(ctx, tx, u.tenantID, u.userID)
+	}
+	ans, err := u.app.refreshGrant(ctx, row)
+	if grantDead(err) {
+		return "", true, u.app.deleteUserToken(ctx, tx, u.tenantID, u.userID)
+	}
+	if err != nil {
+		return "", false, err
+	}
+	next := *row
+	next.AccessToken, next.AccessExpiresAt = ans.AccessToken, u.app.expiresAt(ans)
+	if ans.RefreshToken != "" {
+		next.RefreshToken = ans.RefreshToken
+	}
+	if ans.Scope != "" {
+		next.Scope = ans.Scope
+	}
+	return next.AccessToken, false, u.app.saveUserToken(ctx, tx, u.tenantID, u.userID, next, true)
+}
+
+// disconnect forgets the user's connection and revokes its session at the
+// core. The row is read and deleted under its row lock, so the token
+// revoked is the current one even if another process was refreshing. The
 // connection is forgotten even if the core can't be reached; the returned
 // error says the revocation didn't happen.
 func (a *App) disconnect(ctx context.Context, tenantID, userID uuid.UUID) (bool, error) {
 	u := a.tokensFor(tenantID, userID, "")
 	defer u.lock()()
-	row, err := a.loadUserToken(ctx, a.pool, tenantID, userID, false)
+	var row *userTokenRow
+	err := pgx.BeginFunc(ctx, a.pool, func(tx pgx.Tx) error {
+		var err error
+		if row, err = a.loadUserToken(ctx, tx, tenantID, userID, true); err != nil || row == nil {
+			return err
+		}
+		return a.deleteUserToken(ctx, tx, tenantID, userID)
+	})
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("forgetting invoices connection: %w", err)
 	}
 	if row == nil {
 		return false, nil
 	}
-	revokeErr := a.revokeAtCore(ctx, row.CoreBaseURL, row.ClientID, firstNonEmpty(row.RefreshToken, row.AccessToken))
-	if err := a.deleteUserToken(ctx, a.pool, tenantID, userID); err != nil {
+	if err := a.revokeAtCore(ctx, row.CoreBaseURL, row.ClientID, firstNonEmpty(row.RefreshToken, row.AccessToken)); err != nil {
+		slog.Warn("invoices: revoking at the core failed", "tenant_id", tenantID, "user_id", userID, "error", err)
 		return true, err
-	}
-	if revokeErr != nil {
-		slog.Warn("invoices: revoking at the core failed", "tenant_id", tenantID, "user_id", userID, "error", revokeErr)
-		return true, revokeErr
 	}
 	return true, nil
 }

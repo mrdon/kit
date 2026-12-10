@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -118,7 +119,8 @@ func TestCallbackRejections(t *testing.T) {
 	wantRefused("issuer mix-up", bad, start2.BrowserNonce)
 
 	start3, _ := o.app.beginConnect(ctx, o.tenant, o.seller)
-	denied := callbackParams{State: o.as.consent(start3.AuthorizeURL).State, Error: "access_denied", ErrorDescription: "The user declined."}
+	denied := callbackParams{State: o.as.consent(start3.AuthorizeURL).State, Iss: o.core.srv.URL,
+		Error: "access_denied", ErrorDescription: "The user declined."}
 	wantRefused("user declined", denied, start3.BrowserNonce)
 
 	for _, u := range []uuid.UUID{o.seller, other.ID} {
@@ -408,7 +410,8 @@ func TestCallbackHandler(t *testing.T) {
 	}
 	start2, _ := o.app.beginConnect(ctx, o.tenant, o.seller)
 	p2 := o.as.consent(start2.AuthorizeURL)
-	req := httptest.NewRequest(http.MethodGet, callbackPath+"?code="+p2.Code+"&state="+p2.State, nil)
+	req := httptest.NewRequest(http.MethodGet, callbackPath+"?code="+p2.Code+"&state="+p2.State+"&iss="+
+		url.QueryEscape(o.core.srv.URL), nil)
 	req.AddCookie(&http.Cookie{Name: flowCookie, Value: start2.BrowserNonce})
 	rec = httptest.NewRecorder()
 	o.app.handleCallback(rec, req)

@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/mrdon/kit/internal/models"
 )
@@ -182,11 +183,13 @@ func (a *App) finishConnect(ctx context.Context, p callbackParams, browserNonce 
 		slog.Warn("invoices: connect callback from another browser refused", "tenant_id", tenantID)
 		return nil, refuse("This connect was started in another browser. Start again from Kit in this one.")
 	}
+	// The core sends iss on every answer, errors included (RFC 9207): a
+	// missing or foreign one is refused before anything in it is shown.
+	if coreBase(p.Iss) != flow.CoreBaseURL {
+		return nil, refuse("The answer came from a different server than the one Kit sent you to. Start again from Kit.")
+	}
 	if p.Error != "" {
 		return nil, refuse("The invoicing core did not connect Kit: " + firstNonEmpty(p.ErrorDescription, p.Error))
-	}
-	if p.Iss != "" && coreBase(p.Iss) != flow.CoreBaseURL {
-		return nil, refuse("The answer came from a different server than the one Kit sent you to. Start again from Kit.")
 	}
 	if p.Code == "" {
 		return nil, refuse("The invoicing core sent no authorization code. Start again from Kit.")
@@ -204,17 +207,23 @@ func (a *App) finishConnect(ctx context.Context, p callbackParams, browserNonce 
 
 // replaceConnection stores the new tokens and revokes the user's previous
 // session at the core, if any, so reconnecting doesn't leave one behind.
+// The old row is read under its row lock, so a refresh in another process
+// can't rotate it between the read and the revocation.
 func (a *App) replaceConnection(ctx context.Context, tenantID uuid.UUID, flow *oauthFlow, ans *tokenAnswer) error {
 	u := a.tokensFor(tenantID, flow.UserID, flow.CoreBaseURL)
 	defer u.lock()()
-	old, err := a.loadUserToken(ctx, a.pool, tenantID, flow.UserID, false)
-	if err != nil {
-		return err
-	}
 	row := userTokenRow{CoreBaseURL: flow.CoreBaseURL, ClientID: flow.ClientID, AccessToken: ans.AccessToken,
-		RefreshToken: ans.RefreshToken, AccessExpiresAt: a.expiresAt(ans)}
-	if err := a.saveUserToken(ctx, a.pool, tenantID, flow.UserID, row, false); err != nil {
-		return err
+		RefreshToken: ans.RefreshToken, AccessExpiresAt: a.expiresAt(ans), Scope: ans.Scope}
+	var old *userTokenRow
+	err := pgx.BeginFunc(ctx, a.pool, func(tx pgx.Tx) error {
+		var err error
+		if old, err = a.loadUserToken(ctx, tx, tenantID, flow.UserID, true); err != nil {
+			return err
+		}
+		return a.saveUserToken(ctx, tx, tenantID, flow.UserID, row, false)
+	})
+	if err != nil {
+		return fmt.Errorf("replacing invoices connection: %w", err)
 	}
 	if old != nil {
 		if err := a.revokeAtCore(ctx, old.CoreBaseURL, old.ClientID, firstNonEmpty(old.RefreshToken, old.AccessToken)); err != nil {

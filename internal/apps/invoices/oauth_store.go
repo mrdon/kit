@@ -19,6 +19,7 @@ type userTokenRow struct {
 	AccessToken     string
 	RefreshToken    string
 	AccessExpiresAt time.Time
+	Scope           string
 	ConnectedAt     time.Time
 }
 
@@ -31,7 +32,7 @@ type querier interface {
 // loadUserToken reads and decrypts a user's connection; nil when the user
 // has none.
 func (a *App) loadUserToken(ctx context.Context, q querier, tenantID, userID uuid.UUID, forUpdate bool) (*userTokenRow, error) {
-	sql := `SELECT core_base_url, client_id, access_token, refresh_token, access_expires_at, connected_at
+	sql := `SELECT core_base_url, client_id, access_token, refresh_token, access_expires_at, scope, connected_at
 		FROM app_invoices_user_tokens WHERE tenant_id = $1 AND user_id = $2`
 	if forUpdate {
 		sql += ` FOR UPDATE`
@@ -39,7 +40,7 @@ func (a *App) loadUserToken(ctx context.Context, q querier, tenantID, userID uui
 	var r userTokenRow
 	var accessEnc, refreshEnc string
 	err := q.QueryRow(ctx, sql, tenantID, userID).Scan(&r.CoreBaseURL, &r.ClientID, &accessEnc, &refreshEnc,
-		&r.AccessExpiresAt, &r.ConnectedAt)
+		&r.AccessExpiresAt, &r.Scope, &r.ConnectedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil //nolint:nilnil // "not connected" is a normal answer
 	}
@@ -77,15 +78,15 @@ func (a *App) saveUserToken(ctx context.Context, q querier, tenantID, userID uui
 	}
 	_, err = q.Exec(ctx, `
 		INSERT INTO app_invoices_user_tokens
-			(tenant_id, user_id, core_base_url, client_id, access_token, refresh_token, access_expires_at, refreshed_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+			(tenant_id, user_id, core_base_url, client_id, access_token, refresh_token, access_expires_at, scope, refreshed_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 		ON CONFLICT (tenant_id, user_id) DO UPDATE SET
 			core_base_url = EXCLUDED.core_base_url, client_id = EXCLUDED.client_id,
 			access_token = EXCLUDED.access_token, refresh_token = EXCLUDED.refresh_token,
-			access_expires_at = EXCLUDED.access_expires_at, refreshed_at = EXCLUDED.refreshed_at,
+			access_expires_at = EXCLUDED.access_expires_at, scope = EXCLUDED.scope, refreshed_at = EXCLUDED.refreshed_at,
 			connected_at = CASE WHEN EXCLUDED.refreshed_at IS NULL THEN NOW() ELSE app_invoices_user_tokens.connected_at END
 `,
-		tenantID, userID, r.CoreBaseURL, r.ClientID, accessEnc, refreshEnc, r.AccessExpiresAt, refreshedAt)
+		tenantID, userID, r.CoreBaseURL, r.ClientID, accessEnc, refreshEnc, r.AccessExpiresAt, r.Scope, refreshedAt)
 	if err != nil {
 		return fmt.Errorf("storing invoices connection: %w", err)
 	}

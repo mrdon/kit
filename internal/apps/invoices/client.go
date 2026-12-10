@@ -69,9 +69,14 @@ type Identity struct {
 
 func (id Identity) oauth() bool { return id.Tokens != nil }
 
+// maxSurfaceLen keeps "kit.<surface>.<16 hex>" within the core's 128.
+const maxSurfaceLen = 64
+
 // requestID names Kit's surface in the request id the core records with
 // every audit event ("kit.slack-chat.<random>"), so one OAuth connection
-// used from Slack, MCP and jobs can still be told apart.
+// used from Slack, MCP and jobs can still be told apart. The core keeps an
+// id only if it matches ^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$, so the
+// surface is reduced to [a-z0-9-] and capped.
 func requestID(label string) string {
 	surface := strings.Map(func(r rune) rune {
 		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' {
@@ -79,6 +84,9 @@ func requestID(label string) string {
 		}
 		return '-'
 	}, strings.ToLower(strings.TrimPrefix(label, "kit/")))
+	if len(surface) > maxSurfaceLen {
+		surface = surface[:maxSurfaceLen]
+	}
 	if surface == "" {
 		surface = "kit"
 	}
