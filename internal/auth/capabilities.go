@@ -50,7 +50,7 @@ type Capability struct {
 // Capabilities lists every capability, in the order the UI shows them.
 var Capabilities = []Capability{
 	{Name: CapMenuHappyHour, Label: "Start and end happy hour", Human: HumanAdmin},
-	{Name: CapMenuPrint, Label: "Print the menu", Human: HumanMember},
+	{Name: CapMenuPrint, Label: "Print the menu and tap signs", Human: HumanMember},
 	{Name: CapMenuGlutenReduced, Label: "Tick gluten reduced beers", Human: HumanAdmin},
 	{Name: CapMenuEightySix, Label: "86 beers that have run out", Human: HumanMember},
 	{Name: CapMenuDecor, Label: "Turn the menu board's decorations on or off", Human: HumanMember},

@@ -311,3 +311,78 @@
 .start-link {
   margin: 0.5rem 0;
 }
+
+/* Tap signs: one row per tap, a thumb-sized tick, the name to print (edit
+   it to shorten a long one), what the corner will say, and the Tulip
+   toggle. A ticked row is tinted so the picks stand out in a long list. */
+.tap-sign-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  margin: 1rem 0 1.5rem;
+}
+
+.tap-sign-row {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.4rem 0.6rem;
+  border-radius: var(--radius);
+}
+
+.tap-sign-row.picked {
+  background: var(--panel);
+}
+
+.tap-sign-row input[type='checkbox'] {
+  width: 1.5rem;
+  height: 1.5rem;
+  flex: none;
+}
+
+.tap-sign-name {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  font-size: 1.1rem;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--panel);
+  color: var(--ink);
+}
+
+.tap-sign-corner {
+  width: 4.5rem;
+  flex: none;
+  text-align: right;
+  font-family: ui-monospace, monospace;
+  color: var(--muted);
+}
+
+.tap-sign-tulip {
+  flex: none;
+  min-width: 6.5rem;
+}
+
+/* Off, and the page's lesser buttons: outlined, so a filled Tulip reads as
+   on at a glance down the list. */
+.btn.tap-sign-quiet {
+  background: transparent;
+  color: var(--accent);
+}
+
+.btn.tap-sign-quiet:hover {
+  background: var(--panel);
+}
+
+.tap-sign-blanks {
+  align-items: center;
+}
+
+.tap-sign-count {
+  min-width: 2rem;
+  text-align: center;
+  font-size: 1.3rem;
+  font-variant-numeric: tabular-nums;
+}

@@ -52,6 +52,12 @@ const DEVICE_TILES: DeviceTile[] = [
     blurb: 'Refresh the tap list, then print the paper menu.',
   },
   {
+    cap: 'menu.print',
+    to: '/device/tap-signs',
+    title: 'Tap signs',
+    blurb: 'Print the square signs above the taps, four to a sheet.',
+  },
+  {
     cap: 'events.topper',
     to: '/device/topper',
     title: 'Table topper',

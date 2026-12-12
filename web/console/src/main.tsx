@@ -45,6 +45,7 @@ import DevicePrint from './pages/device/DevicePrint';
 import DeviceTopper from './pages/device/DeviceTopper';
 import DeviceSign from './pages/device/DeviceSign';
 import DeviceDescriptions from './pages/device/DeviceDescriptions';
+import DeviceTapSigns from './pages/device/DeviceTapSigns';
 import Vault from './pages/Vault';
 import Skills from './pages/Skills';
 import Jobs from './pages/Jobs';
@@ -135,6 +136,7 @@ createRoot(document.getElementById('root')!).render(
           <Route path="/device/topper" element={<DeviceTopper />} />
           <Route path="/device/sign" element={<DeviceSign />} />
           <Route path="/device/descriptions" element={<DeviceDescriptions />} />
+          <Route path="/device/tap-signs" element={<DeviceTapSigns />} />
           {/* The brewer's screens: home of the brewhouse iPad, and the
               COGS section for people. Forms open as sheets inside. */}
           <Route path="/cogs" element={<BrewShell />}>
