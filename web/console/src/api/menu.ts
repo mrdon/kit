@@ -158,6 +158,24 @@ export interface HappyHourSyncResult {
   applied: boolean;
 }
 
+/** The board's seasonal decoration: the setting, what it shows today, and the themes. */
+export interface MenuDecorTheme {
+  key: string;
+  label: string;
+  /** This year's or next year's days, e.g. "Feb 7 to 14". */
+  when: string;
+  /** The drawing, as a data: URI, so the switch can show it. */
+  preview: string;
+}
+
+export interface MenuDecor {
+  /** "auto" follows the calendar, "off" shows none, or a theme's key forced on. */
+  mode: string;
+  /** The theme showing today, or "". */
+  active: string;
+  themes: MenuDecorTheme[];
+}
+
 export interface GlutenReduced {
   beers: string[];
   taps: string[];
@@ -245,6 +263,8 @@ export const menuApi = {
     apiPut<{ beers: MenuPrintBeer[] }>('/menu/print/notes', { name, text }),
   menuItems: () => apiGet<MenuItems>('/menu/items'),
   saveMenuItems: (change: MenuItemsChange) => apiPut<MenuItems>('/menu/items', change),
+  menuDecor: () => apiGet<MenuDecor>('/menu/decor'),
+  saveMenuDecor: (mode: string) => apiPut<MenuDecor>('/menu/decor', { mode }),
   eightySix: () => apiGet<GlutenReduced>('/menu/86'),
   saveEightySix: (beers: string[]) => apiPut<GlutenReduced>('/menu/86', { beers }),
   // Same shape as trivia's ratings channel: the setting plus the picker.

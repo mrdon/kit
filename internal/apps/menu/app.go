@@ -105,6 +105,7 @@ func (a *App) RegisterRoutes(mux apps.Mux) {
 		registerHappyHourRoutes(mux, a)
 		registerGlutenReducedRoutes(mux, a)
 		registerEightySixRoutes(mux, a)
+		registerDecorRoutes(mux, a)
 		registerItemsRoutes(mux, a)
 		registerEightySixChannelRoutes(mux, a)
 	}

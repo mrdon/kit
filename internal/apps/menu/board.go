@@ -46,6 +46,11 @@ type Board struct {
 	// HappyBanner is the header line while happy hour is on, set at render
 	// time by applyHappyHour. Never stored.
 	HappyBanner string `json:"-"`
+
+	// Decor is the key of the seasonal decoration showing along the top
+	// edge, set at render time from the stored setting and the date. Never
+	// stored on the board, like HappyBanner. See decor.go.
+	Decor string `json:"-"`
 }
 
 // Venue carries the chrome around the tap list.

@@ -60,9 +60,11 @@ var RenderStamp = sync.OnceValue(func() string {
 		}
 	}
 	// Generated at startup rather than embedded, so they have to be folded in
-	// by hand or a change to the sky or the lights would never reach a board.
+	// by hand or a change to the sky or a decoration would never reach a board.
 	h.Write([]byte(starfieldURI))
-	h.Write([]byte(lightsURI))
+	for _, t := range decorThemes {
+		h.Write([]byte(decorURIs[t.Key]))
+	}
 	return hex.EncodeToString(h.Sum(nil))[:8]
 })
 
@@ -96,6 +98,8 @@ type renderData struct {
 	Version string
 	// HappyBanner fills the header's right corner while happy hour is on.
 	HappyBanner string
+	// Decor is set while a seasonal decoration is showing along the top.
+	Decor bool
 	// GlutenNote is the key to the GR badge, shown in the footer only while
 	// a tap on the board wears one.
 	GlutenNote string
@@ -159,6 +163,14 @@ func Render(b *Board, assets map[string]string, version string) (string, error) 
 		panels[i] = v
 	}
 
+	// Only the showing decoration rides along, as a generated rule for the
+	// same reason a panel photo does: a data: URI in a style attribute is
+	// rewritten to "#ZgotmplZ" and would paint nothing.
+	decor := decorURIs[b.Decor]
+	if decor != "" {
+		fmt.Fprintf(&photoCSS, ".decor{background-image:url(%s)}\n", decor)
+	}
+
 	var buf bytes.Buffer
 	err = boardTmpl.ExecuteTemplate(&buf, "board.html.tmpl", renderData{
 		Venue:       b.Venue,
@@ -167,6 +179,7 @@ func Render(b *Board, assets map[string]string, version string) (string, error) 
 		CSS:         template.CSS(css + photoCSS.String()),
 		Version:     version,
 		HappyBanner: b.HappyBanner,
+		Decor:       decor != "",
 		GlutenNote:  glutenNoteFor(b.Taps),
 		Logo:        template.URL(logo),    //nolint:gosec // locally embedded asset, not user input
 		Untappd:     template.URL(untappd), //nolint:gosec // locally embedded asset, not user input
@@ -221,7 +234,7 @@ func stylesheet() (string, error) {
 	var b strings.Builder
 	// The generated sky rides in as a token so board.css can compose it with
 	// the washes rather than having a data URI pasted into the file.
-	fmt.Fprintf(&b, ":root{--starfield:url(%s);--lights:url(%s)}\n", starfieldURI, lightsURI)
+	fmt.Fprintf(&b, ":root{--starfield:url(%s)}\n", starfieldURI)
 	fmt.Fprintf(&b, "@font-face{font-family:archivo;src:url(%s) format(\"woff2\");"+
 		"font-weight:400 700;font-style:normal;font-display:block}\n", archivo)
 	b.Write(base)

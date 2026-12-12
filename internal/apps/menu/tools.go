@@ -149,7 +149,7 @@ func toolMetas() []services.ToolMeta {
 			Schema:    services.Props(map[string]any{}),
 		},
 	}
-	metas = append(append(metas, happyHourToolMetas()...), glutenReducedToolMeta(), eightySixToolMeta(), itemsToolMeta())
+	metas = append(append(metas, happyHourToolMetas()...), glutenReducedToolMeta(), eightySixToolMeta(), decorToolMeta(), itemsToolMeta())
 	return append(metas, squareCheckToolMetas()...)
 }
 
@@ -316,6 +316,7 @@ func describeBoard(ctx context.Context, pool *pgxpool.Pool, a *App, tenantID uui
 	b.WriteString(describeHappyHour(ctx, a, tenantID))
 	b.WriteString(describeGlutenReduced(ctx, pool, tenantID))
 	b.WriteString(describeEightySix(ctx, pool, tenantID))
+	b.WriteString(describeDecor(ctx, pool, a, tenantID))
 
 	assets, err := ListAssetKeys(ctx, a.pool, tenantID)
 	if err != nil {

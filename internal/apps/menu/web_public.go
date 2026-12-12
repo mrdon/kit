@@ -91,9 +91,10 @@ func (a *App) handleBoard(w http.ResponseWriter, r *http.Request) {
 	}
 	gr := a.glutenReducedFor(r.Context(), tenant.ID)
 	applyGlutenReduced(board, gr)
+	board.Decor = a.decorFor(r.Context(), tenant.ID, loc)
 	ev := a.expandPanels(r.Context(), tenant.ID, board, assets)
 
-	html, err := Render(board, assets, ov.version(eventVersion(ev, liveVersion(row, hh, gr, loc))))
+	html, err := Render(board, assets, decorVersion(board.Decor, ov.version(eventVersion(ev, liveVersion(row, hh, gr, loc)))))
 	if err != nil {
 		slog.Error("rendering menu board", "tenant_id", tenant.ID, "error", err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
@@ -129,7 +130,9 @@ func (a *App) handleVersion(w http.ResponseWriter, r *http.Request) {
 		gr := a.glutenReducedFor(r.Context(), tenant.ID)
 		row = a.EnsureFresh(r.Context(), tenant.ID, row)
 		ov := a.overridesFor(r.Context(), tenant.ID)
-		version = ov.version(eventVersion(a.eventStamp(r.Context(), tenant.ID, row, ov), liveVersion(row, hh, gr, locationOf(tenant.Timezone))))
+		loc := locationOf(tenant.Timezone)
+		version = decorVersion(a.decorFor(r.Context(), tenant.ID, loc),
+			ov.version(eventVersion(a.eventStamp(r.Context(), tenant.ID, row, ov), liveVersion(row, hh, gr, loc))))
 	case !errors.Is(err, ErrNotFound):
 		slog.Error("reading menu version", "tenant_id", tenant.ID, "error", err)
 		http.Error(w, "internal error", http.StatusInternalServerError)

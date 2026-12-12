@@ -62,6 +62,10 @@ func agentHandler(name string, a *App) tools.HandlerFunc {
 		return func(ec *tools.ExecContext, raw json.RawMessage) (string, error) {
 			return setEightySix(ec.Ctx, ec.Pool, a, ec.Caller(), raw)
 		}
+	case "set_menu_decor":
+		return func(ec *tools.ExecContext, raw json.RawMessage) (string, error) {
+			return setDecor(ec.Ctx, ec.Pool, a, ec.Tenant.ID, raw)
+		}
 	case "set_menu_items":
 		return func(ec *tools.ExecContext, raw json.RawMessage) (string, error) {
 			return setMenuItems(ec.Ctx, ec.Pool, a, ec.Tenant.ID, raw)

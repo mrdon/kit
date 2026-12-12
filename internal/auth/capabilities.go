@@ -18,6 +18,7 @@ const (
 	CapMenuGlutenReduced = "menu.gluten_reduced"
 	CapMenuPrint         = "menu.print"
 	CapMenuEightySix     = "menu.eighty_six"
+	CapMenuDecor         = "menu.decor"
 	CapKioskRepoint      = "kiosk.repoint"
 	CapTriviaHost        = "trivia.host"
 	CapHoppersHost       = "hoppers.host"
@@ -52,6 +53,7 @@ var Capabilities = []Capability{
 	{Name: CapMenuPrint, Label: "Print the menu", Human: HumanMember},
 	{Name: CapMenuGlutenReduced, Label: "Tick gluten reduced beers", Human: HumanAdmin},
 	{Name: CapMenuEightySix, Label: "86 beers that have run out", Human: HumanMember},
+	{Name: CapMenuDecor, Label: "Turn the menu board's decorations on or off", Human: HumanMember},
 	{Name: CapEventsTopper, Label: "Print the table topper and entrance sign", Human: HumanMember},
 	{Name: CapKioskRepoint, Label: "Repoint wall screens", Human: HumanMember},
 	{Name: CapTriviaHost, Label: "Host trivia", Human: HumanMember},

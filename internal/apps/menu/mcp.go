@@ -114,6 +114,15 @@ func mcpHandler(name string, pool *pgxpool.Pool, a *App) mcpserver.ToolHandlerFu
 			}
 			return setEightySix(ctx, pool, a, c, raw)
 		})
+	case "set_menu_decor":
+		return withBoard(a, func(ctx context.Context, req mcp.CallToolRequest, c *services.Caller) (string, error) {
+			// Re-encoded so both surfaces parse the exact same bytes.
+			raw, err := json.Marshal(req.GetArguments())
+			if err != nil {
+				return "", fmt.Errorf("reading %s arguments: %w", name, err)
+			}
+			return setDecor(ctx, pool, a, c.TenantID, raw)
+		})
 	case "set_menu_items":
 		return withBoard(a, func(ctx context.Context, req mcp.CallToolRequest, c *services.Caller) (string, error) {
 			// Re-encoded so both surfaces parse the exact same bytes.

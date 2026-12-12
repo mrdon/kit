@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { api, type MenuBoard } from '../api';
 import { useSetChatContext } from '../chatContext';
 import { useMe } from '../me';
+import MenuDecor from './MenuDecor';
 import MenuGlutenReduced from './MenuGlutenReduced';
 import MenuItems from './MenuItems';
 import { SLUG } from '../workspace';
@@ -160,6 +161,8 @@ export default function Menu() {
       {board && !board.empty && me?.is_admin && <MenuGlutenReduced />}
 
       {board && !board.empty && <MenuItems isAdmin={!!me?.is_admin} />}
+
+      {board && !board.empty && <MenuDecor />}
 
       {board && !board.empty && (
         <section className="panel">

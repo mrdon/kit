@@ -33,6 +33,12 @@ const DEVICE_TILES: DeviceTile[] = [
     blurb: 'Out of a beer? Tick it and the screen and the menu drop it.',
   },
   {
+    cap: 'menu.decor',
+    to: '/device/decor',
+    title: 'Decorations',
+    blurb: 'Holiday lights along the top of the screen. On, off, or a theme.',
+  },
+  {
     cap: 'menu.print',
     to: '/device/print',
     title: 'Print the menu',
