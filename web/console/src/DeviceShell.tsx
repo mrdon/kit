@@ -15,15 +15,20 @@ interface DeviceTile {
   href?: string;
   title: string;
   blurb: string;
+  // Tiles in a group sit behind one tile on the home screen rather than on
+  // it. The menu's settings are the first: a bar device holding all of them
+  // would otherwise spend half its home screen on jobs done once a week.
+  group?: 'menu';
 }
 
-// One tile per job, each behind a capability. A device holding every taproom capability plus
+// One tile per job, each behind a capability; the menu's sit behind one Menu tile. A device holding every taproom capability plus
 // trivia and Hoppers shows them all; the trivia laptop shows one.
 const DEVICE_TILES: DeviceTile[] = [
   {
     cap: 'menu.happy_hour',
     to: '/device/happy-hour',
     title: 'Happy hour',
+    group: 'menu',
     blurb: 'Start it or end it. The board and Square follow.',
   },
   {
@@ -36,12 +41,14 @@ const DEVICE_TILES: DeviceTile[] = [
     cap: 'menu.decor',
     to: '/device/decor',
     title: 'Decorations',
+    group: 'menu',
     blurb: 'Holiday lights along the top of the screen. On, off, or a theme.',
   },
   {
     cap: 'menu.print',
     to: '/device/print',
     title: 'Print the menu',
+    group: 'menu',
     blurb: 'Refresh the tap list, then print the paper menu.',
   },
   {
@@ -60,6 +67,7 @@ const DEVICE_TILES: DeviceTile[] = [
     cap: 'menu.gluten_reduced',
     to: '/device/gluten-reduced',
     title: 'Gluten reduced',
+    group: 'menu',
     blurb: 'Tick the beers that are. The screen and the menu mark them.',
   },
   {
@@ -88,9 +96,70 @@ const DEVICE_TILES: DeviceTile[] = [
   },
 ];
 
-export function deviceTiles(me: Me): DeviceTile[] {
+// The Menu tile stands in for the menu group on the home screen. 86 stays
+// out of the group: it is the one menu job done mid-rush.
+const MENU_TILE: DeviceTile = {
+  cap: '',
+  to: '/device/menu',
+  title: 'Menu',
+  blurb: 'Happy hour, printing the menu, gluten reduced and the screen’s decorations.',
+};
+
+function allowedTiles(me: Me): DeviceTile[] {
   const caps = new Set(me.capabilities ?? []);
   return DEVICE_TILES.filter((t) => caps.has(t.cap));
+}
+
+// The home screen's tiles: everything this device may do, with the menu
+// group folded into one Menu tile, placed where its first member would be.
+export function deviceTiles(me: Me): DeviceTile[] {
+  const out: DeviceTile[] = [];
+  for (const t of allowedTiles(me)) {
+    if (!t.group) out.push(t);
+    else if (!out.includes(MENU_TILE)) out.push(MENU_TILE);
+  }
+  return out;
+}
+
+// The tiles behind the Menu tile.
+export function menuTiles(me: Me): DeviceTile[] {
+  return allowedTiles(me).filter((t) => t.group === 'menu');
+}
+
+function TileGrid({ tiles }: { tiles: DeviceTile[] }) {
+  return (
+    <section className="device-tile-grid">
+      {tiles.map((t) =>
+        t.href ? (
+          <a key={t.href} href={t.href} target="_blank" rel="noopener" className="tile device-tile">
+            <span className="tile-title">{t.title}</span>
+            <span className="tile-blurb">{t.blurb}</span>
+          </a>
+        ) : (
+          <Link key={t.to} to={t.to ?? '/'} className="tile device-tile">
+            <span className="tile-title">{t.title}</span>
+            <span className="tile-blurb">{t.blurb}</span>
+          </Link>
+        ),
+      )}
+    </section>
+  );
+}
+
+// The Menu tile's page: the menu jobs this device may do.
+export function DeviceMenu({ me }: { me: Me }) {
+  return (
+    <div className="page">
+      <div className="page-head">
+        <nav className="crumbs">
+          <Link to="/">Home</Link>
+          <span className="crumb-sep">/</span>
+          <span>Menu</span>
+        </nav>
+      </div>
+      <TileGrid tiles={menuTiles(me)} />
+    </div>
+  );
 }
 
 // The bar's one control is a Home button, shown everywhere but home. A
@@ -134,21 +203,7 @@ export function DeviceHome({ me }: { me: Me }) {
           This device has nothing to do yet. An admin can give it something on the Devices page.
         </p>
       ) : (
-        <section className="device-tile-grid">
-          {tiles.map((t) =>
-            t.href ? (
-              <a key={t.cap} href={t.href} target="_blank" rel="noopener" className="tile device-tile">
-                <span className="tile-title">{t.title}</span>
-                <span className="tile-blurb">{t.blurb}</span>
-              </a>
-            ) : (
-              <Link key={t.cap} to={t.to ?? '/'} className="tile device-tile">
-                <span className="tile-title">{t.title}</span>
-                <span className="tile-blurb">{t.blurb}</span>
-              </Link>
-            ),
-          )}
-        </section>
+        <TileGrid tiles={tiles} />
       )}
     </div>
   );

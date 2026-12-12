@@ -79,6 +79,8 @@ export default function DeviceHappyHour() {
         <nav className="crumbs">
           <Link to="/">Home</Link>
           <span className="crumb-sep">/</span>
+          <Link to="/device/menu">Menu</Link>
+          <span className="crumb-sep">/</span>
           <span>Happy hour</span>
         </nav>
         <h1>{data ? (data.on_now ? `Happy hour is on${data.until ? ` until ${data.until}` : ''}` : 'Happy hour is off') : 'Happy hour'}</h1>

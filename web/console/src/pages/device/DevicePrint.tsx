@@ -30,6 +30,8 @@ export default function DevicePrint() {
         <nav className="crumbs">
           <Link to="/">Home</Link>
           <span className="crumb-sep">/</span>
+          <Link to="/device/menu">Menu</Link>
+          <span className="crumb-sep">/</span>
           <span>Print the menu</span>
         </nav>
         <h1>Print the menu</h1>
