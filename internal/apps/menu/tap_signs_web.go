@@ -21,7 +21,7 @@ import (
 //
 // All of it sits behind menu.print, the bar's printing grant, so a device that
 // can print the menu can print signs without being paired again. That covers
-// the tulip marks too: they only mark the signs, and the people who know which
+// the corner marks too: they only mark the signs, and the people who know which
 // glass a beer goes in are the ones behind the bar.
 
 // tapSignMarkKey is the menu asset drawn on every sign. Upload the venue's
@@ -33,13 +33,12 @@ func registerTapSignRoutes(mux apps.Mux, a *App) {
 		return console.RequireCap(a.pool, a.signer, auth.CapMenuPrint, h)
 	}
 	mux.Handle("GET /{slug}/api/menu/tap-signs", route(a.handleGetTapSigns))
-	mux.Handle("PUT /{slug}/api/menu/tap-signs/tulip", route(a.handleSaveTulip))
+	mux.Handle("PUT /{slug}/api/menu/tap-signs/corner", route(a.handleSaveCorner))
 	mux.Handle("GET /{slug}/menu/tap-signs.pdf",
 		console.RequireCapPage(a.pool, a.signer, auth.CapMenuPrint, a.handleTapSignsPDF))
 }
 
-// tapSignsPayload is the picker's state: today's taps, each with whether it
-// goes in a tulip.
+// tapSignsPayload is the picker's state: today's taps, each with its corner.
 type tapSignsPayload struct {
 	Taps []tapSignTap `json:"taps"`
 }
@@ -55,7 +54,7 @@ func (a *App) boardTaps(ctx context.Context, tenantID uuid.UUID) *Board {
 }
 
 func (a *App) tapSignsPayload(ctx context.Context, tenantID uuid.UUID) (*tapSignsPayload, error) {
-	marks, err := LoadTulipMarks(ctx, a.pool, tenantID)
+	marks, err := LoadCornerMarks(ctx, a.pool, tenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -73,19 +72,19 @@ func (a *App) handleGetTapSigns(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// handleSaveTulip sets one beer. The size it is compared against is read from
+// handleSaveCorner sets one beer's corner. The size it is compared against is read from
 // the board here, not taken from the client, so a stale page cannot store a
 // mark against a size the beer no longer pours at.
-func (a *App) handleSaveTulip(w http.ResponseWriter, r *http.Request) {
+func (a *App) handleSaveCorner(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	tenant := auth.TenantFromContext(ctx)
 	var body struct {
 		Name  string `json:"name"`
-		Tulip bool   `json:"tulip"`
+		Glass string `json:"glass"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<12)).Decode(&body); err != nil ||
-		strings.TrimSpace(body.Name) == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "name the beer to set"})
+		strings.TrimSpace(body.Name) == "" || !validCorner(body.Glass) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "name the beer, and blank, size or tulip"})
 		return
 	}
 	size := ""
@@ -94,12 +93,12 @@ func (a *App) handleSaveTulip(w http.ResponseWriter, r *http.Request) {
 			size = t.Size
 		}
 	}
-	marks, err := LoadTulipMarks(ctx, a.pool, tenant.ID)
+	marks, err := LoadCornerMarks(ctx, a.pool, tenant.ID)
 	if err == nil {
-		err = SaveTulipMarks(ctx, a.pool, tenant.ID, setTulipMark(marks, body.Name, size, body.Tulip))
+		err = SaveCornerMarks(ctx, a.pool, tenant.ID, setCornerMark(marks, body.Name, size, body.Glass))
 	}
 	if err != nil {
-		slog.Error("saving tulip mark", "tenant_id", tenant.ID, "error", err)
+		slog.Error("saving tap sign corner", "tenant_id", tenant.ID, "error", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
 		return
 	}

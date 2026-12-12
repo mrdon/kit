@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { api, type TapSigns } from '../../api';
+import { api, type TapSignGlass, type TapSigns } from '../../api';
 import { useSetChatContext } from '../../chatContext';
 import { SLUG } from '../../workspace';
 import { PdfPane } from './PdfPane';
@@ -9,12 +9,23 @@ import { PdfPane } from './PdfPane';
 // one, shorten a name if Untappd's is too long for a card, add blank
 // write-in signs for emergencies, and print: four to a sheet, for laminating.
 //
-// Whether a beer goes in a tulip follows its Untappd size: a pour under 16oz
-// does. The Tulip toggle is for the exceptions, and is the one thing that
-// saves: kept by beer name, so a beer that comes back keeps it. The name
-// edits are for this print only and never reach the board.
+// The corner says what glass to pour into: blank for a pint, the size alone,
+// or the size and a T for a tulip. It follows the Untappd size (a pour under
+// 16oz is a tulip), and the three buttons on each row, labelled with exactly
+// what will print, are for the exceptions. That choice is the one thing that
+// saves, kept by beer name so a beer that comes back keeps it. The name edits
+// are for this print only and never reach the board.
 
 const MAX_BLANKS = 8;
+
+const GLASSES: TapSignGlass[] = ['blank', 'size', 'tulip'];
+
+// A button's label is what the corner will print with it chosen.
+function glassLabel(g: TapSignGlass, size: string): string {
+  const s = size.replace(/\s+/g, '') || 'size';
+  if (g === 'blank') return '—';
+  return g === 'tulip' ? `${s} T` : s;
+}
 
 export default function DeviceTapSigns() {
   useSetChatContext('the tap signs page on a taproom device');
@@ -55,12 +66,12 @@ export default function DeviceTapSigns() {
     changed();
   }
 
-  async function toggleTulip(name: string, tulip: boolean) {
+  async function setGlass(name: string, glass: TapSignGlass) {
     if (saving) return;
     setSaving(true);
     setErr(null);
     try {
-      setData(await api.saveTulip(name, tulip));
+      setData(await api.saveTapSignCorner(name, glass));
       changed();
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
@@ -92,7 +103,8 @@ export default function DeviceTapSigns() {
         <h1>Tap signs</h1>
         <p className="page-sub">
           Tick the taps that need a sign and print. Four to a sheet, ready to laminate and cut.
-          Pours under 16oz are marked Tulip on their own; tap Tulip to change one.
+          The buttons on the right are what the corner prints: blank for a pint, the size, or the
+          size and a T for a tulip. Pours under 16oz start as a tulip.
         </p>
       </div>
       {err && <p className="banner banner-error">{err}</p>}
@@ -112,7 +124,6 @@ export default function DeviceTapSigns() {
 
       <section className="tap-sign-list">
         {taps.map((t) => {
-          const { tulip, corner } = t;
           return (
             <div className={`tap-sign-row${picked.has(t.name) ? ' picked' : ''}`} key={t.name}>
               <input
@@ -130,19 +141,21 @@ export default function DeviceTapSigns() {
                   changed();
                 }}
               />
-              <span className="tap-sign-corner" title="What the sign's corner says">
-                {corner || '—'}
-              </span>
-              <button
-                type="button"
-                className={`btn device-btn-sm tap-sign-tulip${tulip ? '' : ' tap-sign-quiet'}`}
-                disabled={saving}
-                aria-pressed={tulip}
-                title={t.marked ? 'Set by hand' : `Follows the size (${t.size || 'none'})`}
-                onClick={() => toggleTulip(t.name, !tulip)}
-              >
-                {tulip ? '✓ Tulip' : 'Tulip'}
-              </button>
+              <div className="tap-sign-glass" role="group" aria-label={`Corner of the ${t.name} sign`}>
+                {GLASSES.map((g) => (
+                  <button
+                    key={g}
+                    type="button"
+                    className={`btn device-btn-sm${t.glass === g ? '' : ' tap-sign-quiet'}`}
+                    disabled={saving || (g !== 'blank' && !t.size)}
+                    aria-pressed={t.glass === g}
+                    title={t.marked ? 'Set by hand' : 'Follows the size'}
+                    onClick={() => t.glass !== g && setGlass(t.name, g)}
+                  >
+                    {glassLabel(g, t.size)}
+                  </button>
+                ))}
+              </div>
             </div>
           );
         })}

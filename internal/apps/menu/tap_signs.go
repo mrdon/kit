@@ -17,15 +17,18 @@ import (
 // Tap signs: the square cards on the wall above each tap.
 //
 // Each carries the beer's name, large, across the top where the tap handle
-// cannot hide it, and in the bottom right corner the pour size and a T when
-// the beer pours in a tulip. A pint glass needs no note, so a beer that does
-// not go in a tulip has an empty corner.
+// cannot hide it, and in the bottom right corner what to pour it into. The
+// corner is one of three things:
 //
-// Whether a beer goes in a tulip follows its size, which Untappd already
-// gives us: a draft pour under 16oz does. Only the exceptions are stored, by
-// beer name: a 16oz pour served in a tulip, or a soda Untappd lists at 12oz
-// that goes into a pint glass. Turning a beer back to what its size says
-// drops its mark, so a beer whose size changes is not stuck on an old answer.
+//   - blank: a pint glass, which needs no note. Also the sodas, which
+//     Untappd lists at 12oz but which pour into a 16oz soda glass.
+//   - the size alone ("12oz"): a short pour in an ordinary glass.
+//   - the size and a T ("9oz T"): a pour in a tulip.
+//
+// The default follows the size Untappd already gives us: a draft pour under
+// 16oz goes in a tulip, anything else is blank. Only the exceptions are
+// stored, by beer name, and setting a beer back to what its size says drops
+// its mark, so a beer whose size changes is not stuck on an old answer.
 //
 // Nothing else about a sign is stored. Which signs to print, and what each
 // one says, travel in the request: the bar picks the taps that changed, and
@@ -40,12 +43,23 @@ type TapSign struct {
 	Blank  bool   `json:"blank,omitempty"`
 }
 
-// tapSignTap is one tap as the picker shows it: the name to print, whether it
-// goes in a tulip and whether that was set by hand, and what its corner says.
+// The three things a sign's corner can say.
+const (
+	cornerBlank = "blank"
+	cornerSize  = "size"
+	cornerTulip = "tulip"
+)
+
+func validCorner(c string) bool {
+	return c == cornerBlank || c == cornerSize || c == cornerTulip
+}
+
+// tapSignTap is one tap as the picker shows it: the name to print, which of
+// the three its corner is and whether that was set by hand, and the text.
 type tapSignTap struct {
 	Name   string `json:"name"`
 	Size   string `json:"size"`
-	Tulip  bool   `json:"tulip"`
+	Glass  string `json:"glass"`
 	Marked bool   `json:"marked"`
 	Corner string `json:"corner"`
 }
@@ -54,102 +68,125 @@ type tapSignTap struct {
 // packaged pour keeps its whole label ("12 oz can") and never matches.
 var draftSizeRe = regexp.MustCompile(`^\d+(\.\d+)?oz$`)
 
-// tulipBySize is the default: a draft pour under a pint goes in a tulip.
-func tulipBySize(size string) bool {
+// cornerBySize is the default: a draft pour under a pint goes in a tulip,
+// and anything else needs no note.
+func cornerBySize(size string) string {
 	size = strings.ToLower(strings.Join(strings.Fields(size), ""))
 	if !draftSizeRe.MatchString(size) {
-		return false
+		return cornerBlank
 	}
 	oz, err := strconv.ParseFloat(strings.TrimSuffix(size, "oz"), 64)
-	return err == nil && oz < 16
+	if err == nil && oz < 16 {
+		return cornerTulip
+	}
+	return cornerBlank
 }
 
-// tapSignCorner is what the corner says: the size and a T for a tulip pour,
-// nothing for a pint glass or a beer with no size.
-func tapSignCorner(size string, tulip bool) string {
+// tapSignCorner is the corner's text for a size and a choice.
+func tapSignCorner(size, glass string) string {
 	size = strings.Join(strings.Fields(size), "")
-	if !tulip || size == "" {
+	switch {
+	case size == "" || glass == cornerBlank:
 		return ""
+	case glass == cornerTulip:
+		return size + " T"
+	default:
+		return size
 	}
-	return size + " T"
 }
 
 // tapSignTaps lists the board's taps in board order, each with its corner.
-func tapSignTaps(b *Board, marks map[string]bool) []tapSignTap {
-	keyed := tulipMarkKeys(marks)
+func tapSignTaps(b *Board, marks map[string]string) []tapSignTap {
+	keyed := make(map[string]string, len(marks))
+	for name, glass := range marks {
+		keyed[nameKey(name)] = glass
+	}
 	out := make([]tapSignTap, 0, len(b.Taps))
 	for _, t := range b.Taps {
-		tulip, marked := keyed[nameKey(t.Name)]
+		glass, marked := keyed[nameKey(t.Name)]
 		if !marked {
-			tulip = tulipBySize(t.Size)
+			glass = cornerBySize(t.Size)
 		}
 		out = append(out, tapSignTap{
 			Name:   t.Name,
 			Size:   t.Size,
-			Tulip:  tulip,
+			Glass:  glass,
 			Marked: marked,
-			Corner: tapSignCorner(t.Size, tulip),
+			Corner: tapSignCorner(t.Size, glass),
 		})
 	}
 	return out
 }
 
-func tulipMarkKeys(marks map[string]bool) map[string]bool {
-	out := make(map[string]bool, len(marks))
-	for name, on := range marks {
-		out[nameKey(name)] = on
-	}
-	return out
-}
-
-// setTulipMark records whether a beer goes in a tulip. When that is what its
-// size already says, any mark is dropped instead of stored.
-func setTulipMark(marks map[string]bool, name, size string, tulip bool) map[string]bool {
-	out := make(map[string]bool, len(marks)+1)
-	for n, on := range marks {
+// setCornerMark records a beer's corner. When that is what its size already
+// says, any mark is dropped instead of stored.
+func setCornerMark(marks map[string]string, name, size, glass string) map[string]string {
+	out := make(map[string]string, len(marks)+1)
+	for n, g := range marks {
 		if nameKey(n) != nameKey(name) {
-			out[n] = on
+			out[n] = g
 		}
 	}
-	if tulip != tulipBySize(size) {
-		out[strings.Join(strings.Fields(name), " ")] = tulip
+	if glass != cornerBySize(size) {
+		out[strings.Join(strings.Fields(name), " ")] = glass
 	}
 	return out
 }
 
-// LoadTulipMarks reads the workspace's exceptions. None stored is none.
-func LoadTulipMarks(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID) (map[string]bool, error) {
-	const q = `SELECT marks FROM app_menu_tulips WHERE tenant_id = $1`
-	var raw []byte
-	err := pool.QueryRow(ctx, q, tenantID).Scan(&raw)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return map[string]bool{}, nil
+// decodeCornerMarks reads the stored marks. The first build stored a bool,
+// tulip or not, before "the size alone" existed: true is a tulip, and false
+// printed nothing, so it reads as blank.
+func decodeCornerMarks(raw []byte) (map[string]string, error) {
+	var stored map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &stored); err != nil {
+		return nil, err
 	}
-	if err != nil {
-		return nil, fmt.Errorf("loading tulip marks: %w", err)
-	}
-	marks := map[string]bool{}
-	if err := json.Unmarshal(raw, &marks); err != nil {
-		return nil, fmt.Errorf("decoding tulip marks: %w", err)
-	}
-	if marks == nil {
-		marks = map[string]bool{}
+	marks := make(map[string]string, len(stored))
+	for name, v := range stored {
+		var glass string
+		var tulip bool
+		switch {
+		case json.Unmarshal(v, &glass) == nil && validCorner(glass):
+			marks[name] = glass
+		case json.Unmarshal(v, &tulip) == nil && tulip:
+			marks[name] = cornerTulip
+		case json.Unmarshal(v, &tulip) == nil:
+			marks[name] = cornerBlank
+		}
 	}
 	return marks, nil
 }
 
-// SaveTulipMarks replaces the workspace's exceptions.
-func SaveTulipMarks(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID, marks map[string]bool) error {
+// LoadCornerMarks reads the workspace's exceptions. None stored is none.
+func LoadCornerMarks(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID) (map[string]string, error) {
+	const q = `SELECT marks FROM app_menu_tulips WHERE tenant_id = $1`
+	var raw []byte
+	err := pool.QueryRow(ctx, q, tenantID).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return map[string]string{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("loading tap sign corners: %w", err)
+	}
+	marks, err := decodeCornerMarks(raw)
+	if err != nil {
+		return nil, fmt.Errorf("decoding tap sign corners: %w", err)
+	}
+	return marks, nil
+}
+
+// SaveCornerMarks replaces the workspace's exceptions.
+func SaveCornerMarks(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID, marks map[string]string) error {
 	raw, err := json.Marshal(marks)
 	if err != nil {
-		return fmt.Errorf("encoding tulip marks: %w", err)
+		return fmt.Errorf("encoding tap sign corners: %w", err)
 	}
 	const q = `INSERT INTO app_menu_tulips (tenant_id, marks)
 	           VALUES ($1, $2)
 	           ON CONFLICT (tenant_id) DO UPDATE
 	             SET marks = EXCLUDED.marks, updated_at = NOW()`
 	if _, err := pool.Exec(ctx, q, tenantID, raw); err != nil {
-		return fmt.Errorf("saving tulip marks: %w", err)
+		return fmt.Errorf("saving tap sign corners: %w", err)
 	}
 	return nil
 }

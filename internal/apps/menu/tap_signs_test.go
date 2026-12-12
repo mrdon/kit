@@ -8,33 +8,31 @@ import (
 
 func TestTapSignCorner(t *testing.T) {
 	cases := []struct {
-		size  string
-		tulip bool
-		want  string
+		size, glass, want string
 	}{
-		{"9oz", true, "9oz T"},
-		{"16oz", true, "16oz T"},
-		{"9 oz", true, "9oz T"},
-		// A pint glass needs no note, and nor does a soda Untappd lists at
-		// 12oz that pours into a 16oz glass.
-		{"16oz", false, ""},
-		{"12oz", false, ""},
-		{"", true, ""},
+		{"9oz", cornerTulip, "9oz T"},
+		{"16oz", cornerTulip, "16oz T"},
+		{"9 oz", cornerTulip, "9oz T"},
+		{"12oz", cornerSize, "12oz"},
+		{"16oz", cornerBlank, ""},
+		{"12oz", cornerBlank, ""},
+		{"", cornerTulip, ""},
 	}
 	for _, c := range cases {
-		if got := tapSignCorner(c.size, c.tulip); got != c.want {
-			t.Errorf("tapSignCorner(%q, %v) = %q, want %q", c.size, c.tulip, got, c.want)
+		if got := tapSignCorner(c.size, c.glass); got != c.want {
+			t.Errorf("tapSignCorner(%q, %q) = %q, want %q", c.size, c.glass, got, c.want)
 		}
 	}
 }
 
-func TestTulipBySize(t *testing.T) {
-	for size, want := range map[string]bool{
-		"9oz": true, "12oz": true, "10oz": true, "16oz": false, "20oz": false,
-		"12 oz can": false, "": false, "750ml bottle": false,
+func TestCornerBySize(t *testing.T) {
+	for size, want := range map[string]string{
+		"9oz": cornerTulip, "12oz": cornerTulip, "10oz": cornerTulip,
+		"16oz": cornerBlank, "20oz": cornerBlank,
+		"12 oz can": cornerBlank, "": cornerBlank, "750ml bottle": cornerBlank,
 	} {
-		if got := tulipBySize(size); got != want {
-			t.Errorf("tulipBySize(%q) = %v, want %v", size, got, want)
+		if got := cornerBySize(size); got != want {
+			t.Errorf("cornerBySize(%q) = %q, want %q", size, got, want)
 		}
 	}
 }
@@ -44,13 +42,16 @@ func TestTapSignTapsMarksOverrideSize(t *testing.T) {
 		{Name: "Mendacious", Size: "16oz"},     // marked tulip
 		{Name: "Newtonian", Size: "16oz"},      // pint
 		{Name: "Third  Stage", Size: "9oz"},    // tulip by size
-		{Name: "Punch Out Soda", Size: "12oz"}, // marked not
+		{Name: "Punch Out Soda", Size: "12oz"}, // marked blank
+		{Name: "Short Pour", Size: "12oz"},     // marked size alone
 	}}
-	got := tapSignTaps(b, map[string]bool{"mendacious": true, "Punch Out Soda": false})
+	got := tapSignTaps(b, map[string]string{
+		"mendacious": cornerTulip, "Punch Out Soda": cornerBlank, "Short Pour": cornerSize,
+	})
 	want := []struct {
 		corner string
 		marked bool
-	}{{"16oz T", true}, {"", false}, {"9oz T", false}, {"", true}}
+	}{{"16oz T", true}, {"", false}, {"9oz T", false}, {"", true}, {"12oz", true}}
 	for i, w := range want {
 		if got[i].Corner != w.corner || got[i].Marked != w.marked {
 			t.Errorf("%s = %q marked %v, want %q marked %v",
@@ -59,23 +60,39 @@ func TestTapSignTapsMarksOverrideSize(t *testing.T) {
 	}
 }
 
-func TestSetTulipMarkStoresOnlyExceptions(t *testing.T) {
-	marks := setTulipMark(map[string]bool{}, "Mendacious", "16oz", true)
-	if !marks["Mendacious"] {
+func TestSetCornerMarkStoresOnlyExceptions(t *testing.T) {
+	marks := setCornerMark(map[string]string{}, "Mendacious", "16oz", cornerTulip)
+	if marks["Mendacious"] != cornerTulip {
 		t.Fatalf("a 16oz tulip should be stored: %v", marks)
 	}
 	// Back to what the size says: the mark goes, matched loosely by name.
-	marks = setTulipMark(marks, "  mendacious ", "16oz", false)
+	marks = setCornerMark(marks, "  mendacious ", "16oz", cornerBlank)
 	if len(marks) != 0 {
 		t.Errorf("a mark matching the size should be dropped: %v", marks)
 	}
-	marks = setTulipMark(marks, "Third Stage", "9oz", true)
+	marks = setCornerMark(marks, "Third Stage", "9oz", cornerTulip)
 	if len(marks) != 0 {
 		t.Errorf("a 9oz tulip is the default and needs no mark: %v", marks)
 	}
-	marks = setTulipMark(marks, "Punch Out Soda", "12oz", false)
-	if on, ok := marks["Punch Out Soda"]; !ok || on {
-		t.Errorf("a 12oz pour in a pint glass should be stored as not: %v", marks)
+	marks = setCornerMark(marks, "Short Pour", "12oz", cornerSize)
+	if marks["Short Pour"] != cornerSize {
+		t.Errorf("a 12oz pour in a plain glass should be stored: %v", marks)
+	}
+}
+
+func TestDecodeCornerMarksReadsTheFirstBuildsBools(t *testing.T) {
+	marks, err := decodeCornerMarks([]byte(`{"Mendacious": true, "Punch Out Soda": false, "Short Pour": "size", "Odd": "glass"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"Mendacious": cornerTulip, "Punch Out Soda": cornerBlank, "Short Pour": cornerSize}
+	if len(marks) != len(want) {
+		t.Fatalf("got %v, want %v (an unknown value is dropped)", marks, want)
+	}
+	for k, v := range want {
+		if marks[k] != v {
+			t.Errorf("%s = %q, want %q", k, marks[k], v)
+		}
 	}
 }
 

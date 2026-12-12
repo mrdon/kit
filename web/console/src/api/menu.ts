@@ -181,15 +181,20 @@ export interface GlutenReduced {
   taps: string[];
 }
 
+export type TapSignGlass = 'blank' | 'size' | 'tulip';
+
 /** One tap as the tap-sign picker shows it. */
 export interface TapSignTap {
   name: string;
   size: string;
-  /** Goes in a tulip: a pour under 16oz does, unless marked otherwise. */
-  tulip: boolean;
+  /**
+   * The corner: blank (a pint glass), the size alone, or the size and a T
+   * for a tulip. A pour under 16oz is a tulip unless marked otherwise.
+   */
+  glass: TapSignGlass;
   /** Set by hand rather than following the size. */
   marked: boolean;
-  /** What the sign's corner says: "9oz T" for a tulip pour, empty for a pint glass. */
+  /** What the sign's corner says: "9oz T", "12oz", or empty. */
   corner: string;
 }
 
@@ -288,8 +293,8 @@ export const menuApi = {
   saveEightySixChannel: (channelId: string) =>
     apiPut<TriviaFeedbackChannel>('/menu/86/channel', { channel_id: channelId }),
   tapSigns: () => apiGet<TapSigns>('/menu/tap-signs'),
-  saveTulip: (name: string, tulip: boolean) =>
-    apiPut<TapSigns>('/menu/tap-signs/tulip', { name, tulip }),
+  saveTapSignCorner: (name: string, glass: TapSignGlass) =>
+    apiPut<TapSigns>('/menu/tap-signs/corner', { name, glass }),
   glutenReduced: () => apiGet<GlutenReduced>('/menu/gluten-reduced'),
   saveGlutenReduced: (beers: string[]) =>
     apiPut<GlutenReduced>('/menu/gluten-reduced', { beers }),

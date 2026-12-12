@@ -352,21 +352,25 @@
   color: var(--ink);
 }
 
-.tap-sign-corner {
-  width: 4.5rem;
+/* The corner's three choices, side by side, each labelled with what it
+   prints. */
+.tap-sign-glass {
+  display: grid;
+  grid-template-columns: 3.2rem 5rem 6rem;
   flex: none;
-  text-align: right;
+  gap: 0.3rem;
+}
+
+/* Fixed widths, so a 9oz row lines up with a 16oz one. */
+.tap-sign-glass .btn {
+  padding-left: 0;
+  padding-right: 0;
+  text-align: center;
   font-family: ui-monospace, monospace;
-  color: var(--muted);
 }
 
-.tap-sign-tulip {
-  flex: none;
-  min-width: 6.5rem;
-}
-
-/* Off, and the page's lesser buttons: outlined, so a filled Tulip reads as
-   on at a glance down the list. */
+/* Unchosen, and the page's lesser buttons: outlined, so the chosen corner
+   reads at a glance down the list. */
 .btn.tap-sign-quiet {
   background: transparent;
   color: var(--accent);
