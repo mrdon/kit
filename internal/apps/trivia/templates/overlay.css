@@ -105,7 +105,6 @@ body { font-family: var(--body); color: var(--cream); -webkit-font-smoothing: an
   font: 700 30px/1.2 var(--body); color: var(--cream);
 }
 .ov-aside.on { display: block; }
-.ov-aside .ans { font: 400 26px/1.1 var(--display); color: var(--gold); margin-bottom: 10px; }
 
 .ov-standings { display: none; flex: 1 1 0; flex-direction: column; gap: 6px; min-height: 0; overflow: hidden; }
 .ov-standings.on { display: flex; }
@@ -157,6 +156,25 @@ body { font-family: var(--body); color: var(--cream); -webkit-font-smoothing: an
 .ov-line em { font-style: normal; color: var(--gold); }
 .ov-sub { margin-top: 8px; font: 700 32px/1.2 var(--body); color: var(--muted); }
 .ov-q { font: 700 72px/1.15 var(--body); overflow: hidden; }
+
+/* At scoring: the real answer, then the cards. The tile is the accent, not
+   gold, so it does not read as one more card -- gold is the closest guess. */
+.ov-row { flex: 1; min-height: 0; display: flex; gap: 14px; }
+.ov-row .ov-cards { flex: 1; min-width: 0; }
+.ov-answer {
+  /* A fixed width, so the number shrinks to the tile rather than the tile
+     sizing itself to a number that is being shrunk. */
+  flex: none; width: 340px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  padding: 6px 20px; border-radius: 14px; background: var(--accent); color: var(--cream);
+}
+.ov-answer .lbl { font: 400 24px/1 var(--display); letter-spacing: .08em; }
+.ov-answer .val {
+  /* Line height 1.2, not 1: Exo 2's glyphs stand taller than a 1.0 line,
+     and shrinkToFit reads that overflow as text that does not fit. */
+  max-width: 100%; margin-top: 4px; overflow: hidden; white-space: nowrap;
+  font: 700 80px/1.2 var(--body); font-variant-numeric: tabular-nums;
+}
 
 /* The answers on the table, in order. One row up to twelve, two past that.
    Exo 2 rather than Bungee for the numerals: Bungee is roughly 1.7 times

@@ -49,7 +49,7 @@ func TestRenderGlutenReducedBadgeAndFooterKey(t *testing.T) {
 	if !strings.Contains(marked, `Cerveza Espacial<span class="tap-gr">GR</span>`) {
 		t.Error("the badge should sit inside the fitted name, right after it")
 	}
-	if strings.Count(marked, `<span class="tap-gr">GR</span>`) != 1 {
+	if strings.Count(wideTaps(marked), `<span class="tap-gr">GR</span>`) != 1 {
 		t.Error("only the marked beer should wear the badge")
 	}
 	if !strings.Contains(marked, GlutenReducedNote) {

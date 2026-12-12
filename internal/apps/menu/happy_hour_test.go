@@ -235,7 +235,7 @@ func TestApplyHappyHourMarksOnlyThePour(t *testing.T) {
 	if strings.Contains(html, `class="head-hh"`) || !strings.Contains(html2, "$5 pints · till 5pm") {
 		t.Error("banner should render only when set")
 	}
-	if strings.Count(html2, `class="tap tap-on-hh"`) != 1 {
+	if strings.Count(wideTaps(html2), `class="tap tap-on-hh"`) != 1 {
 		t.Error("only the happy hour row should be highlighted")
 	}
 	if !strings.Contains(html2, `<p class="tap-was">6.5</p>`) {

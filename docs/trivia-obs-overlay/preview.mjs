@@ -50,6 +50,9 @@ const scenarios = {
   lobby: { ...base, phase: 'lobby', board: [] },
   board: { ...base, phase: 'board', picker: { teamId: 't0', name: 'Bar Flies' }, pickerReason: 'wrote_winner' },
   question: { ...base, phase: 'question', round, deadlineMs: [T, 23] },
+  longquestion: { ...base, phase: 'question', deadlineMs: [T, 23], round: { ...round, text:
+    'According to the Brewers Association, how many craft breweries were operating in the United States at '
+    + 'the end of 2023, counting brewpubs, microbreweries and taprooms but not the large regional brewers?' } },
   reveal: { ...base, phase: 'reveal', round, deadlineMs: [T, 8], slots: slots(nine, [], nineNames) },
   betting: { ...base, phase: 'betting', round, deadlineMs: [T, 18], slots: slots(nine, ninePots, nineNames) },
   betting21: { ...base, phase: 'betting', round, deadlineMs: [T, 18], slots: slots(twenty, twentyPots, []) },

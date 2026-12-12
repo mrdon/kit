@@ -1,0 +1,47 @@
+/* The narrow layout, for a window too small for the wall board (see narrow.go
+   and the script that sets body.narrow). Loaded after board.css and written
+   as overrides of it, so the wall board above is untouched.
+
+   A 1440x810 stage, drawn at its own size in the trivia overlay's hole. The
+   beers are the point, so the rail goes and its width becomes a third tap
+   column; the chrome around the list is the wall's at three quarters, which
+   is what it was in the hole before, and the room it saves goes to the list. */
+
+.taps-narrow { display: none; }
+.narrow .taps-wide { display: none; }
+.narrow .taps-narrow { display: grid; grid-template-columns: 1fr 1fr 1fr; column-gap: 34px; }
+.narrow .rail { display: none; }
+
+.narrow #stage, .narrow .board { width: 1440px; height: 810px; }
+.narrow .board { padding: 26px 30px 18px; }
+.narrow .body { grid-template-columns: 1fr; gap: 0; padding: 14px 0 10px; }
+
+/* The price column sizes to its price. The wall's fixed 112px is set for a
+   46px name and is a fifth of a narrow column. */
+.narrow .tap { grid-template-columns: 1fr auto; gap: 14px; }
+.narrow .tapcol { gap: 10px; }
+.narrow .sect-head { font-size: 16px; padding-bottom: 4px; margin-bottom: 4px; }
+
+.narrow .head { padding-bottom: 12px; }
+.narrow .brand { gap: 14px; }
+.narrow .brand img { width: 40px; }
+.narrow .brand-name { font-size: 23px; }
+.narrow .head-clock { font-size: 20px; }
+.narrow .head-hh { padding: 7px 18px 6px; margin-top: -6px; }
+.narrow .hh-title { font-size: 27px; }
+.narrow .hh-deal { font-size: 21px; padding-left: 15px; margin-left: 15px; }
+.narrow .decor { width: 1440px; height: 45px; background-size: 1440px 45px; }
+.narrow .head::before { left: -30px; right: -30px; top: -26px; }
+.narrow .foot::before { left: -30px; right: -30px; bottom: -18px; }
+
+.narrow .foot { padding-top: 10px; font-size: 14px; }
+.narrow .foot-notes span + span { padding-left: 22px; }
+.narrow .foot-notes span + span::before { left: 10px; }
+.narrow .foot-notes .tap-gr { font-size: 12px; }
+.narrow .foot-untappd { gap: 10px; }
+.narrow .foot-untappd img { width: 24px; height: 24px; border-radius: 5px; }
+.narrow .foot-untappd p { font-size: 18px; }
+
+/* A name too long for its column even at the fit pass's floor goes onto two
+   lines rather than being cut off (the script sets the class). */
+.narrow .tap-name.tap-wrap { white-space: normal; }

@@ -25,7 +25,9 @@ a transparent hole for the game.
   dealt-card animation, podium, awards, explainer video, clock.
 - **No tag line** (topic/points). People only need the numbers to bet on.
   PRACTICE goes under the title in the left column; PAUSED replaces the
-  countdown numeral; the answer at scoring goes in the left column.
+  countdown numeral; the answer at scoring leads the strip in its own
+  accent tile (it was a small line in the left column, and the room, looking
+  at the strip, never saw it).
 - **Question is not repeated above the cards.** During reveal/betting/
   scoring it moves to the left column under the timer.
 - **Card numbers use Exo 2 bold, not Bungee** (Bungee ~1.7x wider).
@@ -35,7 +37,7 @@ a transparent hole for the game.
 ## Layout by phase
 
 Left column (under title + QR + join URL):
-- cards phases: countdown (if timed) + question; answer at scoring; then
+- cards phases: countdown (if timed) + question; then
   STANDINGS in whatever room is left (rows dropped from the bottom, hidden
   under 2 rows), with this round's +/- at scoring
 - other timed phases (question, wager): big countdown alone
@@ -50,7 +52,8 @@ Bottom strip:
 - wager: "Final category: X" / lock in your wager
 - reveal/betting/scoring: the guess cards. Under the number: who wrote it
   at reveal, the pot from betting on (blank when empty, never a mix);
-  winner gold + others dimmed at scoring
+  winner gold + others dimmed at scoring; at scoring an ANSWER tile
+  leads the row
 - break: "Break, back soon" / who leads
 - podium: "<Team> wins with $X" / thanks for playing
 

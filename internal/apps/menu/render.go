@@ -14,7 +14,7 @@ import (
 	"sync"
 )
 
-//go:embed templates/board.html.tmpl templates/board.css
+//go:embed templates/board.html.tmpl templates/board.css templates/narrow.css
 var templateFS embed.FS
 
 //go:embed assets/archivo.woff2 assets/logo.png assets/untappd.svg
@@ -86,9 +86,12 @@ type Section struct {
 type renderData struct {
 	Venue   Venue
 	Columns [][]Section
-	Panels  []panelView
-	CSS     template.CSS
-	Logo    template.URL
+	// Narrow is the same tap list in three columns, for the layout the page
+	// switches to in a frame too small for the wall board. See narrow.go.
+	Narrow [][]Section
+	Panels []panelView
+	CSS    template.CSS
+	Logo   template.URL
 	// Untappd is the app icon, shown in the footer lockup. It is the mark
 	// people have on their phone, so it is carried in full colour rather
 	// than tinted to the board's palette like the house logo is.
@@ -175,6 +178,7 @@ func Render(b *Board, assets map[string]string, version string) (string, error) 
 	err = boardTmpl.ExecuteTemplate(&buf, "board.html.tmpl", renderData{
 		Venue:       b.Venue,
 		Columns:     Columns(b.Taps),
+		Narrow:      NarrowColumns(b.Taps),
 		Panels:      panels,
 		CSS:         template.CSS(css + photoCSS.String()),
 		Version:     version,
@@ -238,6 +242,11 @@ func stylesheet() (string, error) {
 	fmt.Fprintf(&b, "@font-face{font-family:archivo;src:url(%s) format(\"woff2\");"+
 		"font-weight:400 700;font-style:normal;font-display:block}\n", archivo)
 	b.Write(base)
+	narrow, err := templateFS.ReadFile("templates/narrow.css")
+	if err != nil {
+		return "", fmt.Errorf("reading narrow.css: %w", err)
+	}
+	b.Write(narrow)
 	return b.String(), nil
 }
 
@@ -258,6 +267,11 @@ func assetDataURI(name, mime string) (string, error) {
 // section cut, which leaves a third of one column empty. A printed menu
 // solves this the same way — carry the heading over and continue the list.
 func Columns(taps []Tap) [][]Section {
+	return balanceColumns(sectionsOf(taps))
+}
+
+// sectionsOf groups consecutive taps sharing a section name.
+func sectionsOf(taps []Tap) []Section {
 	var sections []Section
 	for _, t := range taps {
 		if n := len(sections); n == 0 || sections[n-1].Name != t.Section {
@@ -266,7 +280,7 @@ func Columns(taps []Tap) [][]Section {
 		last := &sections[len(sections)-1]
 		last.Taps = append(last.Taps, t)
 	}
-	return balanceColumns(sections)
+	return sections
 }
 
 // balanceColumns picks the cut that leaves the two columns closest in height.

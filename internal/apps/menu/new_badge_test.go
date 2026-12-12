@@ -147,7 +147,7 @@ func TestBadgeRendersOnlyOnNewTaps(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Render: %v", err)
 	}
-	if n := strings.Count(html, `class="tap-new"`); n != 1 {
+	if n := strings.Count(wideTaps(html), `class="tap-new"`); n != 1 {
 		t.Fatalf("%d badges rendered, want exactly 1 (the week-old tap)", n)
 	}
 	// The badge must sit inside the fitted name element, after the name, and

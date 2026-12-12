@@ -41,45 +41,10 @@
   </header>
 
   <div class="body">
-    <div class="taps">
-      {{- range .Columns }}
-      <div class="tapcol">
-        {{- range . }}
-        <div class="sect">
-          <p class="sect-head">{{ .Name }}{{ if .Continued }} <span class="sect-cont">cont.</span>{{ end }}</p>
-          {{- range .Taps }}
-          <div class="tap{{ if .HappyPrice }} tap-on-hh{{ end }}">
-            <div class="tap-l">
-              <!-- The badge sits INSIDE the fitted name, so the width pass
-                   measures the pill along with the letters and shrinks the row
-                   to make room for it. Hung outside, a long name would fit its
-                   column and push the badge off the edge. -->
-              <p class="tap-name" data-fit>{{ .Name }}{{ if .GlutenReduced }}<span class="tap-gr">GR</span>{{ end }}{{ if .IsNew }}<span class="tap-new">New</span>{{ end }}</p>
-              <!-- Style under the name: the name is what a customer reads first,
-                   and the style line reads as its caption. A row with neither
-                   (a soda) drops the line rather than leaving a blank under it. -->
-              {{- if or .Style .ABV }}
-              <p class="tap-meta"><span class="tap-style">{{ .Style }}</span>{{ if and .Style .ABV }}<span class="tap-sep">&middot;</span>{{ end }}{{ if .ABV }}<span class="tap-abv">{{ .ABV }}</span>{{ end }}</p>
-              {{- end }}
-            </div>
-            <div class="tap-r">
-              {{- if .HappyPrice }}
-              <p class="tap-price tap-hh">{{ shortPrice .HappyPrice }}</p>
-              <p class="tap-was">{{ shortPrice .Price }}</p>
-              {{- else }}
-              <p class="tap-price">{{ shortPrice .Price }}</p>
-              {{- end }}
-              {{- with .SizeLabel }}
-              <p class="tap-size">{{ . }}</p>
-              {{- end }}
-            </div>
-          </div>
-          {{- end }}
-        </div>
-        {{- end }}
-      </div>
-      {{- end }}
-    </div>
+    <!-- The tap list twice: two columns for the wall, three for the narrow
+         layout (narrow.go). CSS shows one, and the script fits that one. -->
+    <div class="taps taps-wide">{{ template "tapcols" .Columns }}</div>
+    <div class="taps taps-narrow">{{ template "tapcols" .Narrow }}</div>
 
     <div class="rail" id="rail">
       {{- range $i, $p := .Panels }}
@@ -147,16 +112,38 @@
   var DWELL = 14000;
   var VERSION_POLL = 30000;
 
-  /* Scale the fixed stage to whatever we are being shown on. */
+  /* Pick a layout for the window we are in, then scale its fixed stage to
+     fit. A window narrower than NARROW_BELOW gets the narrow layout
+     (narrow.go, narrow.css): a 1440x810 stage, no rail, three columns. That
+     is the hole the trivia overlay leaves, where it draws at its own size;
+     the wall board scaled into it drew every beer at three quarters size.
+
+     The choice follows the window rather than a parameter, so whatever
+     frames the menu does not have to know about it. The cost is that a
+     laptop window shows the narrow layout too: widen it past NARROW_BELOW to
+     check the wall. */
+  var NARROW_BELOW = 1600;
   var stage = document.getElementById('stage');
+  var narrow = null;
   function scale() {
-    var s = Math.min(window.innerWidth / 1920, window.innerHeight / 1080);
+    var was = narrow;
+    narrow = window.innerWidth < NARROW_BELOW;
+    document.body.classList.toggle('narrow', narrow);
+    var w = narrow ? 1440 : 1920, h = narrow ? 810 : 1080;
+    var s = Math.min(window.innerWidth / w, window.innerHeight / h);
     stage.style.transform = 'scale(' + s + ')';
-    stage.style.left = ((window.innerWidth - 1920 * s) / 2) + 'px';
-    stage.style.top = ((window.innerHeight - 1080 * s) / 2) + 'px';
+    stage.style.left = ((window.innerWidth - w * s) / 2) + 'px';
+    stage.style.top = ((window.innerHeight - h * s) / 2) + 'px';
+    if (was !== null && was !== narrow) { fitNames(); }
   }
   window.addEventListener('resize', scale);
   scale();
+
+  /* The tap list on show. Both layouts' lists are in the page; only the
+     visible one can be measured. */
+  function shownTaps() {
+    return document.querySelector(narrow ? '.taps-narrow' : '.taps-wide');
+  }
 
   /* Two passes, in order, because they solve different problems.
 
@@ -168,6 +155,11 @@
      Then width: a single long name should not set the size for the whole list,
      so anything still too wide for its own column shrinks on its own. */
   var NAME_MAX = 46, NAME_MIN = 22;
+  /* The narrow layout's columns are a third of the stage, so there the list
+     runs out of width before height: left to the height pass alone it sets
+     the short names at 42px and the long ones fall back to 22, and the list
+     reads as two sizes of type. Capped, most names share one size. */
+  var NARROW_NAME_MAX = 36, WRAP_SIZE = 28;
 
   /* The rest of the row, as its share of the beer name at full scale, each
      with the smallest size still readable from the far end of the taproom.
@@ -196,10 +188,11 @@
   }
 
   function fitColumnHeight() {
-    var taps = document.querySelector('.taps');
-    if (!taps) return NAME_MAX;
+    var taps = shownTaps();
+    var max = narrow ? NARROW_NAME_MAX : NAME_MAX;
+    if (!taps) return max;
     var cols = taps.querySelectorAll('.tapcol');
-    var size = NAME_MAX;
+    var size = max;
     /* Exit with the size that is actually applied, not one step past it: the
        width pass below starts from what this returns. */
     for (;;) {
@@ -216,13 +209,20 @@
 
   function fitNames() {
     var base = fitColumnHeight();
-    var names = document.querySelectorAll('[data-fit]');
+    var names = shownTaps().querySelectorAll('[data-fit]');
     for (var i = 0; i < names.length; i++) {
       var el = names[i], size = base;
       el.style.fontSize = '';
+      el.classList.remove('tap-wrap');
       while (el.scrollWidth > el.clientWidth && size > NAME_MIN) {
         size -= 1;
         el.style.fontSize = size + 'px';
+      }
+      /* A narrow column is too short for the longest names even at the
+         floor, and a name cut off mid-word is worse than one on two lines. */
+      if (narrow && el.scrollWidth > el.clientWidth) {
+        el.classList.add('tap-wrap');
+        el.style.fontSize = WRAP_SIZE + 'px';
       }
     }
   }
@@ -358,3 +358,43 @@
 </script>
 </body>
 </html>
+{{- define "tapcols" }}
+      {{- range . }}
+      <div class="tapcol">
+        {{- range . }}
+        <div class="sect">
+          <p class="sect-head">{{ .Name }}{{ if .Continued }} <span class="sect-cont">cont.</span>{{ end }}</p>
+          {{- range .Taps }}
+          <div class="tap{{ if .HappyPrice }} tap-on-hh{{ end }}">
+            <div class="tap-l">
+              <!-- The badge sits INSIDE the fitted name, so the width pass
+                   measures the pill along with the letters and shrinks the row
+                   to make room for it. Hung outside, a long name would fit its
+                   column and push the badge off the edge. -->
+              <p class="tap-name" data-fit>{{ .Name }}{{ if .GlutenReduced }}<span class="tap-gr">GR</span>{{ end }}{{ if .IsNew }}<span class="tap-new">New</span>{{ end }}</p>
+              <!-- Style under the name: the name is what a customer reads first,
+                   and the style line reads as its caption. A row with neither
+                   (a soda) drops the line rather than leaving a blank under it. -->
+              {{- if or .Style .ABV }}
+              <p class="tap-meta"><span class="tap-style">{{ .Style }}</span>{{ if and .Style .ABV }}<span class="tap-sep">&middot;</span>{{ end }}{{ if .ABV }}<span class="tap-abv">{{ .ABV }}</span>{{ end }}</p>
+              {{- end }}
+            </div>
+            <div class="tap-r">
+              {{- if .HappyPrice }}
+              <p class="tap-price tap-hh">{{ shortPrice .HappyPrice }}</p>
+              <p class="tap-was">{{ shortPrice .Price }}</p>
+              {{- else }}
+              <p class="tap-price">{{ shortPrice .Price }}</p>
+              {{- end }}
+              {{- with .SizeLabel }}
+              <p class="tap-size">{{ . }}</p>
+              {{- end }}
+            </div>
+          </div>
+          {{- end }}
+        </div>
+        {{- end }}
+      </div>
+      {{- end }}
+{{- end }}
+

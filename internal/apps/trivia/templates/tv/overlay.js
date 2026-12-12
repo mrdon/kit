@@ -45,8 +45,7 @@ function inCards() {
 
    Under the join code, by phase:
      - the cards are up: the question they answer, with the clock above it
-       if there is one, the answer once it is known, and the standings in
-       whatever room is left;
+       if there is one, and the standings in whatever room is left;
      - something else is timed: the clock alone, big;
      - the board: the topics still on it;
      - the lobby: the teams in so far;
@@ -64,9 +63,6 @@ function renderOvLeft() {
   aside.classList.toggle('on', cards);
   aside.innerHTML = '';
   if (cards) {
-    if (state.phase === PHASE.SCORING && state.scoring) {
-      aside.appendChild(el('div', 'ans', 'ANSWER ' + state.scoring.correctText));
-    }
     var q = el('div', '', state.round ? state.round.text : '');
     aside.appendChild(q);
     shrinkToFit(q, 30, 20);
@@ -218,7 +214,11 @@ function sortedTeams() {
 /* The answers on the table, and nothing else: the question is in the left
    column. One row up to twelve, two past that. The numeral size is fitted
    to the narrowest card and then shared, so a row of numbers does not come
-   out at six different sizes. */
+   out at six different sizes.
+
+   At scoring the real answer leads the row, big, in a tile of its own. It
+   used to be a line at the top of the left column, and the room, looking at
+   the strip, never saw it: the gold card is only the closest guess. */
 function ovCards(main) {
   var slots = state.slots || [];
   var rows = slots.length <= 12 ? 1 : 2;
@@ -244,7 +244,18 @@ function ovCards(main) {
     }
     grid.appendChild(card);
   });
-  main.appendChild(grid);
+  var host = main;
+  if (state.phase === PHASE.SCORING && state.scoring) {
+    host = el('div', 'ov-row');
+    main.appendChild(host);
+    var ans = el('div', 'ov-answer');
+    ans.appendChild(el('div', 'lbl', 'ANSWER'));
+    var val = el('div', 'val', state.scoring.correctText || String(state.scoring.correctValue));
+    ans.appendChild(val);
+    host.appendChild(ans);
+    shrinkToFit(val, 80, 28);
+  }
+  host.appendChild(grid);
   fitOvCardValues(grid, rows === 1 ? 64 : 48);
 }
 
@@ -262,11 +273,17 @@ function fitOvCardValues(grid, start) {
   for (var j = 0; j < vals.length; j++) { vals[j].style.fontSize = size + 'px'; }
 }
 
-/* Shrink a block's type until it fits its box. */
+/* Shrink a block's type until it fits its box.
+
+   The node's own height counts as well as its box's: a flex item with
+   overflow hidden (the question in the strip) squeezes itself to the box and
+   clips its own text, so the box never overflows and a long question stayed
+   at full size with its last line cut off. */
 function shrinkToFit(node, size, floor) {
   node.style.fontSize = size + 'px';
   var box = node.parentNode;
-  while ((box.scrollHeight > box.clientHeight + 1 || node.scrollWidth > node.clientWidth + 1) && size > floor) {
+  while ((box.scrollHeight > box.clientHeight + 1 || node.scrollHeight > node.clientHeight + 1 ||
+          node.scrollWidth > node.clientWidth + 1) && size > floor) {
     size -= 2;
     node.style.fontSize = size + 'px';
   }
