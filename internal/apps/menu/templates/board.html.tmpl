@@ -13,6 +13,8 @@
      on the wall onto this script without someone carrying a keyboard to it. -->
 <div id="stage" data-version="{{ .Version }}">
 <div class="board">
+  <!-- Holiday lights along the top edge, shown by the season check below. -->
+  <div class="lights" id="lights"></div>
 
   <header class="head">
     <div class="brand">
@@ -242,12 +244,21 @@
   var clock = document.getElementById('clock');
   function tick() {
     var d = new Date();
+    season(d);
     var h = d.getHours(), m = d.getMinutes();
     var ampm = h >= 12 ? 'pm' : 'am';
     h = h % 12; if (h === 0) h = 12;
     clock.textContent = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'][d.getDay()] +
       ' ' + h + ':' + (m < 10 ? '0' + m : m) + ' ' + ampm;
   }
+  /* Holiday lights, 1 December to 2 January. Checked on the clock's tick so a
+     board left running switches them on and off by itself. */
+  var lights = document.getElementById('lights');
+  function season(d) {
+    var m = d.getMonth();
+    lights.classList.toggle('on', m === 11 || (m === 0 && d.getDate() <= 2));
+  }
+
   tick();
   setInterval(tick, 10000);
 

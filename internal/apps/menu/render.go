@@ -59,9 +59,10 @@ var RenderStamp = sync.OnceValue(func() string {
 			panic(fmt.Errorf("stamping menu render assets: %w", err))
 		}
 	}
-	// Generated at startup rather than embedded, so it has to be folded in by
-	// hand or a change to the sky would never reach a board.
+	// Generated at startup rather than embedded, so they have to be folded in
+	// by hand or a change to the sky or the lights would never reach a board.
 	h.Write([]byte(starfieldURI))
+	h.Write([]byte(lightsURI))
 	return hex.EncodeToString(h.Sum(nil))[:8]
 })
 
@@ -220,7 +221,7 @@ func stylesheet() (string, error) {
 	var b strings.Builder
 	// The generated sky rides in as a token so board.css can compose it with
 	// the washes rather than having a data URI pasted into the file.
-	fmt.Fprintf(&b, ":root{--starfield:url(%s)}\n", starfieldURI)
+	fmt.Fprintf(&b, ":root{--starfield:url(%s);--lights:url(%s)}\n", starfieldURI, lightsURI)
 	fmt.Fprintf(&b, "@font-face{font-family:archivo;src:url(%s) format(\"woff2\");"+
 		"font-weight:400 700;font-style:normal;font-display:block}\n", archivo)
 	b.Write(base)

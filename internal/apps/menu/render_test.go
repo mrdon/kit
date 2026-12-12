@@ -334,6 +334,25 @@ func TestStarfieldIsStableAndEmbedded(t *testing.T) {
 	}
 }
 
+func TestHolidayLightsAreStableAndSeasonal(t *testing.T) {
+	// Same contract as the sky: one deterministic string of lights, carried
+	// in the stylesheet, and switched on by the page's clock rather than by
+	// the server, so a board left running lights up on 1 December by itself.
+	if buildLights() != lightsURI {
+		t.Error("lights are not deterministic")
+	}
+	b := &Board{Venue: Venue{Wordmark: "G"}, Taps: []Tap{tap("Lagers", "Beer", DefaultPour)}}
+	html, err := Render(b, nil, "v1")
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	for _, want := range []string{"--lights:url(data:image/svg+xml;base64,", `id="lights"`, "function season("} {
+		if !strings.Contains(html, want) {
+			t.Errorf("rendered page is missing %q", want)
+		}
+	}
+}
+
 // TestScreenReloadsRatherThanSplicing pins the fix for the board that lost the
 // bottom of its tap list. The page used to notice a new version by splicing
 // fresh markup into itself, which updated neither the stylesheet nor the

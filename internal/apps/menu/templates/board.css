@@ -72,6 +72,13 @@ body { display: grid; place-items: center; font-family: var(--beer); -webkit-fon
 }
 .head::before { top: -34px; bottom: 0; background-position: left top; }
 .foot::before { top: 0; bottom: -34px; background-position: left bottom; }
+/* Holiday lights along the top edge, over the header band. Hidden unless the
+   page's season check turns them on. They sit in the board's top padding and
+   the lowest bulb clears the logo, so nothing in the layout moves. */
+.board { position: relative; }
+.lights { display: none; position: absolute; top: 0; left: 0; width: 1920px; height: 60px; z-index: 5; pointer-events: none;
+          background: var(--lights) no-repeat; background-size: 1920px 60px; }
+.lights.on { display: block; }
 .brand { display: flex; align-items: center; gap: 18px; }
 .brand img { width: 54px; height: auto; filter: brightness(0) invert(1); }
 .brand-name { font-family: var(--display); font-weight: 700; font-size: 30px; letter-spacing: .04em; text-transform: uppercase; color: #fff; line-height: 1; }
