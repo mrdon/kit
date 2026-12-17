@@ -390,3 +390,12 @@
   font-size: 1.3rem;
   font-variant-numeric: tabular-nums;
 }
+
+/* "Write it for me" under a description box: the words to draft from. */
+.draft-note {
+  margin: 0.2rem 0 0.6rem;
+}
+
+.draft-note .field input {
+  font-size: 1.05rem;
+}

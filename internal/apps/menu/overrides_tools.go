@@ -26,7 +26,9 @@ func itemsToolMeta() services.ToolMeta {
 			"include the ones to keep); each is {section, name, style, abv, pours: [{size, " +
 			"label, price}], show}, where label is like \"12oz Can\" and show is \"both\" (the " +
 			"default), \"board\" for the wall only or \"print\" for paper only. A section matching " +
-			"one on the tap list joins it. `hide` and `unhide` take beer or section names; hiding " +
+			"one on the tap list joins it. Set until_untappd: true on a beer that is pouring before " +
+			"it is on the Untappd board: Kit drops it once the board lists it. " +
+			"`hide` and `unhide` take beer or section names; hiding " +
 			"lasts until unhidden, through any sync. For a beer that has run out today use " +
 			"set_menu_86 instead. Call with no arguments to see the current edits.",
 		AdminOnly: true,
@@ -245,13 +247,16 @@ func describeEdits(e Edits) string {
 }
 
 // missingDescriptions lists the beers the printed menu will show without a
-// description. Kit items are left out: a can of soda needs no paragraph.
+// description. Kit items are left out, since a can of soda needs no
+// paragraph, except stand-in beers, which print like the beers they are.
 // Kit no longer fetches descriptions, so this is the warning a person sees
 // before printing, and the work list for set_menu_notes.
 func missingDescriptions(state *PrintState, ov Overrides) []string {
 	notes := mergedNotes(state.Notes, state.Config.Notes)
+	rows := append(append([]Beer(nil), state.Rows...),
+		standIns(withoutListed(ov.Items, beerNamesOf(state.Rows)))...)
 	var out []string
-	for _, r := range state.Rows {
+	for _, r := range rows {
 		if ov.gone(r.Section, r.Name) {
 			continue
 		}

@@ -111,6 +111,44 @@ export interface MenuPrintBeer {
   written: boolean;
 }
 
+/** A beer added by hand because it is pouring before Untappd lists it. */
+export interface MenuStandIn {
+  name: string;
+  section: string;
+  style: string;
+  abv: string;
+  price: string;
+}
+
+/** The Add a beer page: hand-added beers, and the beers whose prices a new one can copy. */
+export interface MenuBeers {
+  beers: MenuStandIn[];
+  like: { name: string; section: string; style: string; abv: string; price: string; pours: MenuPour[] }[];
+  sections: string[];
+  /** What the Square check did after an add. */
+  square: string[];
+}
+
+export interface MenuBeerAdd {
+  name: string;
+  section: string;
+  style: string;
+  abv: string;
+  like: string;
+  note: string;
+  /** Prices changed by hand, by pour label ("16oz Draft": "7.50"). */
+  prices: Record<string, string>;
+}
+
+/** What a description draft is made from. `previous` is the drafts already turned down. */
+export interface MenuNoteDraftRequest {
+  name: string;
+  style?: string;
+  abv?: string;
+  note: string;
+  previous: string[];
+}
+
 /** The happy hour setting. Both the wall and Square are derived from it. */
 export interface HappyHourConfig {
   enabled: boolean;
@@ -282,6 +320,15 @@ export const menuApi = {
     apiGet<{ beers: MenuPrintBeer[]; missing: string[] }>('/menu/print/notes'),
   saveMenuPrintNote: (name: string, text: string) =>
     apiPut<{ beers: MenuPrintBeer[] }>('/menu/print/notes', { name, text }),
+  draftMenuPrintNote: (req: MenuNoteDraftRequest) =>
+    apiPost<{ text: string }>('/menu/print/notes/draft', req),
+  menuBeers: () => apiGet<MenuBeers>('/menu/beers'),
+  suggestMenuLike: (style: string, abv: string) =>
+    apiGet<{ like: string }>(
+      `/menu/beers/suggest?style=${encodeURIComponent(style)}&abv=${encodeURIComponent(abv)}`,
+    ),
+  addMenuBeer: (beer: MenuBeerAdd) => apiPost<MenuBeers>('/menu/beers', beer),
+  removeMenuBeer: (name: string) => apiDelete<MenuBeers>('/menu/beers', { name }),
   menuItems: () => apiGet<MenuItems>('/menu/items'),
   saveMenuItems: (change: MenuItemsChange) => apiPut<MenuItems>('/menu/items', change),
   menuDecor: () => apiGet<MenuDecor>('/menu/decor'),

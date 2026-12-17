@@ -53,6 +53,13 @@ const DEVICE_TILES: DeviceTile[] = [
   },
   {
     cap: 'menu.print',
+    to: '/device/add-beer',
+    title: 'Add a beer',
+    group: 'menu',
+    blurb: 'Pouring a beer Untappd does not list yet? Put it on the menu and in Square.',
+  },
+  {
+    cap: 'menu.print',
     to: '/device/tap-signs',
     title: 'Tap signs',
     blurb: 'Print the square signs above the taps, four to a sheet.',

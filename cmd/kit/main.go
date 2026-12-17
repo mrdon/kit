@@ -257,6 +257,8 @@ func main() {
 	menu.Configure(enc, sessionSigner, app.Fetcher, cfg.BaseURL)
 	// The nightly Square check files its questions as decision cards.
 	menu.ConfigureCards(&menuCardAdapter{svc: cards.ServiceForGating()})
+	// Drafting beer descriptions from a few words is one model call per click.
+	menu.ConfigureLLM(llm)
 
 	// Vault uses the same CardService for both admin grant-request
 	// decision cards and user-targeted security-tripwire briefings

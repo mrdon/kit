@@ -519,10 +519,14 @@ Columns fill up before they break, and a section that doesn't fit continues at t
 
 Kit does not fetch descriptions. They live on untappd.com, which refuses a server, so Kit stopped trying. Instead, before you print, the **Menu** page, the printed menu's settings and the taproom device's **Print the menu** tile all list any beer on the menu with no description, since it would print without one. Two ways to fill them in:
 
-1. **Type them** on the settings page under "What each beer says", or on the device's **Beer descriptions** tile.
+1. **Type them** on the settings page under "What each beer says", or on the device's **Beer descriptions** tile. Under each box, **Write it for me** asks for a few words ("hazy, mango, soft") and writes a description in the style of the ones already on your menu. Press **Try another** for a different version, changing the words or not. Nothing is saved until you press Save.
 2. **Have an agent do it.** Claude Code (or any MCP harness) on your own machine can read untappd.com; `get_menu_board` lists the beers with none, and `set_menu_notes` pushes them back. It **merges**, unlike `set_menu_print`, which replaces the whole configuration.
 
 Stored descriptions are kept forever, so this is a once-per-new-beer job.
+
+### A beer that isn't on Untappd yet
+
+When a keg goes on before anyone has added it to the Untappd board, open the device's **Menu → Add a beer** tile. Give the name, style and ABV, and Kit suggests the beer on tap it is **priced like**: the closest one by style, then strength. Its pours and prices are copied, and you can change any price, or pick a different beer, before adding. A description is optional (with **Write it for me**). It goes on the screen and the paper menu at once, and Kit runs the Square check straight away, so the bartender can ring it tonight. Once Untappd lists the same beer, Untappd's row takes over, Kit removes the hand-added one and posts a briefing saying so. Its description carries over, because descriptions are kept by beer name. An agent does the same with `set_menu_items` and `until_untappd: true`.
 
 ### Configuring it
 

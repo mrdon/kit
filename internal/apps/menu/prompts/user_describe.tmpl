@@ -1,0 +1,15 @@
+Beer: {{ .Name }}
+{{- if .Style }}
+Style: {{ .Style }}
+{{- end }}
+{{- if .ABV }}
+ABV: {{ .ABV }}
+{{- end }}
+Staff note: {{ if .Note }}{{ .Note }}{{ else }}(none; go only on the name and style){{ end }}
+{{- if .Previous }}
+
+Earlier drafts the staff passed on. Write a clearly different one: a different opening, different words, a different angle on the same facts.
+{{- range .Previous }}
+- {{ . }}
+{{- end }}
+{{- end }}

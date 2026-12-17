@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { api, type MenuPrintBeer } from '../../api';
 import { useSetChatContext } from '../../chatContext';
 import { usePolled } from '../../usePolled';
+import DraftNote from './DraftNote';
 
 // Beer descriptions for the printed menu, from the bar iPad. Untappd's
 // board carries no prose and its pages refuse Kit's server, so most of
@@ -102,6 +103,12 @@ export default function DeviceDescriptions() {
                       value={draft}
                       placeholder="No description yet — write one"
                       onChange={(e) => setDrafts({ ...drafts, [b.name]: e.target.value })}
+                    />
+                    <DraftNote
+                      name={b.name}
+                      style={b.style}
+                      abv={b.abv}
+                      onDraft={(text) => setDrafts((d) => ({ ...d, [b.name]: text }))}
                     />
                     <div className="page-head-actions">
                       <button className="btn device-btn-sm" type="button" disabled={busy === b.name || !dirty} onClick={() => void save(b)}>

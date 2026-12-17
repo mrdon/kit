@@ -197,6 +197,7 @@ func (a *App) syncBoard(ctx context.Context, tenantID uuid.UUID, row *BoardRow) 
 		return res
 	}
 	a.pruneEightySix(ctx, tenantID, taps)
+	a.retireStandIns(ctx, tenantID, taps)
 	res.Changed = true
 	return res
 }

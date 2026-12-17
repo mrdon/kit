@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 
+	"github.com/mrdon/kit/internal/anthropic"
 	"github.com/mrdon/kit/internal/apps"
 	"github.com/mrdon/kit/internal/auth"
 	"github.com/mrdon/kit/internal/crypto"
@@ -35,6 +36,8 @@ type App struct {
 	enc *crypto.Encryptor
 	// cards files the Square check's questions. Nil files nothing.
 	cards CardSurface
+	// llm drafts beer descriptions. Nil switches drafting off.
+	llm anthropic.Sender
 }
 
 // Init builds the service once the pool exists. Called by apps.Init.
@@ -108,6 +111,8 @@ func (a *App) RegisterRoutes(mux apps.Mux) {
 		registerEightySixRoutes(mux, a)
 		registerDecorRoutes(mux, a)
 		registerItemsRoutes(mux, a)
+		registerBeerRoutes(mux, a)
+		registerDescribeRoutes(mux, a)
 		registerEightySixChannelRoutes(mux, a)
 	}
 }

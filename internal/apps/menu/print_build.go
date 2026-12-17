@@ -109,6 +109,16 @@ func (a *App) menuRows(ctx context.Context, tenantID uuid.UUID) ([]Beer, *PrintS
 			rows[i].Notes = note
 		}
 	}
+	// A stand-in beer's description is filed by name like any other, and
+	// read the same way. Cans and sodas are left alone: they print bare.
+	for i := range ov.Items {
+		if !ov.Items[i].UntilUntappd {
+			continue
+		}
+		if note, ok := findNote(notes, ov.Items[i].Name); ok {
+			ov.Items[i].Notes = note
+		}
+	}
 	return ov.applyRows(rows), state, nil
 }
 

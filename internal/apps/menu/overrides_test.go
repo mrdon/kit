@@ -28,14 +28,6 @@ func overridesBoard() *Board {
 	}}
 }
 
-func tapNamesOf(taps []Tap) []string {
-	out := make([]string, 0, len(taps))
-	for _, t := range taps {
-		out = append(out, t.Name)
-	}
-	return out
-}
-
 func TestApplyBoardAddsWallItemsBesideTheirSection(t *testing.T) {
 	b := overridesBoard()
 	Overrides{Edits: Edits{Items: overridesItems()}}.applyBoard(b)

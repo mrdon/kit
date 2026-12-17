@@ -74,15 +74,17 @@ func (a *App) writeNotes(w http.ResponseWriter, r *http.Request, tenantID uuid.U
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
 		return
 	}
-	beers := printBeers(state)
-	if beers == nil {
-		beers = []printBeer{}
-	}
 	// Missing is what will print with no description: the warning shown
 	// before printing, now that Kit no longer tries to fetch them.
 	missing := []string{}
 	if ov, err := a.loadOverrides(r.Context(), tenantID); err == nil {
 		missing = append(missing, missingDescriptions(state, ov)...)
+		// Hand-added beers need descriptions as much as synced ones do.
+		state.Rows = append(state.Rows, standIns(withoutListed(ov.Items, beerNamesOf(state.Rows)))...)
+	}
+	beers := printBeers(state)
+	if beers == nil {
+		beers = []printBeer{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"beers":     beers,

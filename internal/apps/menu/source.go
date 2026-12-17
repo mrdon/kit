@@ -56,6 +56,11 @@ type Beer struct {
 	// (empty). Untappd rows never set it. See overrides.go.
 	Show string `json:"show,omitempty"`
 
+	// UntilUntappd marks a Kit item that stands in for a beer not yet on the
+	// Untappd board: once the board lists it, the board's row wins and the
+	// item is removed. Cans and sodas never set it. See stand_ins.go.
+	UntilUntappd bool `json:"until_untappd,omitempty"`
+
 	// GlutenReduced is the printed menu's GR mark, set at print time from the
 	// workspace's list (see gluten_reduced.go). Never stored on the row: the
 	// list is kept by beer name so a mark survives a beer going off tap.

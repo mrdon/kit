@@ -167,7 +167,8 @@ func containsName(names []string, name string) bool {
 
 // applyBoard edits the wall's tap list in place.
 func (o Overrides) applyBoard(b *Board) {
-	taps := mergeBoardItems(b.Taps, boardItems(o.Items))
+	items := withoutListed(o.Items, tapNamesOf(b.Taps))
+	taps := mergeBoardItems(b.Taps, boardItems(items))
 	kept := make([]Tap, 0, len(taps))
 	for _, t := range taps {
 		if !o.gone(t.Section, t.Name) {
@@ -179,7 +180,8 @@ func (o Overrides) applyBoard(b *Board) {
 
 // applyRows edits the printed menu's rows.
 func (o Overrides) applyRows(rows []Beer) []Beer {
-	merged := mergeExtras(rows, printItems(o.Items))
+	items := withoutListed(o.Items, beerNamesOf(rows))
+	merged := mergeExtras(rows, printItems(items))
 	kept := make([]Beer, 0, len(merged))
 	for _, r := range merged {
 		if !o.gone(r.Section, r.Name) {
