@@ -32,6 +32,9 @@ type sqCount struct {
 	// sent it) before any count is set.
 	Sellable *bool
 	Raw      map[string]any
+	// Item, when set, is a whole item to write back: a drink off the menu
+	// archived (see square_check_archive.go).
+	Item map[string]any
 }
 
 // soldOut is the count that shows a listing sold out online. Only an item's
@@ -138,6 +141,8 @@ func applyCounts(ctx context.Context, st *stocker, counts []sqCount) (done, fail
 		switch {
 		case c.Remove:
 			_, err = st.client.BatchDeleteCatalog(ctx, []string{c.ObjectID})
+		case c.Item != nil:
+			_, err = st.client.BatchUpsertCatalog(ctx, uuid.NewString(), []map[string]any{c.Item})
 		case c.Sellable != nil:
 			err = setSellable(ctx, st.client, c.Raw, *c.Sellable)
 			if err == nil && c.Quantity != "" {

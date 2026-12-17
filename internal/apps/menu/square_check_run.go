@@ -115,7 +115,7 @@ func describeSquareRun(run squareRun, apply bool, asked map[string]bool) string 
 	var b strings.Builder
 	if apply {
 		writeList(&b, "Added to Square", run.Done)
-		writeList(&b, "To-go listings and flight options", run.Counted)
+		writeList(&b, "To-go listings, flight options and archived drinks", run.Counted)
 		writeList(&b, "Failed", run.Failed)
 	} else {
 		var adds, counts []string
@@ -126,7 +126,7 @@ func describeSquareRun(run squareRun, apply bool, asked map[string]bool) string 
 			counts = append(counts, c.Summary)
 		}
 		writeList(&b, "Would add to Square", adds)
-		writeList(&b, "Would change to-go listings and flight options", counts)
+		writeList(&b, "Would change to-go listings, flight options and archived drinks", counts)
 	}
 	var qs []string
 	for _, q := range run.Plan.Questions {

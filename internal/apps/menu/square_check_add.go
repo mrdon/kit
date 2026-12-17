@@ -274,13 +274,29 @@ func (p *planner) askFlightPrice(beer string, mod sqMod, want, base int) {
 // drink counts as new, so its listings and any missing pour are added
 // without asking.
 func unarchive(b Beer, it sqItem) sqAdd {
-	item := writable(it.Raw)
+	item, dropped, ok := itemWrite(it, false, isOldToGoSize)
+	if !ok {
+		// Square will not keep an item with no variation; leave it archived.
+		return sqAdd{}
+	}
+	summary := fmt.Sprintf("%s: back on the menu, so its Square item %s is unarchived", b.Name, it.Name)
+	if len(dropped) > 0 {
+		summary += ", without its old " + strings.Join(dropped, ", ") + " (sold from the to-go items now)"
+	}
+	return sqAdd{Summary: summary, Objects: []map[string]any{item}, Fresh: b.Name}
+}
+
+// itemWrite is the item as it was read, at its read version, with
+// is_archived set and the sizes drop names left out. Square deletes any
+// variation an item update leaves out, so every other one is sent back.
+// ok is false when no variation would be left, which Square refuses.
+func itemWrite(it sqItem, archived bool, drop func(string) bool) (item map[string]any, dropped []string, ok bool) {
+	item = writable(it.Raw)
 	data := maps.Clone(obj(item, "item_data"))
-	data["is_archived"] = false
+	data["is_archived"] = archived
 	var vars []any
-	var dropped []string
 	for _, v := range it.Vars {
-		if isOldToGoSize(v.Name) {
+		if drop != nil && drop(v.Name) {
 			dropped = append(dropped, v.Name)
 			continue
 		}
@@ -293,16 +309,11 @@ func unarchive(b Beer, it sqItem) sqAdd {
 		vars = append(vars, nv)
 	}
 	if len(vars) == 0 {
-		// Square will not keep an item with no variation; leave it archived.
-		return sqAdd{}
+		return nil, nil, false
 	}
 	data["variations"] = vars
 	item["item_data"] = data
-	summary := fmt.Sprintf("%s: back on the menu, so its Square item %s is unarchived", b.Name, it.Name)
-	if len(dropped) > 0 {
-		summary += ", without its old " + strings.Join(dropped, ", ") + " (sold from the to-go items now)"
-	}
-	return sqAdd{Summary: summary, Objects: []map[string]any{item}, Fresh: b.Name}
+	return item, dropped, true
 }
 
 // isOldToGoSize is a size a drink's own item rang before the to-go items did.

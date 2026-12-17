@@ -83,6 +83,7 @@ func planSquare(rows []Beer, cat sqCatalog, fresh map[string]bool) sqPlan {
 	p.houseSizes()
 	p.flight()
 	p.toGo()
+	p.archiveOffMenu()
 	return p.plan
 }
 
