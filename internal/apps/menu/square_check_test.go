@@ -168,12 +168,12 @@ func TestPlanSquareNearNameAsks(t *testing.T) {
 	}
 }
 
-// An archived item back on the menu is unarchived, sent back whole so
-// Square keeps its sizes, never created a second time.
+// An archived item back on the menu is unarchived with its pours, minus the
+// old to-go sizes, never created a second time.
 func TestPlanSquareArchivedUnarchives(t *testing.T) {
 	v16 := rawVar("P16", "16oz", 750)
 	obj(v16, "item_variation_data")["item_variation_vendor_infos"] = []any{map[string]any{"id": "VI"}}
-	old := rawItem("OLD", "Pumpkin Little Dipper", v16, rawVar("P4", "4oz", 300))
+	old := rawItem("OLD", "Pumpkin Little Dipper", v16, rawVar("P4", "4oz", 300), rawVar("PC", crowlerVariation, 1400))
 	old.Archived = true
 	obj(old.Raw, "item_data")["is_archived"] = true
 	old.Raw["version"] = float64(7)
@@ -185,7 +185,7 @@ func TestPlanSquareArchivedUnarchives(t *testing.T) {
 	}
 	var got map[string]any
 	for _, a := range plan.Adds {
-		if a.Fresh != "" {
+		if id, _ := a.Objects[0]["id"].(string); strings.HasPrefix(id, "#item") {
 			t.Fatalf("created an archived drink again: %s", a.Summary)
 		}
 		for _, o := range a.Objects {
@@ -203,7 +203,12 @@ func TestPlanSquareArchivedUnarchives(t *testing.T) {
 	}
 	vars := objs(data, "variations")
 	if len(vars) != 2 {
-		t.Fatalf("want both sizes sent back, got %d", len(vars))
+		t.Fatalf("want the two pours sent back without the old crowler, got %d", len(vars))
+	}
+	for _, v := range vars {
+		if v["id"] == "PC" {
+			t.Fatal("kept the old crowler size")
+		}
 	}
 	if _, ok := obj(vars[0], "item_variation_data")["item_variation_vendor_infos"]; ok {
 		t.Fatal("sent back read-only vendor infos")

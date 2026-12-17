@@ -268,7 +268,11 @@ func titleCase(s string) string {
 // missingItem handles a menu row with no item to ring it as.
 func (p *planner) missingItem(b Beer) {
 	if old, ok := p.cat.archived(b.Name); ok {
-		p.plan.Adds = append(p.plan.Adds, unarchive(b, old))
+		if add := unarchive(b, old); add.Summary != "" {
+			p.plan.Adds = append(p.plan.Adds, add)
+		} else {
+			p.plan.Notes = append(p.plan.Notes, b.Name+": archived in Square with only to-go sizes, so left archived")
+		}
 		return
 	}
 	if near, ok := p.cat.near(b.Name); ok {

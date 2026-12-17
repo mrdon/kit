@@ -265,16 +265,25 @@ func (p *planner) askFlightPrice(beer string, mod sqMod, want, base int) {
 
 // unarchive puts a drink back on the register when it returns to the menu
 // with its old item archived in Square, as a seasonal soda or beer does when
-// it comes back on. The item goes back exactly as it was read, at its read
-// version, with only is_archived changed: Square deletes any variation an
-// item update leaves out, so every one is sent back too. Its sizes and
-// prices are then checked like any other drink's on the next pass.
+// it comes back on. The item goes back as it was read, at its read version,
+// with is_archived off and any size left from before the to-go items (a
+// "32oz Crowler" or "1/6 BBL Keg"), so the drink comes back on the to-go
+// setup: the next pass lists it in each to-go item, priced like the drinks
+// already there. Square deletes any variation an item update leaves out,
+// which is what drops those sizes, so every other one is sent back. The
+// drink counts as new, so its listings and any missing pour are added
+// without asking.
 func unarchive(b Beer, it sqItem) sqAdd {
 	item := writable(it.Raw)
 	data := maps.Clone(obj(item, "item_data"))
 	data["is_archived"] = false
-	vars := make([]any, 0, len(it.Vars))
+	var vars []any
+	var dropped []string
 	for _, v := range it.Vars {
+		if isOldToGoSize(v.Name) {
+			dropped = append(dropped, v.Name)
+			continue
+		}
 		nv := writable(v.Raw)
 		vd := maps.Clone(obj(nv, "item_variation_data"))
 		// Read-only expansions Square returns but refuses on a write.
@@ -283,10 +292,25 @@ func unarchive(b Beer, it sqItem) sqAdd {
 		nv["item_variation_data"] = vd
 		vars = append(vars, nv)
 	}
+	if len(vars) == 0 {
+		// Square will not keep an item with no variation; leave it archived.
+		return sqAdd{}
+	}
 	data["variations"] = vars
 	item["item_data"] = data
-	return sqAdd{
-		Summary: fmt.Sprintf("%s: back on the menu, so its Square item %s is unarchived", b.Name, it.Name),
-		Objects: []map[string]any{item},
+	summary := fmt.Sprintf("%s: back on the menu, so its Square item %s is unarchived", b.Name, it.Name)
+	if len(dropped) > 0 {
+		summary += ", without its old " + strings.Join(dropped, ", ") + " (sold from the to-go items now)"
 	}
+	return sqAdd{Summary: summary, Objects: []map[string]any{item}, Fresh: b.Name}
+}
+
+// isOldToGoSize is a size a drink's own item rang before the to-go items did.
+func isOldToGoSize(name string) bool {
+	for _, g := range toGos {
+		if nameKey(g.OldSize) == nameKey(name) {
+			return true
+		}
+	}
+	return false
 }

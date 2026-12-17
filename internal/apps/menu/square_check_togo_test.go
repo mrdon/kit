@@ -2,6 +2,7 @@ package menu
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -172,5 +173,35 @@ func TestPlanSquareFreshBeerPricedByTheOunce(t *testing.T) {
 		if strings.Contains(q.Title, "Tsar Bomba") && strings.HasPrefix(q.Title, "Sell a") {
 			t.Errorf("want a new beer's listings added without asking, got %q", q.Title)
 		}
+	}
+}
+
+// A soda back from the archive, once its item is live again, is listed in
+// the crowler item at the price the other soda crowlers share, not at the
+// old size it had on its own item, and without asking.
+func TestPlanSquareUnarchivedSodaListsLikeOthers(t *testing.T) {
+	rows := []Beer{soda("Graviton Grapefruit Soda"), soda("Regulus Root Beer"), soda("Cherry Nova Soda")}
+	cherry := rawItem("CN", "Cherry Nova Soda", rawVar("CN-R", "Regular", 450), rawVar("CN-4", "4oz", 300), rawVar("CN-C", crowlerVariation, 900))
+	cherry.Archived = true
+	obj(cherry.Raw, "item_data")["is_archived"] = true
+	others := []sqItem{
+		rawItem("GRAV", "Graviton Grapefruit Soda", rawVar("GRAV-R", "Regular", 450), rawVar("GRAV-4", "4oz", 300)),
+		rawItem("REG", "Regulus Root Beer", rawVar("REG-R", "Regular", 450), rawVar("REG-4", "4oz", 300)),
+		rawItem("CSC", sodaCrowlerItem, rawVar("CSC-G", "Graviton Grapefruit Soda", 800), rawVar("CSC-R", "Regulus Root Beer", 800)),
+	}
+	fresh := map[string]bool{}
+	first := planSquare(rows, sqCatalog{Items: append(slices.Clone(others), cherry)}, fresh)
+	if len(first.Adds) != 1 || first.Adds[0].Fresh != "Cherry Nova Soda" || len(first.Questions) != 0 {
+		t.Fatalf("want one unarchive, got:\n%s\n%+v", summaries(first), first.Questions)
+	}
+	fresh[nameKey("Cherry Nova Soda")] = true
+	live := rawItem("CN", "Cherry Nova Soda", rawVar("CN-R", "Regular", 450), rawVar("CN-4", "4oz", 300))
+	second := planSquare(rows, sqCatalog{Items: append(slices.Clone(others), live)}, fresh)
+	if len(second.Questions) != 0 {
+		t.Fatalf("asked about a drink back from the archive: %+v", second.Questions)
+	}
+	s := summaries(second)
+	if !strings.Contains(s, "Cherry Nova Soda: added to Craft Soda Crowler at $8.00") {
+		t.Fatalf("want the crowler listed at $8.00, got:\n%s", s)
 	}
 }
