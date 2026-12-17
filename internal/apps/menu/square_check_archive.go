@@ -1,6 +1,9 @@
 package menu
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // A drink that leaves the menu has its Square item archived, so the register
 // and the online shop stop offering it, and unarchived again if it comes back
@@ -10,7 +13,9 @@ import "fmt"
 // Kit keeps no list of the drinks it has seen, so a tap drink's item is told
 // by its shape: it rings a taster (every tap is priced in one) and reports
 // in the same category as a drink pouring now. That leaves alone what was
-// never on Untappd: fountain soda, cans, food, the to-go items.
+// never on Untappd: fountain soda, cans, food, the to-go items. A catch-all
+// button such as "Misc Beer", for whatever has no button of its own, is
+// never a menu drink and is left alone too.
 //
 // A tap list that loads short would make every missing drink look gone, so
 // when more than half as many items would be archived as there are drinks
@@ -41,7 +46,7 @@ func (p *planner) archiveOffMenu() {
 	}
 	var gone []sqItem
 	for _, it := range p.cat.Items {
-		if it.Archived || named[it.ID] || !cats[reportingCategory(it)] {
+		if it.Archived || named[it.ID] || isCatchAll(it) || !cats[reportingCategory(it)] {
 			continue
 		}
 		if v, ok := it.variation(tasterPour); !ok || v.Cents < 0 {
@@ -75,4 +80,9 @@ func reportingCategory(it sqItem) string {
 		return str(cats[0], "id")
 	}
 	return ""
+}
+
+// isCatchAll is a register button for anything without one of its own.
+func isCatchAll(it sqItem) bool {
+	return strings.HasPrefix(nameKey(it.Name), "misc")
 }

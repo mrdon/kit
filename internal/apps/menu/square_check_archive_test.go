@@ -18,6 +18,7 @@ func TestPlanSquareArchivesOffMenuDrink(t *testing.T) {
 		rawItem("NEW", "Newtonian", rawVar("N16", "16oz", 650), rawVar("N4", "4oz", 300)),
 		rawItem("PO", "Punch Out Soda", rawVar("PO-R", "Regular", 450), rawVar("PO-4", "4oz", 300)),
 		rawItem("SODA", "Soda", rawVar("SODA-R", "Regular", 300)),
+		rawItem("MISC", "Misc Beer", rawVar("MISC-16", "16oz", 650), rawVar("MISC-4", "4oz", 300)),
 		gaia,
 	}}
 	plan := planSquare(rows, cat, map[string]bool{})
