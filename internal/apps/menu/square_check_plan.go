@@ -268,13 +268,7 @@ func titleCase(s string) string {
 // missingItem handles a menu row with no item to ring it as.
 func (p *planner) missingItem(b Beer) {
 	if old, ok := p.cat.archived(b.Name); ok {
-		p.plan.Questions = append(p.plan.Questions, sqQuestion{
-			Key:   "archived|" + old.ID,
-			Title: b.Name + " is on the menu but archived in Square",
-			Body: fmt.Sprintf("The menu lists **%s**, and its Square item is archived, so it cannot be rung up. "+
-				"Unarchive it in Square, or take it off the menu.", b.Name),
-			Notice: true,
-		})
+		p.plan.Adds = append(p.plan.Adds, unarchive(b, old))
 		return
 	}
 	if near, ok := p.cat.near(b.Name); ok {

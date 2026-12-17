@@ -168,18 +168,48 @@ func TestPlanSquareNearNameAsks(t *testing.T) {
 	}
 }
 
-// An archived item is asked about, never created a second time.
-func TestPlanSquareArchivedAsks(t *testing.T) {
-	old := rawItem("OLD", "Pumpkin Little Dipper", rawVar("P16", "16oz", 750), rawVar("P4", "4oz", 300))
+// An archived item back on the menu is unarchived, sent back whole so
+// Square keeps its sizes, never created a second time.
+func TestPlanSquareArchivedUnarchives(t *testing.T) {
+	v16 := rawVar("P16", "16oz", 750)
+	obj(v16, "item_variation_data")["item_variation_vendor_infos"] = []any{map[string]any{"id": "VI"}}
+	old := rawItem("OLD", "Pumpkin Little Dipper", v16, rawVar("P4", "4oz", 300))
 	old.Archived = true
+	obj(old.Raw, "item_data")["is_archived"] = true
+	old.Raw["version"] = float64(7)
 	rows := []Beer{beer("Newtonian", "6.50", "3"), beer("Pumpkin Little Dipper", "7.50", "3")}
 	cat := sqCatalog{Items: []sqItem{rawItem("NEW", "Newtonian", rawVar("N16", "16oz", 650), rawVar("N4", "4oz", 300)), old}}
 	plan := planSquare(rows, cat, map[string]bool{})
-	if len(plan.Adds) != 0 {
-		t.Fatalf("acted on an archived drink:\n%s", summaries(plan))
+	if len(plan.Questions) != 0 {
+		t.Fatalf("asked about an archived drink: %+v", plan.Questions)
 	}
-	if len(plan.Questions) != 1 || !strings.HasPrefix(plan.Questions[0].Key, "archived|") {
-		t.Fatalf("want an archived question, got %+v", plan.Questions)
+	var got map[string]any
+	for _, a := range plan.Adds {
+		if a.Fresh != "" {
+			t.Fatalf("created an archived drink again: %s", a.Summary)
+		}
+		for _, o := range a.Objects {
+			if o["id"] == "OLD" {
+				got = o
+			}
+		}
+	}
+	if got == nil {
+		t.Fatalf("did not unarchive:\n%s", summaries(plan))
+	}
+	data := obj(got, "item_data")
+	if data["is_archived"] != false || got["version"] != float64(7) {
+		t.Fatalf("want is_archived false at version 7, got %v at %v", data["is_archived"], got["version"])
+	}
+	vars := objs(data, "variations")
+	if len(vars) != 2 {
+		t.Fatalf("want both sizes sent back, got %d", len(vars))
+	}
+	if _, ok := obj(vars[0], "item_variation_data")["item_variation_vendor_infos"]; ok {
+		t.Fatal("sent back read-only vendor infos")
+	}
+	if obj(old.Raw, "item_data")["is_archived"] != true {
+		t.Fatal("changed the catalog it read")
 	}
 }
 

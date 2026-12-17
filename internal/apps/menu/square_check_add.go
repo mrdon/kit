@@ -2,6 +2,7 @@ package menu
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 	"unicode"
 )
@@ -260,4 +261,32 @@ func (p *planner) askFlightPrice(beer string, mod sqMod, want, base int) {
 		},
 		Recommended: "yes",
 	})
+}
+
+// unarchive puts a drink back on the register when it returns to the menu
+// with its old item archived in Square, as a seasonal soda or beer does when
+// it comes back on. The item goes back exactly as it was read, at its read
+// version, with only is_archived changed: Square deletes any variation an
+// item update leaves out, so every one is sent back too. Its sizes and
+// prices are then checked like any other drink's on the next pass.
+func unarchive(b Beer, it sqItem) sqAdd {
+	item := writable(it.Raw)
+	data := maps.Clone(obj(item, "item_data"))
+	data["is_archived"] = false
+	vars := make([]any, 0, len(it.Vars))
+	for _, v := range it.Vars {
+		nv := writable(v.Raw)
+		vd := maps.Clone(obj(nv, "item_variation_data"))
+		// Read-only expansions Square returns but refuses on a write.
+		delete(vd, "item_variation_vendor_infos")
+		delete(vd, "item_variation_vendor_info_ids")
+		nv["item_variation_data"] = vd
+		vars = append(vars, nv)
+	}
+	data["variations"] = vars
+	item["item_data"] = data
+	return sqAdd{
+		Summary: fmt.Sprintf("%s: back on the menu, so its Square item %s is unarchived", b.Name, it.Name),
+		Objects: []map[string]any{item},
+	}
 }

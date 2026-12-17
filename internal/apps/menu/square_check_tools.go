@@ -23,7 +23,7 @@ func squareCheckToolMetas() []services.ToolMeta {
 			Name: checkSquareTool,
 			Description: "Check that Square can sell everything on the menu (the same menu the wall and the " +
 				"printed page show): every drink and pour as an item at the menu's price with a button on the register " +
-				"(put back on its screen if it has none) and not marked sold out (told, since Kit cannot clear that), every tap drink " +
+				"(put back on its screen if it has none, and unarchived if it was archived) and not marked sold out (told, since Kit cannot clear that), every tap drink " +
 				"with a taster in the Flight pours picker, and every tap drink in its to-go items, in stock: a crowler of everything, " +
 				"and a growler, sixtel and half barrel of every beer. Crowlers and growlers of drinks no longer on the menu are taken off, " +
 				"their kegs hidden (and shown again when they return), and their flight options taken out of the picker. Without apply it previews and changes nothing. With apply=true it does what Kit " +
