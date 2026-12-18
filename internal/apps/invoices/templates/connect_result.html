@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>{{.Title}} · Kit</title>
+<style>
+body { font-family: system-ui, -apple-system, sans-serif; max-width: 32rem; margin: 4rem auto; padding: 0 1rem; color: #222; line-height: 1.5; }
+h1 { font-size: 1.4rem; }
+.ok { color: #1a7f37; }
+.bad { color: #b42318; }
+a { color: #0b57d0; }
+</style>
+</head>
+<body>
+<h1 class="{{if .OK}}ok{{else}}bad{{end}}">{{.Title}}</h1>
+<p>{{.Message}}</p>
+{{if .BackURL}}<p><a href="{{.BackURL}}">Back to Kit</a></p>{{end}}
+</body>
+</html>
