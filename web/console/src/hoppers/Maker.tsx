@@ -16,7 +16,7 @@ const HAT_NAMES: Record<string, string> = {
   fox: 'Silver fox', floor: 'Nailed it', gamer: 'Gamer', brewer: 'Brewer',
   docs: 'Tech writer', nurse: 'Nurse', golfer: 'Golfer',
   host: 'Trivia host', producer: 'Producer',
-  teacher: 'Miss Teacher',
+  teacher: 'Miss Teacher', cheer: 'Cheerleader',
 };
 
 const DRAFT_KEY = 'hoppers.frog';
