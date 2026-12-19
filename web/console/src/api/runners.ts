@@ -6,7 +6,7 @@ export interface Runner {
   id: string;
   name: string;
   // online, offline, pending (token made, not yet installed) or revoked.
-  state: 'online' | 'offline' | 'pending' | 'revoked';
+  state: 'online' | 'offline' | 'unknown' | 'pending' | 'expired' | 'revoked';
   hostname: string;
   version: string;
   labels: string[];

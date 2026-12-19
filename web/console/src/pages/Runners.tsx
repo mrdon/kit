@@ -26,6 +26,8 @@ function describe(r: Runner): string {
       return `Online · ${r.sessions} of ${r.max_sessions} sessions in use`;
     case 'pending':
       return `Waiting to be installed · token ${r.token_expires_at && new Date(r.token_expires_at) > new Date() ? 'still valid' : 'expired'}`;
+    case 'unknown':
+      return `Kit could not check whether this runner is connected · last seen ${relative(r.last_seen_at)}`;
     default:
       return `Offline · last seen ${relative(r.last_seen_at)}`;
   }
@@ -153,7 +155,8 @@ export default function Runners() {
               <div className="card-title">Install {token.name}</div>
               <p className="card-desc">
                 Run this on the machine, within the hour. It installs the runner as a service and registers it
-                here. The token in it works once and is shown only now.
+                here. The token in it works once and is shown only now. No sudo on that machine? Replace{' '}
+                <code>sudo ./kit-runner install</code> with <code>./kit-runner install --user</code>.
               </p>
               <div className="pair-address-text">
                 <code>{token.install_command}</code>
@@ -195,7 +198,11 @@ export default function Runners() {
                   {r.hostname && <span className="chip">{r.hostname}</span>}
                   {r.version && <span className="chip">{r.version}</span>}
                   {r.root_mode === 'host' && <span className="chip">development mode</span>}
-                  {r.state === 'online' && r.limits !== 'systemd' && <span className="chip">no memory limits</span>}
+                  {r.state === 'online' && r.limits !== 'systemd' && (
+                    <span className="chip" title="It cannot limit a session's memory and CPU, so Kit only uses it in development mode. Run it as the installed service.">
+                      {r.root_mode === 'host' ? 'no memory limits' : 'not used: no memory limits'}
+                    </span>
+                  )}
                 </div>
                 <p className="page-sub">{describe(r)}</p>
                 <div className="page-head-actions">
