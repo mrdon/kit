@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/mark3labs/mcp-go/mcp"
@@ -106,10 +107,13 @@ func TestMemoryMCP_ScopedToolsAndHostileIDs(t *testing.T) {
 	otherTenant := newTenant()
 	mallory := person(otherTenant, "Mallory", models.RoleAdmin)
 
+	// An end date a month out, and the same value drives the assertion.
+	until := time.Now().UTC().AddDate(0, 1, 0).Format("2006-01-02")
+
 	// Don teaches the agent something about himself, with every field.
 	out, isErr := call(don, "save_memory", map[string]any{
 		"content": "BODY-DON the guild invoice is on autopay", "scope": "agent_user", "agent": "Inbox Triage",
-		"kind": "feedback", "name": "guild-autopay", "description": "Guild invoice is on autopay", "expires_at": "2999-06-30",
+		"kind": "feedback", "name": "guild-autopay", "description": "Guild invoice is on autopay", "expires_at": until,
 	})
 	if isErr || !strings.Contains(out, "remember") {
 		t.Fatalf("save_memory over MCP: %q (error=%v)", out, isErr)
@@ -117,7 +121,7 @@ func TestMemoryMCP_ScopedToolsAndHostileIDs(t *testing.T) {
 	// "What do you remember about me?"
 	out, isErr = call(don, "search_memories", map[string]any{"scope": "agent_user"})
 	if isErr || !strings.Contains(out, "guild-autopay — Guild invoice is on autopay: BODY-DON") ||
-		!strings.Contains(out, "agent:Inbox Triage, about Don; feedback; expires 2999-06-30") || strings.Contains(out, "BODY-EVE") {
+		!strings.Contains(out, "agent:Inbox Triage, about Don; feedback; expires "+until) || strings.Contains(out, "BODY-EVE") {
 		t.Fatalf("listing agent_user over MCP: %q (error=%v)", out, isErr)
 	}
 	donsID := out[strings.Index(out, "[")+1 : strings.Index(out, "]")]
@@ -160,6 +164,19 @@ func TestMemoryMCP_ScopedToolsAndHostileIDs(t *testing.T) {
 	// A person has no agent scope to write unless they are an admin.
 	if out, isErr := call(don, "save_memory", map[string]any{"content": "x", "scope": "agent", "agent": "Inbox Triage"}); !isErr || !strings.Contains(out, "only an admin") {
 		t.Errorf("non-admin writing agent scope over MCP: %q (error=%v)", out, isErr)
+	}
+	// A standing instruction never lands workspace-wide by omission, and
+	// a non-admin can't put one there by naming it either.
+	if out, isErr := call(don, "save_memory", map[string]any{"content": "Always tip.", "kind": "feedback"}); !isErr || !strings.Contains(out, "needs its `scope`") {
+		t.Errorf("feedback with no scope over MCP: %q (error=%v), want a tool error asking for the scope", out, isErr)
+	}
+	if out, isErr := call(don, "save_memory", map[string]any{"content": "Always tip.", "kind": "feedback", "scope": "tenant"}); !isErr || !strings.Contains(out, "only an admin") {
+		t.Errorf("non-admin tenant feedback over MCP: %q (error=%v)", out, isErr)
+	}
+	var n int
+	_ = pool.QueryRow(ctx, `SELECT count(*) FROM memories WHERE tenant_id = $1 AND content = 'Always tip.'`, tenant.ID).Scan(&n)
+	if n != 0 {
+		t.Errorf("a refused standing instruction was saved %d times", n)
 	}
 	// MCP's long-standing default scope for a bare save is the workspace.
 	if out, isErr := call(don, "save_memory", map[string]any{"content": "MCPDEFAULT we close at nine"}); isErr {

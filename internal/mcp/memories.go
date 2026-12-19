@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -32,6 +33,11 @@ func memoryMCPHandler(name string, _ *pgxpool.Pool, svc *services.Services) mcps
 		args, err := services.ParseMemoryToolArgs(raw)
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
+		}
+		if name == "save_memory" && args.Scope == "" && args.MemoryID == "" && strings.EqualFold(strings.TrimSpace(args.Kind), "feedback") {
+			// The default below is the whole workspace. A standing
+			// instruction is never aimed there by omission.
+			return mcp.NewToolResultError("A standing instruction (kind feedback) needs its `scope` spelled out: 'user', a role name, 'tenant', 'agent' or 'agent_user'."), nil
 		}
 		if name == "save_memory" && args.Scope == "" && args.MemoryID == "" {
 			// MCP has always defaulted a save to the whole workspace; the

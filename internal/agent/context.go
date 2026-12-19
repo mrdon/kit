@@ -56,6 +56,28 @@ func BuildSystemPrompt(ctx context.Context, pool *pgxpool.Pool, baseURL string, 
 // BuildSystemPromptFor is BuildSystemPrompt for a turn with a message:
 // userText picks which remembered facts are relevant enough to include.
 func BuildSystemPromptFor(ctx context.Context, pool *pgxpool.Pool, baseURL string, tenant *models.Tenant, user *models.User, taskCtx *JobContext, userText string) string {
+	return buildSystemPrompt(ctx, pool, baseURL, tenant, user, taskCtx, userText).Text()
+}
+
+// SystemPrompt is a system prompt in the two parts the loop sends.
+// Stable changes only when the tenant's setup or knowledge does, and is
+// cached. Facts is what was remembered that bears on this one message; it
+// goes in its own block after the cached one, so a new message never
+// costs the cache.
+type SystemPrompt struct {
+	Stable string
+	Facts  string
+}
+
+// Text is the whole prompt as one string.
+func (p SystemPrompt) Text() string {
+	if p.Facts == "" {
+		return p.Stable
+	}
+	return p.Stable + "\n\n" + p.Facts
+}
+
+func buildSystemPrompt(ctx context.Context, pool *pgxpool.Pool, baseURL string, tenant *models.Tenant, user *models.User, taskCtx *JobContext, userText string) SystemPrompt {
 	parts := []string{
 		mustRender("system_platform_identity.tmpl", map[string]any{"TenantName": tenant.Name}),
 		mustRender("system_slack_output.tmpl", nil),
@@ -99,10 +121,12 @@ func BuildSystemPromptFor(ctx context.Context, pool *pgxpool.Pool, baseURL strin
 		// run's subject, and nobody else.
 		caller.SubjectUserID = taskCtx.SubjectUserID
 	}
-	parts = append(parts, services.BuildKnowledgeContextFor(ctx, pool, caller, tenant, userText))
-	if !caller.AgentUser {
-		// Kit's own loop takes standing instructions; a named agent is
-		// told how to use memory by its run prompt.
+	parts = append(parts, services.BuildStableKnowledgeContext(ctx, pool, caller, tenant))
+	if !caller.AgentUser && taskCtx == nil {
+		// Only a conversation with a person takes standing instructions.
+		// A scheduled job or the email intake reads text nobody vetted
+		// and has nobody to ask, and a named agent's run prompt covers
+		// memory itself.
 		parts = append(parts, mustRender("system_standing_instructions.tmpl", nil))
 	}
 
@@ -123,7 +147,10 @@ func BuildSystemPromptFor(ctx context.Context, pool *pgxpool.Pool, baseURL strin
 		}))
 	}
 
-	return strings.Join(parts, "\n\n")
+	return SystemPrompt{
+		Stable: strings.Join(parts, "\n\n"),
+		Facts:  services.RelevantFactsContext(ctx, pool, caller, userText),
+	}
 }
 
 // BuildWidgetSystemPrompt assembles the system prompt for an anonymous
@@ -136,23 +163,31 @@ func BuildSystemPromptFor(ctx context.Context, pool *pgxpool.Pool, baseURL strin
 // prompts are deliberately omitted — none of them apply on the widget
 // surface and they would only confuse the model about what to do.
 func BuildWidgetSystemPrompt(ctx context.Context, pool *pgxpool.Pool, tenant *models.Tenant, question string) string {
+	return buildWidgetSystemPrompt(ctx, pool, tenant, question).Text()
+}
+
+func buildWidgetSystemPrompt(ctx context.Context, pool *pgxpool.Pool, tenant *models.Tenant, question string) SystemPrompt {
 	caller := services.NewWidgetCaller(tenant)
-	parts := []string{
-		mustRender("system_widget.tmpl", map[string]any{"TenantName": tenant.Name}),
-		services.BuildKnowledgeContextFor(ctx, pool, caller, tenant, question),
+	return SystemPrompt{
+		Stable: mustRender("system_widget.tmpl", map[string]any{"TenantName": tenant.Name}) + "\n\n" +
+			services.BuildStableKnowledgeContext(ctx, pool, caller, tenant),
+		Facts: services.RelevantFactsContext(ctx, pool, caller, question),
 	}
-	return strings.Join(parts, "\n\n")
 }
 
 // BuildDeviceSystemPrompt is the system prompt for chat from a paired
 // device: staff asking at a shared screen, answered from the knowledge the
 // device's roles can see.
 func BuildDeviceSystemPrompt(ctx context.Context, pool *pgxpool.Pool, tenant *models.Tenant, device *models.Actor, question string) string {
+	return buildDeviceSystemPrompt(ctx, pool, tenant, device, question).Text()
+}
+
+func buildDeviceSystemPrompt(ctx context.Context, pool *pgxpool.Pool, tenant *models.Tenant, device *models.Actor, question string) SystemPrompt {
 	cr, _ := services.NewRoleService(pool).ResolveDeviceRoles(ctx, tenant.ID, device.ID)
 	caller := services.NewDeviceCaller(tenant, device, cr)
-	parts := []string{
-		mustRender("system_device.tmpl", map[string]any{"TenantName": tenant.Name, "DeviceLabel": device.Label}),
-		services.BuildKnowledgeContextFor(ctx, pool, caller, tenant, question),
+	return SystemPrompt{
+		Stable: mustRender("system_device.tmpl", map[string]any{"TenantName": tenant.Name, "DeviceLabel": device.Label}) + "\n\n" +
+			services.BuildStableKnowledgeContext(ctx, pool, caller, tenant),
+		Facts: services.RelevantFactsContext(ctx, pool, caller, question),
 	}
-	return strings.Join(parts, "\n\n")
 }

@@ -16,7 +16,12 @@ ALTER TABLE memories
   ADD COLUMN name            TEXT,
   ADD COLUMN description     TEXT,
   ADD COLUMN expires_at      TIMESTAMPTZ,
-  ADD COLUMN last_read_at    TIMESTAMPTZ;
+  ADD COLUMN last_read_at    TIMESTAMPTZ,
+  -- Who last wrote the memory (saved, overwrote or edited it). NULL for
+  -- rows from before this migration. It decides what a non-admin or an
+  -- agent may change in a shared scope, and keeps anything an agent wrote
+  -- to a role out of people's standing instructions.
+  ADD COLUMN author_user_id  UUID REFERENCES users(id) ON DELETE SET NULL;
 
 -- NULL kind is a memory saved before kinds existed; it reads as a fact.
 ALTER TABLE memories
@@ -36,11 +41,11 @@ UPDATE memories m
    AND u.is_agent
    AND m.agent_user_id IS NULL;
 
--- A name is unique within its exact scope: saving it again overwrites.
--- Agent + user memories share the agent's scope row, so the subject is
--- part of the key.
+-- A name is unique within its exact scope, whatever its case: saving it
+-- again overwrites. Agent + user memories share the agent's scope row, so
+-- the subject is part of the key.
 CREATE UNIQUE INDEX memories_scope_subject_name_idx
-  ON memories (scope_id, COALESCE(subject_user_id, '00000000-0000-0000-0000-000000000000'::uuid), name)
+  ON memories (scope_id, COALESCE(subject_user_id, '00000000-0000-0000-0000-000000000000'::uuid), lower(name))
   WHERE name IS NOT NULL;
 
 CREATE INDEX memories_agent_idx
@@ -57,6 +62,7 @@ ALTER TABLE memories
   DROP CONSTRAINT IF EXISTS memories_subject_needs_agent_check,
   DROP CONSTRAINT IF EXISTS memories_kind_check;
 ALTER TABLE memories
+  DROP COLUMN author_user_id,
   DROP COLUMN last_read_at,
   DROP COLUMN expires_at,
   DROP COLUMN description,

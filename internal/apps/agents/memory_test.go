@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -194,15 +195,17 @@ func TestMemoryTools_KitChatSurface(t *testing.T) {
 		t.Error("Kit's loop prompt for a person should carry the standing-instructions guidance")
 	}
 
+	// An end date a month out; the assertion below uses the same value.
+	until := time.Now().UTC().AddDate(0, 1, 0).Format("2006-01-02")
 	out, err := chat(w.maya, "save_memory", map[string]any{
 		"content": "Never post prices.", "scope": roleMarketing, "kind": "feedback",
-		"name": "no-prices", "description": "No prices in posts", "expires_at": "2999-01-01",
+		"name": "no-prices", "description": "No prices in posts", "expires_at": until,
 	})
 	if err != nil || !strings.Contains(out, "remember") {
 		t.Fatalf("save_memory with every field: out=%q err=%v", out, err)
 	}
 	out, err = chat(w.maya, "search_memories", map[string]any{"kind": "feedback", "scope": roleMarketing})
-	if err != nil || !strings.Contains(out, "no-prices — No prices in posts: Never post prices.") || !strings.Contains(out, "expires 2999-01-01") {
+	if err != nil || !strings.Contains(out, "no-prices — No prices in posts: Never post prices.") || !strings.Contains(out, "expires "+until) {
 		t.Errorf("listing feedback in the role: out=%q err=%v", out, err)
 	}
 	out, err = chat(w.maya, "search_memories", map[string]any{"scope": "agent_user"})

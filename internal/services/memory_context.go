@@ -5,6 +5,7 @@ import (
 	"embed"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -25,51 +26,100 @@ const (
 	// contextFactLimit is how many remembered facts a person's chat gets,
 	// picked by relevance to what they just said.
 	contextFactLimit = 8
+	// contextInstructionMax and contextFactMax bound one line of each,
+	// in bytes. Bodies are capped at save (MemoryContentMax); these keep
+	// older or larger rows from swelling every prompt.
+	contextInstructionMax = 1000
+	contextFactMax        = 600
 )
 
-// memoryContext is the memory part of a system prompt, or "" when there
-// is nothing to say.
+// memoryContext is the memory part of a system prompt that does not
+// depend on the message being answered, or "" when there is nothing to
+// say. It only changes when memories do, so it can sit in the cached part
+// of the prompt.
 //
 // A named agent gets an index (name and description of everything its run
 // may read) and opens bodies with get_memory. Everyone else gets their
 // standing instructions in full, since an instruction only works if it is
-// always in view, plus the few facts most relevant to query.
-func memoryContext(ctx context.Context, pool *pgxpool.Pool, c *Caller, query string) string {
+// always in view. The facts relevant to one message are relevantFacts.
+func memoryContext(ctx context.Context, pool *pgxpool.Pool, c *Caller) string {
 	if c.AgentUser {
 		return memoryIndex(ctx, pool, c)
 	}
-	v := memoryViewer(c)
-	// What agents hold about this person is for those agents; it stays
-	// out of the person's own chats unless they ask for it.
-	instructions, err := models.ListMemories(ctx, pool, v,
-		models.MemoryFilter{Kind: models.MemoryKindFeedback, ExcludeAgentOwned: true}, "", contextInstructionLimit)
+	// An instruction comes from a person. What agents hold about this
+	// person is for those agents, and what an agent wrote to a role is a
+	// note, not an order: neither is ever listed here.
+	found, err := models.ListMemories(ctx, pool, memoryViewer(c),
+		models.MemoryFilter{Kind: models.MemoryKindFeedback, ExcludeAgentOwned: true, ExcludeAgentAuthored: true},
+		"", contextInstructionLimit+1)
 	if err != nil {
 		slog.Warn("loading standing instructions for prompt", "tenant_id", c.TenantID, "error", err)
 	}
-	facts, err := models.RelevantMemories(ctx, pool, v,
-		models.MemoryFilter{ExcludeFeedback: true, ExcludeAgentOwned: true}, query, contextFactLimit)
-	if err != nil {
-		slog.Warn("ranking memories for prompt; using the newest", "tenant_id", c.TenantID, "error", err)
-		facts, _ = models.RelevantMemories(ctx, pool, v,
-			models.MemoryFilter{ExcludeFeedback: true, ExcludeAgentOwned: true}, "", contextFactLimit)
-	}
-	if len(instructions) == 0 && len(facts) == 0 {
+	if len(found) == 0 {
 		return ""
 	}
+	more := len(found) > contextInstructionLimit
+	if more {
+		found = found[:contextInstructionLimit]
+	}
 	var lines []string
-	for i := range instructions {
-		m := &instructions[i]
-		line := "(" + m.ScopeLabel() + ") " + m.Content
+	for i := range found {
+		m := &found[i]
+		line := "(" + m.ScopeLabel() + ") " + memorySnippet(m.Content, contextInstructionMax)
 		if m.ExpiresAt != nil {
 			line += " [until " + m.ExpiresAt.In(c.Location()).Format("2006-01-02") + "]"
 		}
 		lines = append(lines, line)
 	}
-	var factLines []string
-	for i := range facts {
-		factLines = append(factLines, facts[i].Content)
+	return renderPrompt("system_memory_instructions.tmpl", map[string]any{
+		"Instructions": lines, "More": more, "Limit": contextInstructionLimit,
+	})
+}
+
+// relevantFacts is the remembered facts that bear on query (what the
+// person just said), or the newest when query is empty; "" when there are
+// none or the caller is a named agent, which has its index instead.
+//
+// Relevance picks the set; the set is then written oldest first. The text
+// therefore changes only when a different set is picked, not whenever the
+// ranking within it shifts.
+func relevantFacts(ctx context.Context, pool *pgxpool.Pool, c *Caller, query string) string {
+	if c.AgentUser {
+		return ""
 	}
-	return renderPrompt("system_memory_people.tmpl", map[string]any{"Instructions": lines, "Facts": factLines})
+	v := memoryViewer(c)
+	f := models.MemoryFilter{ExcludeFeedback: true, ExcludeAgentOwned: true}
+	facts, err := models.RelevantMemories(ctx, pool, v, f, query, contextFactLimit)
+	if err != nil {
+		slog.Warn("ranking memories for prompt; using the newest", "tenant_id", c.TenantID, "error", err)
+		facts, _ = models.RelevantMemories(ctx, pool, v, f, "", contextFactLimit)
+	}
+	if len(facts) == 0 {
+		return ""
+	}
+	sort.Slice(facts, func(i, j int) bool {
+		if !facts[i].CreatedAt.Equal(facts[j].CreatedAt) {
+			return facts[i].CreatedAt.Before(facts[j].CreatedAt)
+		}
+		return facts[i].ID.String() < facts[j].ID.String()
+	})
+	var lines []string
+	for i := range facts {
+		line := memorySnippet(facts[i].Content, contextFactMax)
+		if by := facts[i].NotedByAgent(); by != "" {
+			// Not something a teammate said: weigh it accordingly.
+			line += " (noted by agent " + by + ")"
+		}
+		lines = append(lines, line)
+	}
+	return renderPrompt("system_memory_facts.tmpl", map[string]any{"Facts": lines})
+}
+
+// RelevantFactsContext is the remembered-facts block for one message. The
+// agent loop sends it as its own system block after the cached one, so a
+// new message never invalidates the cached prompt.
+func RelevantFactsContext(ctx context.Context, pool *pgxpool.Pool, c *Caller, query string) string {
+	return relevantFacts(ctx, pool, c, query)
 }
 
 // memoryIndexSection is one scope's lines in an agent run's index.
@@ -135,6 +185,9 @@ func memoryIndexLine(m *models.Memory) string {
 		about = memorySnippet(m.Content, 100)
 	}
 	line := handle + " [" + m.Kind + "] — " + about
+	if by := m.NotedByAgent(); by != "" {
+		line += " (noted by agent " + by + ")"
+	}
 	if m.ExpiresAt != nil {
 		line += " (until " + m.ExpiresAt.UTC().Format("2006-01-02") + ")"
 	}

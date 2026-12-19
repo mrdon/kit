@@ -256,9 +256,10 @@ func TestStandingInstructions_SaveClashAndReplace(t *testing.T) {
 	if !strings.Contains(donPrompt, "Prices only in happy hour posts") || strings.Contains(donPrompt, "Never post prices") || strings.Contains(donPrompt, "[until") {
 		t.Errorf("the prompt should carry the replacement, without the old text or end date:\n%s", donPrompt)
 	}
-	// A non-admin role member can't rewrite the team's instruction.
+	// Another member of the role, who didn't write it, can't rewrite the
+	// team's instruction (Ada wrote it last).
 	if _, err := w.tool(w.don, "save_memory", MemoryToolArgs{MemoryID: first.String(), Content: "PWNED"}); !errors.Is(err, ErrMemoryGone) {
-		t.Errorf("a non-admin editing role memory: err = %v, want ErrMemoryGone", err)
+		t.Errorf("a non-admin editing role memory they didn't write: err = %v, want ErrMemoryGone", err)
 	}
 }
 

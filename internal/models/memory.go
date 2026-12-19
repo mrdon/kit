@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -43,12 +44,28 @@ type Memory struct {
 	Description   string
 	ExpiresAt     *time.Time
 	LastReadAt    *time.Time
+	// AuthorUserID is who last wrote it; nil for a row older than the
+	// column. AuthorIsAgent marks a named agent as that writer.
+	AuthorUserID  *uuid.UUID
+	AuthorIsAgent bool
 
 	// Denormalized for display; empty when they don't apply.
 	RoleName    string
 	ScopeUserID *uuid.UUID
 	AgentName   string
 	SubjectName string
+	AuthorName  string
+}
+
+// NotedByAgent names the agent that wrote a memory living in a shared
+// scope (tenant or role), or "" when a person wrote it or it is the
+// agent's own. People are shown this next to the memory: what an agent
+// noted is something to weigh, not something a teammate said.
+func (m *Memory) NotedByAgent() string {
+	if !m.AuthorIsAgent || m.AgentUserID != nil {
+		return ""
+	}
+	return m.AuthorName
 }
 
 // ScopeLabel says where a memory lives, for a tool result or the prompt
@@ -75,12 +92,14 @@ const memorySelect = `
 	SELECT m.id, m.tenant_id, m.content, m.key, m.source_session_id, m.created_at, m.updated_at,
 	       m.agent_user_id, m.subject_user_id, COALESCE(m.kind, 'fact'), COALESCE(m.name, ''),
 	       COALESCE(m.description, ''), m.expires_at, m.last_read_at,
-	       COALESCE(r.name, ''), sc.user_id, COALESCE(au.display_name, ''), COALESCE(su.display_name, '')
+	       COALESCE(r.name, ''), sc.user_id, COALESCE(au.display_name, ''), COALESCE(su.display_name, ''),
+	       m.author_user_id, COALESCE(wu.is_agent, false), COALESCE(wu.display_name, '')
 	FROM memories m
 	JOIN scopes sc ON sc.id = m.scope_id AND sc.tenant_id = m.tenant_id
 	LEFT JOIN roles r ON r.id = sc.role_id AND r.tenant_id = m.tenant_id
 	LEFT JOIN users au ON au.id = m.agent_user_id AND au.tenant_id = m.tenant_id
 	LEFT JOIN users su ON su.id = m.subject_user_id AND su.tenant_id = m.tenant_id
+	LEFT JOIN users wu ON wu.id = m.author_user_id AND wu.tenant_id = m.tenant_id
 	WHERE m.tenant_id = $1`
 
 // memoryAlive hides expired memories from every read.
@@ -95,6 +114,7 @@ const memoryMatches = `(to_tsvector('english', m.content) @@ %[1]s
 // first. A non-empty query keeps only full-text matches (every word, as
 // search always has).
 func ListMemories(ctx context.Context, pool *pgxpool.Pool, v MemoryViewer, f MemoryFilter, query string, limit int) ([]Memory, error) {
+	query = cleanMemoryQuery(query)
 	a := &memArgs{vals: []any{v.TenantID}}
 	sql := memorySelect + " AND " + memoryAlive + " AND (" + v.visibleSQL(f, a) + ")"
 	if query != "" {
@@ -114,6 +134,7 @@ func ListMemories(ctx context.Context, pool *pgxpool.Pool, v MemoryViewer, f Mem
 // than limit match the newest fill the rest. An empty query is simply the
 // newest.
 func RelevantMemories(ctx context.Context, pool *pgxpool.Pool, v MemoryViewer, f MemoryFilter, query string, limit int) ([]Memory, error) {
+	query = cleanMemoryQuery(query)
 	a := &memArgs{vals: []any{v.TenantID}}
 	sql := memorySelect + " AND " + memoryAlive + " AND (" + v.visibleSQL(f, a) + ")"
 	if query == "" {
@@ -134,6 +155,21 @@ func RelevantMemories(ctx context.Context, pool *pgxpool.Pool, v MemoryViewer, f
 	}
 	defer rows.Close()
 	return scanMemories(rows)
+}
+
+// memoryQueryMax bounds the text handed to the full-text parser. A chat
+// message can be a pasted document; its first couple of kilobytes say
+// what it is about, and a tsquery of thousands of lexemes is slow.
+const memoryQueryMax = 2048
+
+// cleanMemoryQuery makes free text safe to bind as a search query:
+// Postgres rejects NUL in text, and the query is cut to memoryQueryMax.
+func cleanMemoryQuery(q string) string {
+	q = strings.ReplaceAll(q, "\x00", " ")
+	if len(q) > memoryQueryMax {
+		q = strings.ToValidUTF8(q[:memoryQueryMax], "")
+	}
+	return strings.TrimSpace(q)
 }
 
 // MemoryRef names the memory (or memories) a body read wants: an id, or
@@ -224,7 +260,8 @@ func scanMemories(rows interface {
 		var m Memory
 		if err := rows.Scan(&m.ID, &m.TenantID, &m.Content, &m.Key, &m.SourceSessionID, &m.CreatedAt, &m.UpdatedAt,
 			&m.AgentUserID, &m.SubjectUserID, &m.Kind, &m.Name, &m.Description, &m.ExpiresAt, &m.LastReadAt,
-			&m.RoleName, &m.ScopeUserID, &m.AgentName, &m.SubjectName); err != nil {
+			&m.RoleName, &m.ScopeUserID, &m.AgentName, &m.SubjectName,
+			&m.AuthorUserID, &m.AuthorIsAgent, &m.AuthorName); err != nil {
 			return nil, fmt.Errorf("scanning memory: %w", err)
 		}
 		memories = append(memories, m)

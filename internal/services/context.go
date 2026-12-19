@@ -19,11 +19,22 @@ func BuildKnowledgeContext(ctx context.Context, pool *pgxpool.Pool, c *Caller, t
 	return BuildKnowledgeContextFor(ctx, pool, c, tenant, "")
 }
 
-// BuildKnowledgeContextFor is BuildKnowledgeContext for a turn that has
-// something to be relevant to: query is what the person just said (or the
-// job's instructions), and picks which remembered facts are included. A
-// named agent's run gets its memory index instead; see memoryContext.
+// BuildKnowledgeContextFor is BuildKnowledgeContext with the remembered
+// facts picked for a message: query is what the person just said. A named
+// agent's run gets its memory index and no facts block; see memoryContext.
 func BuildKnowledgeContextFor(ctx context.Context, pool *pgxpool.Pool, c *Caller, tenant *models.Tenant, query string) string {
+	out := BuildStableKnowledgeContext(ctx, pool, c, tenant)
+	if facts := relevantFacts(ctx, pool, c, query); facts != "" {
+		out += "\n\n" + facts
+	}
+	return out
+}
+
+// BuildStableKnowledgeContext is the knowledge context without the
+// per-message facts: everything in it changes only when the tenant's
+// knowledge does, so it belongs in the cached part of a prompt. Pair it
+// with RelevantFactsContext.
+func BuildStableKnowledgeContext(ctx context.Context, pool *pgxpool.Pool, c *Caller, tenant *models.Tenant) string {
 	var parts []string
 
 	// Business context
@@ -61,7 +72,7 @@ func BuildKnowledgeContextFor(ctx context.Context, pool *pgxpool.Pool, c *Caller
 	}
 
 	// Memory (scope-filtered in SQL)
-	if mem := memoryContext(ctx, pool, c, query); mem != "" {
+	if mem := memoryContext(ctx, pool, c); mem != "" {
 		parts = append(parts, mem)
 	}
 

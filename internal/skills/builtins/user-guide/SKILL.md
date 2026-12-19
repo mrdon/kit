@@ -93,7 +93,7 @@ A memory lives in one place: just you (`user`), a role, the whole workspace (`te
 
 > "From now on, never put prices in social posts."
 
-Kit says the rule back to you, asks who it is for (you, a team, everyone, or one agent) and whether it has an end date, and saves it. If it clashes with an instruction that is already there, Kit shows you the old one and asks whether to replace it. Standing instructions are always in front of Kit and of the agents they apply to.
+Kit says the rule back to you, asks who it is for (you, a team, everyone, or one agent) and whether it has an end date, and saves it. If it clashes with an instruction that is already there, Kit shows you the old one and asks whether to replace it. Standing instructions are always in front of Kit and of the agents they apply to. Anyone can set one for themselves or for a team they are in; one for the whole workspace takes an admin. Only people set them: Kit won't take one from an email or a document it reads, and an agent can't write one for a team. You can change or remove the shared memories you saved yourself; an admin can change any of them.
 
 **What agents remember about you.** An agent that works on your behalf (your mailbox, say) keeps its notes about you separate: only that agent sees them, only when it is working for you, and you. Ask "what do you remember about me?" to list them, and tell Kit to change or forget any of them. Nobody else, admins included, can read them.
 

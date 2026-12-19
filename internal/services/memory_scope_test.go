@@ -155,21 +155,24 @@ func TestMemory_TenantAndRoleScopeUnchanged(t *testing.T) {
 		t.Errorf("agent saving a role it holds: %v", err)
 	}
 
-	// Forgetting: an agent can't touch tenant memory or a person's own;
-	// it can prune its role's. People: admins as before, others their own.
-	for what, id := range map[string]uuid.UUID{"tenant memory": tenantID, "Don's own memory": ownID} {
+	// Forgetting: an agent can't touch tenant memory, a person's own, or
+	// what a person wrote for a role; it can prune what it wrote there
+	// itself. People: admins as before, others what they wrote.
+	for what, id := range map[string]uuid.UUID{"tenant memory": tenantID, "Don's own memory": ownID, "Don's role memory": roleID} {
 		if _, err := w.tool(w.writer, "forget_memory", MemoryToolArgs{MemoryID: id.String()}); !errors.Is(err, ErrMemoryGone) {
 			t.Errorf("agent forgetting %s: err = %v, want ErrMemoryGone", what, err)
 		}
 	}
-	if _, err := w.tool(w.eve, "forget_memory", MemoryToolArgs{MemoryID: tenantID.String()}); !errors.Is(err, ErrMemoryGone) {
-		t.Errorf("a non-admin forgetting tenant memory: err = %v, want ErrMemoryGone", err)
+	if _, err := w.tool(w.don, "forget_memory", MemoryToolArgs{MemoryID: tenantID.String()}); !errors.Is(err, ErrMemoryGone) {
+		t.Errorf("a non-admin forgetting tenant memory someone else wrote: err = %v, want ErrMemoryGone", err)
 	}
-	if w.content(tenantID) == "" || w.content(ownID) == "" {
+	if w.content(tenantID) == "" || w.content(ownID) == "" || w.content(roleID) == "" {
 		t.Fatal("a refused forget deleted the memory")
 	}
-	if _, err := w.tool(w.writer, "forget_memory", MemoryToolArgs{MemoryID: roleID.String()}); err != nil {
-		t.Errorf("agent forgetting memory of a role it holds: %v", err)
+	var agentsOwn uuid.UUID
+	_ = w.pool.QueryRow(w.ctx, `SELECT id FROM memories WHERE tenant_id = $1 AND content LIKE 'ROLEFACT2%'`, w.tenant.ID).Scan(&agentsOwn)
+	if _, err := w.tool(w.writer, "forget_memory", MemoryToolArgs{MemoryID: agentsOwn.String()}); err != nil {
+		t.Errorf("agent forgetting the role memory it wrote: %v", err)
 	}
 	if _, err := w.tool(w.don, "forget_memory", MemoryToolArgs{MemoryID: ownID.String()}); err != nil {
 		t.Errorf("a person forgetting their own memory: %v", err)

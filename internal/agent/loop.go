@@ -236,23 +236,30 @@ func (a *Agent) buildInitialMessages(ctx context.Context, in RunInput) []anthrop
 }
 
 func (a *Agent) buildSystemPrompt(ctx context.Context, in RunInput) []anthropic.SystemBlock {
-	var systemText string
+	var p SystemPrompt
 	switch {
 	case in.WidgetMode:
-		systemText = BuildWidgetSystemPrompt(ctx, a.pool, in.Tenant, in.UserText)
+		p = buildWidgetSystemPrompt(ctx, a.pool, in.Tenant, in.UserText)
 	case in.Device != nil:
-		systemText = BuildDeviceSystemPrompt(ctx, a.pool, in.Tenant, in.Device, in.UserText)
+		p = buildDeviceSystemPrompt(ctx, a.pool, in.Tenant, in.Device, in.UserText)
 	default:
-		systemText = BuildSystemPromptFor(ctx, a.pool, a.baseURL, in.Tenant, in.User, in.Job, in.UserText)
+		p = buildSystemPrompt(ctx, a.pool, a.baseURL, in.Tenant, in.User, in.Job, in.UserText)
 	}
 	if in.SystemSuffix != "" {
-		systemText += "\n\n" + in.SystemSuffix
+		p.Stable += "\n\n" + in.SystemSuffix
 	}
-	return []anthropic.SystemBlock{{
+	blocks := []anthropic.SystemBlock{{
 		Type:         "text",
-		Text:         systemText,
+		Text:         p.Stable,
 		CacheControl: anthropic.Ephemeral(),
 	}}
+	if p.Facts != "" {
+		// After the cache breakpoint on purpose: these are picked for
+		// this message, and must not be part of what the next message
+		// has to match to reuse the cache.
+		blocks = append(blocks, anthropic.SystemBlock{Type: "text", Text: p.Facts})
+	}
+	return blocks
 }
 
 // buildToolDefs assembles the per-request tool list: registry tools

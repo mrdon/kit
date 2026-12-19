@@ -30,9 +30,12 @@ var MemoryTools = []ToolMeta{
 			"Give each memory a short `name` and a one-line `description`: that pair is what gets listed later, and the body is read on demand. " +
 			"Saving a `name` that already exists in the same scope overwrites it, so update a memory rather than adding a near-duplicate. " +
 			"`kind` is 'fact' (default), 'feedback' (a standing instruction or correction about how to work: \"always\", \"never\", \"next time\") or 'reference' (where something lives). " +
-			"To change or replace an existing memory in place, pass its `memory_id`.",
-		Schema: propsReq(map[string]any{
-			"content":     field("string", "The memory itself. For feedback, state the instruction and, when known, why."),
+			"Keep it short: the body holds at most 4 KB. " +
+			"A standing instruction for the whole workspace (scope 'tenant', kind 'feedback') takes an admin; an agent can't put one in a role. " +
+			"A save can't overwrite a named memory you couldn't edit. " +
+			"To change or replace an existing memory in place, pass its `memory_id`: then only the fields you pass change, and `content` is optional.",
+		Schema: props(map[string]any{
+			"content":     field("string", "The memory itself, at most 4 KB. Required for a new memory. For feedback, state the instruction and, when known, why."),
 			"scope":       field("string", memoryScopeHelp+" Default 'user'. Ignored with memory_id: a memory stays where it is."),
 			"agent":       field("string", memoryAgentHelp),
 			"kind":        map[string]any{"type": "string", "enum": []string{models.MemoryKindFact, models.MemoryKindFeedback, models.MemoryKindReference}, "description": "fact (default), feedback or reference."},
@@ -41,7 +44,7 @@ var MemoryTools = []ToolMeta{
 			"expires_at":  field("string", "Optional end date, YYYY-MM-DD (through the end of that day) or an RFC 3339 time. After it the memory is no longer returned. With memory_id, 'never' removes an end date."),
 			"memory_id":   field("string", "Edit this existing memory in place instead of saving a new one. Only the fields you pass change."),
 			"key":         field("string", "Optional dedup key for a cursor or watermark: re-saving the same key and scope overwrites in place. Read it back with get_memory. Use `name` instead for anything a reader should find in a list."),
-		}, "content")},
+		})},
 	{Name: "search_memories", Effect: EffectRead,
 		Description: "Search or list saved memories you can see. With `query`, full-text search over names, descriptions and bodies. Without it, list them (newest first), " +
 			"optionally narrowed by `scope` and `kind`: kind 'feedback' lists standing instructions, scope 'agent_user' lists what agents remember about you. " +
@@ -63,8 +66,8 @@ var MemoryTools = []ToolMeta{
 			"agent":     field("string", memoryAgentHelp),
 		})},
 	{Name: "forget_memory", Effect: EffectInternal,
-		Description: "Delete a memory by id. You can forget your own memories and what agents remember about you; admins can also forget shared ones. " +
-			"An agent can forget what it could have written: its own memory, its memory about the current run's subject, and its roles' memory.",
+		Description: "Delete a memory by id. You can forget your own memories, what agents remember about you, and shared memories you wrote; admins can forget any shared one. " +
+			"An agent can forget its own memory, its memory about the current run's subject, and what it wrote itself in a role.",
 		Schema: propsReq(map[string]any{"memory_id": field("string", "The memory UUID")}, "memory_id")},
 }
 
@@ -92,7 +95,8 @@ func IsMemoryToolRefusal(err error) bool {
 		return true
 	}
 	for _, known := range []error{ErrAgentTenantMemory, ErrMemoryNoSubject, ErrMemoryOtherAgent, ErrMemoryAgentAdmin,
-		ErrMemoryNeedsAgent, ErrMemoryNoUser, ErrMemoryGone, ErrMemoryFull, ErrForbidden, ErrNotFound, models.ErrMemoryNameTaken} {
+		ErrMemoryNeedsAgent, ErrMemoryNoUser, ErrMemoryGone, ErrMemoryFull, ErrForbidden, ErrNotFound, models.ErrMemoryNameTaken,
+		models.ErrMemoryNameHeld, ErrAgentMemberMemory, ErrAgentRoleFeedback, ErrTenantFeedbackAdmin, ErrMemoryFeedbackEdit} {
 		if errors.Is(err, known) {
 			return true
 		}
@@ -222,6 +226,9 @@ func FormatMemoryBodies(found []models.Memory) string {
 // memoryTags is the bracketed facts about a memory: scope, kind, expiry.
 func memoryTags(m *models.Memory) string {
 	tags := m.ScopeLabel() + "; " + m.Kind
+	if by := m.NotedByAgent(); by != "" {
+		tags += "; noted by agent " + by
+	}
 	if m.ExpiresAt != nil {
 		tags += "; expires " + m.ExpiresAt.UTC().Format("2006-01-02 15:04 UTC")
 	}

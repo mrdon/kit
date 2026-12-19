@@ -23,16 +23,23 @@ const MemoryScopeCap = 200
 // decided here and nowhere else:
 //
 //	scope          a person (Slack, console chat, MCP)        a named agent, in a run
-//	tenant         read; save; edit/forget: admins            read only
-//	<role name>    read and save in roles they hold           read, save, edit, forget in
-//	               (admins: any); edit/forget: admins         roles it holds
+//	tenant         read; save facts and references;           read only
+//	               edit/forget what they wrote; standing
+//	               instructions (feedback) and anything
+//	               else: admins
+//	<role name>    read and save in roles they hold           read in roles it holds; save facts and
+//	               (admins: any), feedback included;          references there, never feedback, never
+//	               edit/forget what they wrote; anything      in the implicit `member` role; edit/forget
+//	               else: admins                               only what it wrote itself
 //	user           their own: everything                      (means its own agent scope)
 //	agent          admins only, naming the agent              its own: everything
 //	agent_user     about themselves: everything, naming the   about the run's subject only:
 //	               agent to save. Nobody else's.              everything. No subject, no access.
 //
-// The SQL in models/memory_access.go enforces the read and edit/forget
-// columns; resolveScope enforces what a save may target.
+// Saving under a name (or key) that exists in the scope overwrites it only
+// if the caller could have edited that memory by id. The SQL in
+// models/memory_access.go enforces the read and edit/forget columns;
+// resolveScope and checkFeedback enforce what a save may target.
 type MemoryService struct {
 	pool *pgxpool.Pool
 }
@@ -49,7 +56,20 @@ var (
 	ErrMemoryNeedsAgent  = errors.New("name the agent in `agent`")
 	ErrMemoryNoUser      = errors.New("there is no signed-in person here to hold a personal memory")
 	ErrMemoryGone        = errors.New("no memory matches that among the ones you can use")
-	ErrMemoryFull        = fmt.Errorf("that scope already holds %d memories, the most it can. Merge related memories into one "+
+	// ErrAgentMemberMemory: every user holds `member`, so a memory there
+	// is as good as tenant-wide.
+	ErrAgentMemberMemory = errors.New("an agent can't save to the `member` role, which is everyone; use scope 'agent' or a role for your team")
+	// ErrAgentRoleFeedback: a role's standing instructions are read by its
+	// people and its other agents as orders. Those come from people.
+	ErrAgentRoleFeedback = errors.New("an agent can't save a standing instruction (kind feedback) to a role; save it to scope 'agent' for yourself, " +
+		"or as a fact for the role and say in your summary that a person should decide")
+	// ErrTenantFeedbackAdmin: a workspace-wide standing instruction steers
+	// every chat and every agent.
+	ErrTenantFeedbackAdmin = errors.New("only an admin can set or change a standing instruction for the whole workspace; " +
+		"save it for a role you are in or for yourself, or ask an admin")
+	ErrMemoryFeedbackEdit = errors.New("no memory you can change matches that, or it lives where you can't set a standing instruction " +
+		"(an agent can't in a role; only an admin can for the whole workspace)")
+	ErrMemoryFull = fmt.Errorf("that scope already holds %d memories, the most it can. Merge related memories into one "+
 		"(save_memory with memory_id rewrites one in place) or forget ones that no longer matter (forget_memory), then save again", MemoryScopeCap)
 )
 
@@ -61,120 +81,6 @@ func (e *MemoryInputError) Error() string { return e.msg }
 
 func badMemoryInput(format string, args ...any) error {
 	return &MemoryInputError{msg: fmt.Sprintf(format, args...)}
-}
-
-// memoryScope is a resolved scope: enough to filter a read or target a
-// save.
-type memoryScope struct {
-	class       string
-	roleID      *uuid.UUID
-	scopeUserID *uuid.UUID
-	agentID     *uuid.UUID
-	subjectID   *uuid.UUID
-}
-
-// filter narrows a read to this scope. The agent id only matters for a
-// person, who named the agent; the SQL ignores it for an agent caller.
-func (m memoryScope) filter() models.MemoryFilter {
-	return models.MemoryFilter{Class: m.class, RoleID: m.roleID, AgentID: m.agentID}
-}
-
-// memoryViewer says who is asking, for the SQL boundary.
-func memoryViewer(c *Caller) models.MemoryViewer {
-	v := models.MemoryViewer{
-		TenantID: c.TenantID,
-		UserID:   c.UserID,
-		RoleIDs:  c.RoleIDs,
-		Agent:    c.AgentUser,
-		Admin:    c.IsAdmin && !c.AgentUser,
-	}
-	if c.AgentUser {
-		v.SubjectID = c.SubjectUserID
-	}
-	return v
-}
-
-// resolveScope turns the scope and agent a tool call named into a
-// memoryScope, refusing what this caller may not address. forWrite also
-// applies the rules that only bind a save.
-func (s *MemoryService) resolveScope(ctx context.Context, c *Caller, scope, agentName string, forWrite bool) (memoryScope, error) {
-	scope, agentName = strings.TrimSpace(scope), strings.TrimSpace(agentName)
-	if c.AgentUser && agentName != "" {
-		return memoryScope{}, ErrMemoryOtherAgent
-	}
-	switch scope {
-	case string(models.ScopeTypeUser):
-		if c.AgentUser {
-			return s.agentScope(ctx, c, "", models.MemoryClassAgent)
-		}
-		if c.UserID == uuid.Nil {
-			return memoryScope{}, ErrMemoryNoUser
-		}
-		return memoryScope{class: models.MemoryClassUser, scopeUserID: &c.UserID}, nil
-	case string(models.ScopeTypeTenant):
-		// Tenant memory is read into everyone's context, so one agent
-		// could steer every other agent and assistant with it.
-		if forWrite && c.AgentUser {
-			return memoryScope{}, ErrAgentTenantMemory
-		}
-		return memoryScope{class: models.MemoryClassTenant}, nil
-	case models.MemoryClassAgent, models.MemoryClassAgentUser:
-		if !forWrite && !c.AgentUser && scope == models.MemoryClassAgentUser && agentName == "" {
-			// "What do agents remember about me?", across all of them.
-			if c.UserID == uuid.Nil {
-				return memoryScope{}, ErrMemoryNoUser
-			}
-			return memoryScope{class: scope, subjectID: &c.UserID}, nil
-		}
-		return s.agentScope(ctx, c, agentName, scope)
-	}
-	if forWrite && !c.IsAdmin && !hasRole(c, scope) {
-		return memoryScope{}, ErrForbidden
-	}
-	rid, err := ResolveRoleID(ctx, s.pool, c.TenantID, scope)
-	if err != nil {
-		return memoryScope{}, err
-	}
-	return memoryScope{class: models.MemoryClassRole, roleID: &rid}, nil
-}
-
-// agentScope resolves the two agent-held scopes. An agent addresses its
-// own (and its run's subject); a person names the agent, and is either an
-// admin working on the agent's own memory or anyone working on what the
-// agent holds about themselves.
-func (s *MemoryService) agentScope(ctx context.Context, c *Caller, agentName, class string) (memoryScope, error) {
-	if c.UserID == uuid.Nil {
-		return memoryScope{}, ErrMemoryNoUser
-	}
-	out := memoryScope{class: class}
-	if c.AgentUser {
-		out.scopeUserID, out.agentID = &c.UserID, &c.UserID
-		if class == models.MemoryClassAgentUser {
-			if c.SubjectUserID == nil {
-				return memoryScope{}, ErrMemoryNoSubject
-			}
-			out.subjectID = c.SubjectUserID
-		}
-		return out, nil
-	}
-	if class == models.MemoryClassAgent && !c.IsAdmin {
-		return memoryScope{}, ErrMemoryAgentAdmin
-	}
-	if agentName == "" {
-		return memoryScope{}, ErrMemoryNeedsAgent
-	}
-	agentID, err := models.FindAgentUserID(ctx, s.pool, c.TenantID, agentName)
-	if err != nil {
-		return memoryScope{}, err
-	}
-	if agentID == uuid.Nil {
-		return memoryScope{}, fmt.Errorf("no agent named %q: %w", agentName, ErrNotFound)
-	}
-	out.scopeUserID, out.agentID = &agentID, &agentID
-	if class == models.MemoryClassAgentUser {
-		out.subjectID = &c.UserID
-	}
-	return out, nil
 }
 
 // MemorySave is one save_memory call.
@@ -213,13 +119,16 @@ func (s *MemoryService) SaveMemory(ctx context.Context, c *Caller, in MemorySave
 		return s.edit(ctx, c, in, fields)
 	}
 	if strings.TrimSpace(in.Content) == "" {
-		return nil, badMemoryInput("content is required")
+		return nil, badMemoryInput("content is required when saving a new memory")
 	}
 	if in.Scope == "" {
 		in.Scope = string(models.ScopeTypeUser)
 	}
 	target, err := s.resolveScope(ctx, c, in.Scope, in.Agent, true)
 	if err != nil {
+		return nil, err
+	}
+	if err := checkFeedback(c, in.Kind, target); err != nil {
 		return nil, err
 	}
 	if in.Key != "" && in.Name != "" {
@@ -229,7 +138,7 @@ func (s *MemoryService) SaveMemory(ctx context.Context, c *Caller, in MemorySave
 		return nil, badMemoryInput("an agent_user memory can't use `key`; give it a `name` instead, which overwrites the same way")
 	}
 	w := models.MemoryWrite{
-		TenantID: c.TenantID, RoleID: target.roleID, ScopeUserID: target.scopeUserID,
+		TenantID: c.TenantID, Writer: memoryViewer(c), RoleID: target.roleID, ScopeUserID: target.scopeUserID,
 		AgentUserID: target.agentID, SubjectUserID: target.subjectID,
 		Content: in.Content, Kind: in.Kind, Name: in.Name, Key: in.Key, Description: in.Description,
 		ExpiresAt: fields.expiresAt, SessionID: in.SessionID,
@@ -240,6 +149,9 @@ func (s *MemoryService) SaveMemory(ctx context.Context, c *Caller, in MemorySave
 	id, updated, err := models.SaveMemory(ctx, s.pool, w)
 	if errors.Is(err, models.ErrMemoryScopeFull) {
 		return nil, ErrMemoryFull
+	}
+	if errors.Is(err, models.ErrMemoryNameHeld) {
+		return nil, models.ErrMemoryNameHeld
 	}
 	if err != nil {
 		return nil, err
@@ -263,6 +175,9 @@ func (s *MemoryService) edit(ctx context.Context, c *Caller, in MemorySave, fiel
 	}
 	err = models.EditMemory(ctx, s.pool, memoryViewer(c), id, e)
 	if errors.Is(err, models.ErrMemoryNotFound) {
+		if in.Kind == models.MemoryKindFeedback && (c.AgentUser || !c.IsAdmin) {
+			return nil, ErrMemoryFeedbackEdit
+		}
 		return nil, ErrMemoryGone
 	}
 	if err != nil {
@@ -307,7 +222,25 @@ type memoryFields struct {
 const (
 	memoryNameMax        = 80
 	memoryDescriptionMax = 200
+	// MemoryContentMax bounds one memory's body, in bytes. Memories are
+	// written into prompts; a memory is a note, not a document.
+	MemoryContentMax = 4096
 )
+
+// checkFeedback refuses a standing instruction where this caller may not
+// create one: an agent in a role, a non-admin for the whole workspace.
+func checkFeedback(c *Caller, kind string, target memoryScope) error {
+	if kind != models.MemoryKindFeedback {
+		return nil
+	}
+	switch {
+	case c.AgentUser && target.class == models.MemoryClassRole:
+		return ErrAgentRoleFeedback
+	case !c.AgentUser && !c.IsAdmin && target.class == models.MemoryClassTenant:
+		return ErrTenantFeedbackAdmin
+	}
+	return nil
+}
 
 func validateMemoryFields(c *Caller, in *MemorySave) (memoryFields, error) {
 	var out memoryFields
@@ -315,6 +248,15 @@ func validateMemoryFields(c *Caller, in *MemorySave) (memoryFields, error) {
 	in.Name, in.Description, in.Key = strings.TrimSpace(in.Name), strings.TrimSpace(in.Description), strings.TrimSpace(in.Key)
 	if err := validMemoryKind(in.Kind); err != nil {
 		return out, err
+	}
+	if len(in.Content) > MemoryContentMax {
+		return out, badMemoryInput("content is %d bytes; a memory holds at most %d. Keep the point and drop the rest, or split it into separate named memories",
+			len(in.Content), MemoryContentMax)
+	}
+	for _, text := range []string{in.Content, in.Name, in.Description, in.Key} {
+		if strings.ContainsRune(text, 0) {
+			return out, badMemoryInput("memory text can't contain NUL characters")
+		}
 	}
 	if len(in.Name) > memoryNameMax || strings.ContainsAny(in.Name, "\r\n") {
 		return out, badMemoryInput("name must be one line of at most %d characters", memoryNameMax)

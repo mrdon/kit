@@ -73,6 +73,10 @@ type MemoryFilter struct {
 	// ExcludeAgentOwned drops every memory an agent holds, including the
 	// ones about the viewer.
 	ExcludeAgentOwned bool
+	// ExcludeAgentAuthored drops what a named agent wrote, wherever it
+	// lives. People's standing instructions use it: an instruction comes
+	// from a person.
+	ExcludeAgentAuthored bool
 }
 
 // memArgs numbers bind parameters as clauses are built.
@@ -178,15 +182,21 @@ func (f MemoryFilter) restSQL(a *memArgs) []string {
 	if f.ExcludeAgentOwned {
 		out = append(out, memUnowned)
 	}
+	if f.ExcludeAgentAuthored {
+		out = append(out, "NOT EXISTS (SELECT 1 FROM users w WHERE w.id = m.author_user_id AND w.is_agent)")
+	}
 	return out
 }
 
-// modifySQL is what v may edit or forget.
+// modifySQL is what v may edit, forget or overwrite by name.
 //
-//   - An agent: what it could have written. Its own memory, its memory
-//     about the current run's subject, and the memory of roles it holds.
-//     Never tenant memory.
-//   - A person: their own, and whatever an agent holds about them.
+//   - An agent: its own memory, its memory about the current run's
+//     subject, and in a role it holds only the rows it wrote itself.
+//     Never tenant memory, never what a person wrote for a role.
+//   - A person: their own, whatever an agent holds about them, and the
+//     shared memories they wrote themselves (in a role they still hold,
+//     or tenant-wide unless it is a standing instruction: those are an
+//     admin's to change).
 //   - An admin: also anything that is not about one particular person
 //     (tenant, role, anyone's personal memory as before, an agent's own).
 //     Not an agent's memory about somebody else.
@@ -195,10 +205,11 @@ func (v MemoryViewer) modifySQL(a *memArgs) string {
 		return memNothing
 	}
 	me := a.add(v.UserID)
+	mine := "m.author_user_id = " + me + " AND " + memUnowned
 	if v.Agent {
 		clauses := []string{"(sc.user_id = " + me + " AND m.subject_user_id IS NULL)"}
 		if len(v.RoleIDs) > 0 {
-			clauses = append(clauses, "(sc.role_id = ANY("+a.add(v.RoleIDs)+") AND "+memUnowned+")")
+			clauses = append(clauses, "(sc.role_id = ANY("+a.add(v.RoleIDs)+") AND "+mine+")")
 		}
 		if v.SubjectID != nil {
 			clauses = append(clauses, "(sc.user_id = "+me+" AND m.agent_user_id = "+me+
@@ -208,9 +219,26 @@ func (v MemoryViewer) modifySQL(a *memArgs) string {
 	}
 	clauses := []string{"(m.subject_user_id = " + me + ")"}
 	if v.Admin {
-		clauses = append(clauses, "(m.subject_user_id IS NULL)")
-	} else {
-		clauses = append(clauses, "(sc.user_id = "+me+" AND "+memUnowned+")")
+		return strings.Join(append(clauses, "(m.subject_user_id IS NULL)"), " OR ")
+	}
+	clauses = append(clauses,
+		"(sc.user_id = "+me+" AND "+memUnowned+")",
+		"("+memIsTenant+" AND "+mine+" AND (m.kind IS NULL OR m.kind <> 'feedback'))")
+	if len(v.RoleIDs) > 0 {
+		clauses = append(clauses, "(sc.role_id = ANY("+a.add(v.RoleIDs)+") AND "+mine+")")
 	}
 	return strings.Join(clauses, " OR ")
+}
+
+// feedbackGuardSQL limits where v may turn a memory into a standing
+// instruction (or keep one as it rewrites it): an agent never in a role,
+// a non-admin never tenant-wide. Empty when there is no limit.
+func (v MemoryViewer) feedbackGuardSQL() string {
+	switch {
+	case v.Agent:
+		return "sc.role_id IS NULL"
+	case !v.Admin:
+		return "NOT (" + memIsTenant + ")"
+	}
+	return ""
 }
