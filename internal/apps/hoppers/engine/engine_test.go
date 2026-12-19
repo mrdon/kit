@@ -120,15 +120,12 @@ func TestLeadCallOnlyInSecondHalf(t *testing.T) {
 	}
 }
 
-func TestTwoPeopleNeverShareAColour(t *testing.T) {
+func TestPeopleCanShareAColour(t *testing.T) {
 	g := NewGame(GameConfig{Rules: Rules{MinFrogs: 2, Rounds: 1, FlickTimeout: time.Second}, Levels: SingleLevel(16)}, 1)
 	g.Apply(Command{Type: CmdJoin, Player: "a", Name: "A", Color: "#9b59b6"}, t0)
 	g.Apply(Command{Type: CmdJoin, Player: "b", Name: "B", Color: "#9b59b6"}, t0)
-	if g.players["a"].Color == g.players["b"].Color {
-		t.Fatalf("both people got %s", g.players["a"].Color)
-	}
-	if g.players["a"].Color != "#9b59b6" {
-		t.Fatalf("first person should keep their colour, got %s", g.players["a"].Color)
+	if g.players["a"].Color != "#9b59b6" || g.players["b"].Color != "#9b59b6" {
+		t.Fatalf("both should keep the colour they picked, got %s and %s", g.players["a"].Color, g.players["b"].Color)
 	}
 }
 

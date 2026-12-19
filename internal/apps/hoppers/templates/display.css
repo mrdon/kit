@@ -135,11 +135,12 @@ footer { position: relative; z-index: 4; grid-row: 3; display: grid; grid-templa
   background: radial-gradient(ellipse at 45% 40%, #3f8fb0, #1f5f7d 70%, #174a61); box-shadow: inset 0 -2vh 4vh #0b2b3a, 0 0 0 1.2vh #2e5a22; }
 .pond .ripple { position: absolute; border: 2px solid rgba(255,255,255,0.25); border-radius: 50%; animation: ripple 3.5s linear infinite; }
 @keyframes ripple { from { width: 0; height: 0; opacity: 1; } to { width: 14vh; height: 6vh; opacity: 0; margin: -3vh -7vh; } }
-.pond .pad { position: absolute; width: 13vh; transform: translate(-50%, -50%); text-align: center; animation: padbob 3s ease-in-out infinite; }
+/* --ps shrinks the pads for a big crowd (renderPond sets it) */
+.pond .pad { position: absolute; width: calc(13vh * var(--ps, 1)); transform: translate(-50%, -50%); text-align: center; animation: padbob 3s ease-in-out infinite; }
 .pond .pad::before { content: ""; position: absolute; left: 5%; right: 5%; bottom: 14%; height: 34%; border-radius: 50%;
   background: radial-gradient(circle at 40% 40%, #7bc95a, #3f8a2c); clip-path: polygon(0 0, 100% 0, 100% 100%, 55% 100%, 50% 45%, 45% 100%, 0 100%); }
-.pond .pad svg { position: relative; width: 8.5vh; height: 8.5vh; }
-.pond .pad .nm { position: relative; z-index: 2; font: 700 2vh/1.2 var(--k-body); background: rgba(14, 26, 35, 0.78); border-radius: 1vh; padding: 0 0.6vw; white-space: nowrap; }
+.pond .pad svg { position: relative; width: calc(8.5vh * var(--ps, 1)); height: calc(8.5vh * var(--ps, 1)); }
+.pond .pad .nm { position: relative; z-index: 2; font: 700 calc(2vh * max(0.8, var(--ps, 1)))/1.2 var(--k-body); background: rgba(14, 26, 35, 0.78); border-radius: 1vh; padding: 0 0.6vw; white-space: nowrap; }
 .pond .pad.off { opacity: 0.35; }
 .pond .pad.new { animation: plop 0.7s cubic-bezier(.2,1.6,.4,1), padbob 3s ease-in-out 0.7s infinite; }
 @keyframes padbob { 50% { transform: translate(-50%, -54%) rotate(2deg); } }

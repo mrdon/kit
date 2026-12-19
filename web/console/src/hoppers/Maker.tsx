@@ -41,6 +41,8 @@ export function saveDraft(f: FrogDraft) {
   }
 }
 
+// Colours can be shared (crowds outgrow the twelve), but a fresh frog starts
+// on one nobody has yet when there is one.
 function takenColours(frame: Frame | null, me: string) {
   return new Set((frame?.players ?? []).filter((p) => !p.bot && p.id !== me).map((p) => p.color));
 }
@@ -70,7 +72,6 @@ export function Maker({ frame, me, initial, busy, onDone, onReclaim }: Props) {
   const [roll, setRoll] = useState(0);
   const preview = useRef<HTMLDivElement>(null);
   const hats = useRef<HTMLDivElement>(null);
-  const taken = takenColours(frame, me);
   // Built once per look: frogSVG rolls random animation delays, and a fresh
   // string on every frame or keystroke restarts the idle loops (the shakes).
   const frogHTML = useMemo(() => frogSVG(draft.color, draft.hat), [draft.color, draft.hat]);
@@ -144,14 +145,14 @@ export function Maker({ frame, me, initial, busy, onDone, onReclaim }: Props) {
         {COLORS.map((c) => (
           <button
             key={c}
-            className={`swatch ${c === draft.color ? 'on' : ''} ${taken.has(c) ? 'taken' : ''}`}
-            style={{ background: c }} aria-label={`colour ${c}`} disabled={taken.has(c)} title={taken.has(c) ? 'taken' : undefined}
+            className={`swatch ${c === draft.color ? 'on' : ''}`}
+            style={{ background: c }} aria-label={`colour ${c}`}
             onClick={() => update({ color: c }, c === draft.color ? 'hop' : 'pop')}
           />
         ))}
       </div>
       <div className="lbl">
-        Hat <em>· {HAT_NAMES[draft.hat] ?? draft.hat}</em>
+        Hat <em key={draft.hat} className="hatname">{HAT_NAMES[draft.hat] ?? draft.hat}</em>
       </div>
       <div className="hats" ref={hats}>
         {HATS.map((h) => (

@@ -187,11 +187,13 @@ func playGolden(c goldenCase) nightResult {
 // going the wrong way: fewer backward hops get shortened, so these nights
 // play out differently (new winners and scores). The announcer line changes
 // that came with it (no early lead calls, no "holds still") only moved the
-// digests.
+// digests. Re-taken when people could share a colour: the scripted crowd
+// picks from three colours, so its frogs no longer get bumped to free ones
+// and the heats deal out differently.
 var goldenWant = map[string]nightResult{
 	"bots":            {Champion: "late", Scores: "late=23,p-00=22,p-01=12", Hops: 95, Digest: "79bf942cf79aed99"},
-	"heats+specials":  {Champion: "p-07", Scores: "p-07=29,p-11=27,p-08=25,p-02=23,p-06=23,p-04=22,p-09=22,late=22,p-13=21,p-03=21,p-10=21,p-12=19,p-00=18,p-05=18,p-01=15", Hops: 239, Digest: "6c58f105709b96f1"},
-	"random specials": {Champion: "p-00", Scores: "p-00=27,p-02=20,p-01=18,p-04=17,p-03=16,late=16", Hops: 60, Digest: "10797a8b7e22c7bb"},
+	"heats+specials":  {Champion: "p-09", Scores: "p-09=30,p-04=27,p-11=26,late=24,p-00=23,p-05=23,p-08=22,p-07=22,p-12=22,p-02=21,p-13=21,p-03=19,p-06=18,p-10=16,p-01=12", Hops: 239, Digest: "43e457c61ece7fe9"},
+	"random specials": {Champion: "p-03", Scores: "p-03=26,p-02=23,late=18,p-04=17,p-01=15,p-00=14", Hops: 74, Digest: "8b9ba479db4bbd59"},
 }
 
 func TestGoldenNights(t *testing.T) {

@@ -52,6 +52,9 @@ body .fx-pop { font-family: var(--k-display); font-weight: 400; color: var(--k-c
 #maker .lbl { display: flex; align-items: baseline; gap: 8px; font-size: 13px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase;
   color: var(--dim); margin: 12px 2px 6px; }
 #maker .lbl em { font-style: normal; font-weight: 600; letter-spacing: 0; text-transform: none; color: var(--muted); }
+/* the picked hat's name, big enough to read at a glance; pops on each pick */
+#maker .lbl .hatname { display: inline-block; font: 400 21px/1 var(--k-display); color: var(--gold); letter-spacing: .02em; animation: hatname 0.35s cubic-bezier(.2,1.6,.4,1); }
+@keyframes hatname { from { transform: scale(0.6); opacity: 0; } }
 #maker .namebox { position: relative; display: flex; align-items: center; margin-top: 4px; }
 #maker input[type=text] { flex: 1; width: 100%; font: 700 22px/1.2 var(--k-phone); text-align: center; padding: 12px 56px; border-radius: 16px;
   border: 2px solid var(--line); background: rgba(255,255,255,.07); color: var(--ink); min-width: 0; outline: none; }
@@ -71,8 +74,6 @@ body .fx-pop { font-family: var(--k-display); font-weight: 400; color: var(--k-c
 #maker .swatch.on { transform: scale(1.12); outline: 3px solid var(--ink); outline-offset: 3px; }
 #maker .swatch.on::after { content: "✓"; position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
   color: #fff; font-size: 22px; font-weight: 800; text-shadow: 0 2px 0 #0007; }
-#maker .swatch.taken { opacity: 0.22; box-shadow: none; }
-#maker .swatch.taken::after { content: "✕"; position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #fff; font-weight: 800; }
 
 #maker .hats { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; }
 #maker .hatbtn { position: relative; aspect-ratio: 1; padding: 6px; background: #f2ede1; border: 2px solid var(--line); border-radius: 12px;
