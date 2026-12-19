@@ -14,16 +14,18 @@ import (
 	"github.com/mrdon/kit/internal/models"
 )
 
-func (a *AgentsApp) runSystemSuffix(ctx context.Context, rc *runCtx, hasThread bool) string {
+// runSystemSuffix renders who the agent is. replyTo says where its
+// reply_in_thread posts: replyToThread, replyToChannel, or "" for nowhere.
+func (a *AgentsApp) runSystemSuffix(ctx context.Context, rc *runCtx, replyTo string) string {
 	names, err := models.GetUserRoleNames(ctx, a.pool, rc.tenant.ID, rc.user.ID)
 	if err != nil || len(names) == 0 {
 		names = []string{models.RoleMember}
 	}
 	return mustRender("system_agent_run.tmpl", map[string]any{
-		"Name":      rc.agent.Name,
-		"Charter":   rc.agent.Description,
-		"Roles":     strings.Join(names, ", "),
-		"HasThread": hasThread,
+		"Name":    rc.agent.Name,
+		"Charter": rc.agent.Description,
+		"Roles":   strings.Join(names, ", "),
+		"ReplyTo": replyTo,
 	})
 }
 

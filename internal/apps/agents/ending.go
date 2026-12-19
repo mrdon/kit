@@ -34,10 +34,20 @@ func detached(ctx context.Context) (context.Context, context.CancelFunc) {
 }
 
 // endWithNote ends a live run, leaves a comment on its task saying what
-// happened and blocks the task, then queues any follow-up. It reports
-// false, and writes nothing, when something else had already ended the
-// run.
+// happened and blocks the task, then queues any follow-up and brings the
+// Slack status reactions into line. It reports false, and writes nothing,
+// when something else had already ended the run.
 func (s *AgentService) endWithNote(ctx context.Context, r *Run, status, summary, errText, note, reason string) (bool, error) {
+	ended, err := s.endWithNoteQuiet(ctx, r, status, summary, errText, note, reason)
+	if ended && r.TaskID != nil {
+		s.reflectOutcome(ctx, r.TenantID, *r.TaskID)
+	}
+	return ended, err
+}
+
+// endWithNoteQuiet is endWithNote without the Slack reactions, for the
+// runner, which reflects the outcome itself once the stretch is over.
+func (s *AgentService) endWithNoteQuiet(ctx context.Context, r *Run, status, summary, errText, note, reason string) (bool, error) {
 	ended, err := endRun(ctx, s.pool, r.TenantID, r.ID, status, summary, errText)
 	if err != nil || !ended {
 		return false, err
@@ -187,8 +197,7 @@ func (s *AgentService) refreshLivePolicies(ctx context.Context, a *Agent) error 
 		if err := json.Unmarshal(job.Config, &cfg); err != nil {
 			return fmt.Errorf("parsing run config: %w", err)
 		}
-		hasThread := cfg.OriginChannel != "" && cfg.OriginThread != ""
-		config, err := models.SetConfigPolicy(job.Config, compilePolicy(granted, hasThread))
+		config, err := models.SetConfigPolicy(job.Config, compilePolicy(granted, cfg.canReply()))
 		if err != nil {
 			return fmt.Errorf("encoding run policy: %w", err)
 		}

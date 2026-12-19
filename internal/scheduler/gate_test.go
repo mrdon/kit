@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/mrdon/kit/internal/models"
 )
 
@@ -49,7 +51,7 @@ func TestClosedGateClaimsAndReconcilesNothing(t *testing.T) {
 	}
 
 	lane := newLaneRunner(f.sched, ExecPolicy{Lane: models.JobLaneFunction, MaxParallel: 2, PollInterval: time.Hour})
-	lane.claimAndDispatch(f.ctx, &f.tenant.ID)
+	lane.claimAndDispatch(f.ctx, []uuid.UUID{f.tenant.ID})
 	lane.drain()
 	if n := ran.Load(); n != 0 {
 		t.Fatalf("closed gate ran %d jobs", n)
@@ -60,7 +62,7 @@ func TestClosedGateClaimsAndReconcilesNothing(t *testing.T) {
 		Run: func(context.Context, models.Job) error { ran.Add(1); return nil },
 	})
 	gate.open.Store(true)
-	lane.claimAndDispatch(f.ctx, &f.tenant.ID)
+	lane.claimAndDispatch(f.ctx, []uuid.UUID{f.tenant.ID})
 	lane.drain()
 	if n := ran.Load(); n != 1 {
 		t.Fatalf("open gate ran %d jobs, want 1", n)

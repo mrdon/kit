@@ -41,9 +41,10 @@ type ScheduledTask struct {
 	DefaultCron string
 
 	// LLMBound marks work that calls Anthropic — directly, or by running a
-	// full agent loop. Those rows are claimed into the serialized agent
-	// lane so they keep sharing one rate-limit budget with agent jobs
-	// instead of running wide alongside IO-bound sweeps.
+	// full agent loop. Those rows are claimed into the agent lane,
+	// which is capped in total and per tenant, so they keep sharing one
+	// rate-limit budget with agent jobs instead of running wide alongside
+	// IO-bound sweeps.
 	LLMBound bool
 
 	// AppliesTo reports whether this task should exist for a tenant at

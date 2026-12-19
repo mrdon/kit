@@ -66,7 +66,10 @@ type ExecContext struct {
 	Session  *models.Session
 	Channel  string
 	ThreadTS string
-	Svc      *services.Services
+	// MessageTS is the Slack message that started this run, when there is
+	// one. It equals ThreadTS for a message that began its own thread.
+	MessageTS string
+	Svc       *services.Services
 
 	// images collects pictures attached by the running handler; see
 	// AttachImage.
@@ -409,7 +412,11 @@ func (r *Registry) DropGatedTools() {
 // only if the model needs it from the very first turn without a
 // search round-trip.
 var alwaysLoaded = map[string]bool{
-	"reply_in_thread":          true,
+	"reply_in_thread": true,
+	// Kit's router to named agents. Its description is where the model
+	// learns which agents the person may use, so it can't sit behind a
+	// search.
+	"handoff":                  true,
 	"post_to_channel":          true,
 	"dm_user":                  true,
 	"search_skills":            true,

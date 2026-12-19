@@ -143,7 +143,7 @@ func (s *Scheduler) ProcessDueTasksForTest(ctx context.Context) {
 // Not part of the package's external API — do not call from non-test code.
 func (s *Scheduler) ProcessDueTasksForTenantForTest(ctx context.Context, tenantID uuid.UUID) {
 	for _, lane := range s.lanes {
-		lane.claimAndDispatch(ctx, &tenantID)
+		lane.claimAndDispatch(ctx, []uuid.UUID{tenantID})
 	}
 	for _, lane := range s.lanes {
 		lane.drain()

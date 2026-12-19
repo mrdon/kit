@@ -258,7 +258,6 @@ func TestAdminOnly_NonAdminsAndAgentsRefused(t *testing.T) {
 	agentCaller := w.callerFor(a.UserID)
 
 	calls := map[string]map[string]any{
-		"list_agents":       {},
 		"get_agent":         {"agent": a.Name},
 		"create_agent":      {"name": "Sneaky", "description": "x"},
 		"update_agent":      {"agent": a.Name, "description": "pwned"},

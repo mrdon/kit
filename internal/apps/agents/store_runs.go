@@ -69,6 +69,9 @@ func (r *Run) IsLive() bool {
 	return r.Status == StatusQueued || r.Status == StatusRunning || r.Status == StatusWaitingDecision
 }
 
+// liveStatuses are the statuses IsLive is true for, for queries.
+var liveStatuses = []string{StatusQueued, StatusRunning, StatusWaitingDecision}
+
 const runColumns = `id, tenant_id, agent_user_id, task_id, job_id, session_id, trigger,
 	requested_by, on_behalf_of, model, status, input_tokens, output_tokens,
 	cache_read_tokens, cache_write_tokens, cost_usd::float8, key_source, key_suffix,

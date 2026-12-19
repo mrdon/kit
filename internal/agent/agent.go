@@ -62,6 +62,10 @@ type RunInput struct {
 	ThreadTS string
 	UserText string
 
+	// MessageTS is the Slack message that started this run, when there is
+	// one. Tools that record where work was asked for read it.
+	MessageTS string
+
 	// Job, when non-nil, marks this run as a scheduled-job execution
 	// and adds author metadata to the system prompt. Slack-live and chat
 	// runs leave it nil.

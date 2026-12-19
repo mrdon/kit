@@ -233,6 +233,14 @@ Built by an agent (Fable) with subagents. Rules for whoever builds it:
   `retry-after`. Change the lane comment and CLAUDE.md's "serialized" wording in the
   same commit.
 
+As built (P2): the persona lives in `internal/slack/persona.go`; a `:shortcode:` icon
+becomes `icon_emoji`, any other icon text is appended to the name. Reactions go on the
+message that asked (`app_tasks.origin_slack_message_ts`, migration 141) and are judged
+across every task that message asked for: 👀 stays until the last run ends, ✅ waits for
+all of them. A run with no origin thread that posts in its role's channel starts a
+thread there, which is then recorded as the task's. An agent replies with
+`reply_in_thread` (`send_slack_message` is gone).
+
 ## 5. Handoff (P2)
 
 - Kit's existing loop (`internal/app.go`, and `internal/chat/chat.go` for console
@@ -243,6 +251,15 @@ Built by an agent (Fable) with subagents. Rules for whoever builds it:
 - A reply in an agent's thread becomes a task comment and wakes the agent, in code,
   with no model call.
 - MCP harnesses route themselves with `list_agents` + `create_task`.
+
+As built (P2): the name prefix is matched against the names of agents the sender may
+use (longest first, then `,` or `:`), not `\w+`, so multi-word names work and an
+ordinary sentence with a comma doesn't trigger it. It still makes **one** small-model
+call: Kit's loop restricted to `handoff` and `reply_in_thread` and pinned to that
+agent, because splitting "two posts" into two tasks needs a model. What it skips is
+Kit's tool catalog and the choice of agent. A message reaches Kit by @mention or DM
+as before. `list_agents` is open to everyone: a non-admin sees only the agents they
+may hand work to, by name and the first line of the charter. `handoff` is on MCP too.
 
 ## 6. Scoped memory (P3)
 

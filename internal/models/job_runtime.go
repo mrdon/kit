@@ -66,52 +66,101 @@ func collectJobs(rows pgx.Rows) ([]Job, error) {
 // calendar sync: each lane claims from its own queue, so a full agent lane
 // is invisible to the function lane.
 //
+// perTenant, when above zero, caps how many of the lane's jobs one tenant
+// may have running at once, counting the ones already running. Due rows
+// are then taken from the tenants with the least in flight first, so one
+// tenant with a long queue can't hold every slot while another waits.
+// Zero means no cap and plain oldest-first order.
+//
 // After the returned jobs finish, the caller must set status to
 // 'completed' (one-time) or back to 'active' with a new next_run_at
 // (recurring) — see CompleteTask / UpdateJobAfterRun.
-func ClaimDueTasks(ctx context.Context, pool *pgxpool.Pool, lane JobLane, limit int) ([]Job, error) {
-	rows, err := pool.Query(ctx, `
-		WITH claimed AS (
-			SELECT id FROM jobs
-			WHERE lane = $4 AND status = $2 AND next_run_at <= now()
-			ORDER BY next_run_at
-			FOR UPDATE SKIP LOCKED
-			LIMIT $1
-		)
-		UPDATE jobs t
-		SET status = $3, claimed_at = now()
-		FROM claimed c
-		WHERE t.id = c.id
-		RETURNING `+jobColumnsT,
-		limit, JobStatusActive, JobStatusRunning, lane)
-	if err != nil {
-		return nil, fmt.Errorf("claiming due jobs in lane %q: %w", lane, err)
-	}
-	return collectJobs(rows)
+func ClaimDueTasks(ctx context.Context, pool *pgxpool.Pool, lane JobLane, limit, perTenant int) ([]Job, error) {
+	return claimDue(ctx, pool, nil, lane, limit, perTenant)
 }
 
 // ClaimDueTasksForTenant is a tenant-scoped claim variant used by tests
 // so parallel-running fixtures don't steal each other's due rows.
 // Production code should always call ClaimDueTasks.
 func ClaimDueTasksForTenant(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID, lane JobLane, limit int) ([]Job, error) {
-	rows, err := pool.Query(ctx, `
-		WITH claimed AS (
-			SELECT id FROM jobs
-			WHERE tenant_id = $1 AND lane = $5 AND status = $3 AND next_run_at <= now()
-			ORDER BY next_run_at
-			FOR UPDATE SKIP LOCKED
-			LIMIT $2
+	return claimDue(ctx, pool, []uuid.UUID{tenantID}, lane, limit, 0)
+}
+
+// ClaimDueTasksForTenants is ClaimDueTasks narrowed to some tenants, for
+// tests of the per-tenant cap that need more than one tenant in play
+// without claiming another package's fixtures.
+func ClaimDueTasksForTenants(ctx context.Context, pool *pgxpool.Pool, tenantIDs []uuid.UUID, lane JobLane, limit, perTenant int) ([]Job, error) {
+	if len(tenantIDs) == 0 {
+		return nil, nil
+	}
+	return claimDue(ctx, pool, tenantIDs, lane, limit, perTenant)
+}
+
+// claimDue is the one claim query. tenantIDs nil means every tenant.
+//
+// With a per-tenant cap the claim reads how many jobs each tenant has
+// running and then adds to it, so two schedulers claiming at the same
+// moment (a rolling deploy) could each fill the same tenant's last slot.
+// A transaction-scoped advisory lock per lane makes capped claims take
+// turns; an uncapped claim needs no such lock, SKIP LOCKED is enough.
+func claimDue(ctx context.Context, pool *pgxpool.Pool, tenantIDs []uuid.UUID, lane JobLane, limit, perTenant int) ([]Job, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("claiming due jobs in lane %q: %w", lane, err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if perTenant > 0 {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('kit.jobs.claim.' || $1::text))`, string(lane)); err != nil {
+			return nil, fmt.Errorf("locking lane %q for claim: %w", lane, err)
+		}
+	}
+	rows, err := tx.Query(ctx, `
+		WITH running AS (
+			SELECT tenant_id, count(*) AS n FROM jobs
+			WHERE lane = $1 AND status = $3
+			  AND ($6::uuid[] IS NULL OR tenant_id = ANY($6))
+			GROUP BY tenant_id
+		),
+		due AS (
+			SELECT j.id, j.next_run_at,
+				COALESCE(r.n, 0) + row_number() OVER (PARTITION BY j.tenant_id ORDER BY j.next_run_at, j.id) AS slot
+			FROM jobs j
+			LEFT JOIN running r ON r.tenant_id = j.tenant_id
+			WHERE j.lane = $1 AND j.status = $2 AND j.next_run_at <= now()
+			  AND ($6::uuid[] IS NULL OR j.tenant_id = ANY($6))
+		),
+		picked AS (
+			SELECT id FROM due
+			WHERE $5::int <= 0 OR slot <= $5::int
+			ORDER BY CASE WHEN $5::int > 0 THEN slot ELSE 0 END, next_run_at, id
+			LIMIT $4
+		),
+		claimed AS (
+			SELECT j.id FROM jobs j
+			JOIN picked p ON p.id = j.id
+			WHERE j.status = $2
+			FOR UPDATE OF j SKIP LOCKED
 		)
 		UPDATE jobs t
-		SET status = $4, claimed_at = now()
+		SET status = $3, claimed_at = now()
 		FROM claimed c
-		WHERE t.id = c.id AND t.tenant_id = $1
+		WHERE t.id = c.id
 		RETURNING `+jobColumnsT,
-		tenantID, limit, JobStatusActive, JobStatusRunning, lane)
+		lane, JobStatusActive, JobStatusRunning, limit, perTenant, tenantIDs)
 	if err != nil {
-		return nil, fmt.Errorf("claiming due jobs for tenant in lane %q: %w", lane, err)
+		return nil, fmt.Errorf("claiming due jobs in lane %q: %w", lane, err)
 	}
-	return collectJobs(rows)
+	jobs, err := collectJobs(rows)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("claiming due jobs in lane %q: %w", lane, err)
+	}
+	return jobs, nil
 }
 
 // RecoverStuckTasks resets any job stuck in 'running' older than the

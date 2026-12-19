@@ -66,7 +66,7 @@ make dev              # start with hot reload
 ## Slack App Setup
 
 1. Create a Slack app at https://api.slack.com/apps
-2. Under **OAuth & Permissions**, add bot scopes: `app_mentions:read`, `chat:write`, `channels:history`, `groups:history`, `im:history`, `im:write`, `mpim:history`, `files:read`, `users:read`, `reactions:write`
+2. Under **OAuth & Permissions**, add bot scopes: `app_mentions:read`, `chat:write`, `chat:write.customize` (named agents post under their own name and icon), `channels:history`, `groups:history`, `im:history`, `im:write`, `mpim:history`, `files:read`, `users:read`, `reactions:write`
 3. Under **OpenID Connect**, add scopes: `openid`, `profile` (for MCP sign-in)
 4. Set the OAuth redirect URL to `https://your-domain.com/slack/oauth/callback`
 5. Set the OpenID Connect redirect URL to `https://your-domain.com/oauth/callback`

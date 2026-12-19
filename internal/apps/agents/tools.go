@@ -117,6 +117,8 @@ func (s *AgentService) callTool(ctx context.Context, c *services.Caller, name st
 		return s.toolListRuns(ctx, c, args)
 	case "get_agent_run":
 		return s.toolGetRun(ctx, c, args)
+	case toolHandoff:
+		return s.toolHandoffCall(ctx, c, args)
 	case toolFinishTaskRun:
 		return s.toolFinish(ctx, c, args, jobID)
 	}
@@ -124,6 +126,15 @@ func (s *AgentService) callTool(ctx context.Context, c *services.Caller, name st
 }
 
 func (s *AgentService) toolList(ctx context.Context, c *services.Caller) (string, error) {
+	if requireAdmin(c) != nil {
+		// Not an admin: only who they may hand work to, and only a name
+		// and a line about each.
+		roster, err := s.Roster(ctx, c)
+		if err != nil {
+			return "", err
+		}
+		return services.FormatAgentRosterList(roster), nil
+	}
 	agents, err := s.List(ctx, c)
 	if err != nil {
 		return "", err

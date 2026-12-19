@@ -104,6 +104,11 @@ func (s *AgentService) FinishRun(ctx context.Context, c *services.Caller, in Fin
 	// working and it may never have seen it: run again if the task is
 	// still open on an agent's desk.
 	s.followUp(ctx, run)
+	// An agent's own call is inside its run, which reflects the outcome
+	// in Slack when the stretch ends. An admin ending a run is not.
+	if !c.AgentUser {
+		s.reflectOutcome(ctx, run.TenantID, t.ID)
+	}
 	return res, nil
 }
 

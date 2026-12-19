@@ -79,6 +79,12 @@ func Service() *AgentService {
 func (a *AgentsApp) Init(pool *pgxpool.Pool) {
 	a.pool = pool
 	a.svc = NewService(pool)
+	a.svc.slack = func(ctx context.Context, tenant *models.Tenant) (*kitslack.Client, error) {
+		if a.slackFor == nil {
+			return nil, errors.New("agents app is not configured")
+		}
+		return a.slackFor(ctx, tenant)
+	}
 	task.OnAgentWork = task.AgentWorkHooks{
 		CheckAssign: a.svc.checkAssign,
 		Notify:      a.svc.onTaskEvent,
@@ -96,12 +102,12 @@ func (a *AgentsApp) SystemPrompt() string { return "" }
 
 func (a *AgentsApp) ToolMetas() []services.ToolMeta { return agentTools }
 
-func (a *AgentsApp) RegisterAgentTools(_ context.Context, registerer any, caller *services.Caller, isAdmin bool) {
+func (a *AgentsApp) RegisterAgentTools(ctx context.Context, registerer any, caller *services.Caller, isAdmin bool) {
 	r, ok := registerer.(*tools.Registry)
 	if !ok || a.svc == nil {
 		return
 	}
-	registerAgentTools(r, caller, isAdmin, a.svc)
+	registerAgentTools(ctx, r, caller, isAdmin, a.svc)
 }
 
 func (a *AgentsApp) RegisterMCPTools(_ *pgxpool.Pool, _ *services.Services) []mcpserver.ServerTool {

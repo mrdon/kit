@@ -4,15 +4,44 @@ import "github.com/mrdon/kit/internal/services"
 
 const agentRefDesc = "The agent's name or UUID."
 
-// agentTools is the shared metadata for both tool surfaces. Everything is
-// admin-only except finish_task_run, which is how an agent ends its own
+// agentTools is the shared metadata for both tool surfaces. Managing
+// agents is admin-only. Three tools are for everyone: list_agents (which
+// shows a non-admin only the agents they may hand work to, by name and one
+// line), handoff, and finish_task_run, which is how an agent ends its own
 // run.
 var agentTools = []services.ToolMeta{
 	{
-		Name:        "list_agents",
-		Description: "List this workspace's agents: named AI teammates that work tasks assigned to them, each with its own charter, roles and tools.",
-		Schema:      services.Props(map[string]any{}),
-		AdminOnly:   true,
+		Name: "list_agents",
+		Description: "List this workspace's agents: named AI teammates that work tasks assigned to them. " +
+			"Admins see every agent with its roles, tools and model. Everyone else sees the agents they can hand work to " +
+			"(the ones sharing one of their roles), by name and what each is for. " +
+			"To give an agent work, use handoff, or create_task with assignee set to the agent's name in a role you share with it.",
+		Schema: services.Props(map[string]any{}),
+	},
+	{
+		Name: toolHandoff,
+		Description: "Hand work to one of this workspace's agents: named AI teammates with one job each (a copywriter, an inbox triager). " +
+			"Use it when someone asks for something an agent is for, or names an agent. " +
+			"It creates one task per deliverable, assigned to the agent, and the agent starts on each at once, side by side: " +
+			"\"two posts\" is two tasks, not one. Give each task a title that stands on its own and a description with everything " +
+			"the agent needs (the event, the date, the tone asked for): the agent sees only its task, not this conversation. " +
+			"If the request is too vague to write the tasks, ask the person first. " +
+			"When the request came from a Slack thread, the agent replies there itself. list_agents shows who you can hand work to.",
+		Schema: services.PropsReq(map[string]any{
+			"agent": services.Field("string", "The agent's name."),
+			"tasks": map[string]any{
+				"type":        "array",
+				"minItems":    1,
+				"description": "One task per deliverable.",
+				"items": services.PropsReq(map[string]any{
+					"title":       services.Field("string", "What to produce, in a line."),
+					"description": services.Field("string", "Everything the agent needs to do it without seeing this conversation."),
+					"due_date":    services.Field("string", "Optional due date, YYYY-MM-DD."),
+					"priority":    services.Field("string", "Optional task priority."),
+				}, "title"),
+			},
+			"role_scope": services.Field("string", "Optional: the role that should own the tasks. Defaults to a role you share with the agent."),
+		}, "agent", "tasks"),
 	},
 	{
 		Name:        "get_agent",

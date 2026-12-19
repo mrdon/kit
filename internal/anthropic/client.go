@@ -26,6 +26,9 @@ const (
 type APIError struct {
 	StatusCode int
 	Body       string
+	// RetryAfter is how long the API asked the caller to wait (its
+	// retry-after header), or zero if it didn't say.
+	RetryAfter time.Duration
 }
 
 func (e *APIError) Error() string {
@@ -246,8 +249,9 @@ func Ephemeral() *CacheControl {
 	return &CacheControl{Type: "ephemeral"}
 }
 
-// CreateMessage sends a request to the Claude Messages API.
-func (c *Client) CreateMessage(ctx context.Context, req *Request) (*Response, error) {
+// createMessageOnce sends a request to the Claude Messages API, once.
+// CreateMessage (retry.go) wraps it with the retry on 429 and 529.
+func (c *Client) createMessageOnce(ctx context.Context, req *Request) (*Response, error) {
 	body, err := json.Marshal(req)
 	if err != nil {
 		return nil, fmt.Errorf("marshaling request: %w", err)
@@ -273,7 +277,7 @@ func (c *Client) CreateMessage(ctx context.Context, req *Request) (*Response, er
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, &APIError{StatusCode: resp.StatusCode, Body: string(respBody)}
+		return nil, &APIError{StatusCode: resp.StatusCode, Body: string(respBody), RetryAfter: retryAfter(resp.Header, time.Now())}
 	}
 
 	var result Response

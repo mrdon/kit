@@ -47,6 +47,10 @@ type AgentService struct {
 	// drive the scheduler by hand, and until Configure runs at startup:
 	// the run is then picked up on the scheduler's next poll.
 	kicker Kicker
+	// slack builds the tenant's Slack client for status reactions. Set by
+	// the app at Init; nil in a bare service, which then leaves Slack
+	// alone.
+	slack SlackFactory
 }
 
 // Kicker is the part of the scheduler the wake path needs.

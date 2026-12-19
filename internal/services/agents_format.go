@@ -187,3 +187,74 @@ func FormatGrantableTools(byEffect map[ToolEffect][]string) string {
 	}
 	return strings.TrimRight(b.String(), "\n")
 }
+
+// AgentRosterEntry is an agent as someone who may hand it work sees it:
+// its name and one line about what it is for. Nothing an admin configured
+// beyond that.
+type AgentRosterEntry struct {
+	Name  string
+	About string
+}
+
+// FormatAgentRoster renders the agents a caller may hand work to, one per
+// line.
+func FormatAgentRoster(agents []AgentRosterEntry) string {
+	var b strings.Builder
+	for _, a := range agents {
+		b.WriteString("- " + a.Name)
+		if a.About != "" {
+			b.WriteString(": " + a.About)
+		}
+		b.WriteByte('\n')
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+// FormatAgentRosterList is list_agents for someone who is not an admin.
+func FormatAgentRosterList(agents []AgentRosterEntry) string {
+	if len(agents) == 0 {
+		return "There are no agents you can hand work to. An agent takes work from admins and from people who share one of its roles."
+	}
+	return "Agents you can hand work to (handoff, or create_task with assignee set to the agent's name, in a role you share with it):\n" +
+		FormatAgentRoster(agents)
+}
+
+// HandoffView is the result of a handoff, for both tool surfaces.
+type HandoffView struct {
+	Agent string
+	Role  string
+	Tasks []HandoffTaskView
+	// InThread is true when the agent will reply in the Slack thread the
+	// request came from.
+	InThread bool
+}
+
+// HandoffTaskView is one task a handoff created.
+type HandoffTaskView struct {
+	ID    string
+	Title string
+}
+
+// FormatHandoff says what a handoff created and what happens next.
+func FormatHandoff(h HandoffView) string {
+	var b strings.Builder
+	noun := "tasks"
+	if len(h.Tasks) == 1 {
+		noun = "task"
+	}
+	fmt.Fprintf(&b, "Handed %d %s to %s in the %s role:\n", len(h.Tasks), noun, h.Agent, h.Role)
+	for _, t := range h.Tasks {
+		fmt.Fprintf(&b, "- [%s] %s\n", t.ID, t.Title)
+	}
+	if len(h.Tasks) > 1 {
+		fmt.Fprintf(&b, "%s works them side by side", h.Agent)
+	} else {
+		fmt.Fprintf(&b, "%s has started on it", h.Agent)
+	}
+	if h.InThread {
+		b.WriteString(" and replies in this thread itself. Don't repeat its work or promise a result; a short acknowledgement is enough.")
+	} else {
+		b.WriteString(". What it does shows up as comments on each task.")
+	}
+	return b.String()
+}

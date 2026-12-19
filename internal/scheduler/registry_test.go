@@ -115,7 +115,7 @@ func TestRegistryReconcile_CreatesRow(t *testing.T) {
 }
 
 // TestRegistryReconcile_LLMBoundLane pins the routing that keeps LLM work
-// serialized: a builtin registration that calls Anthropic must land in the
+// bounded: a builtin registration that calls Anthropic must land in the
 // agent lane, not the wide function lane.
 func TestRegistryReconcile_LLMBoundLane(t *testing.T) {
 	f := newRegistryFixture(t)

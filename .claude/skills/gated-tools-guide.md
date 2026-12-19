@@ -200,11 +200,12 @@ For PolicyGate tools the agent can also just call the tool directly — `Registr
 
 ## Named agents: forced gates, role scope, and who may approve
 
-A named agent's run (`internal/apps/agents`) goes through the same gate, with three differences.
+A named agent's run (`internal/apps/agents`) goes through the same gate, with four differences.
 
 - **Every external tool is gated, whatever its `DefaultPolicy`.** The agent's grants compile to a `models.Policy`: `AllowedTools` is the grants plus `load_skill`, `load_skill_file` and `finish_task_run` (not the rest of `models.InfrastructureTools`: an agent must never hold `resolve_decision` or `revise_decision_option`), and `ForceGate` is every granted tool whose `ToolMeta.Effect` is `external`. A `read` or `internal` tool never files a card. A tool with no declared `Effect` cannot be granted at all, so a new tool is unavailable to agents until someone classifies it. If you classify a `PolicyGate` tool, it must be `external` (`TestCatalog_EffectsAgreeWithGatePolicies` fails otherwise).
 - **The card is scoped to the task's role.** `ExecContext.GateRoleScopes` (set from `JobContext.GateRoleScopes`) becomes the gate card's role scopes, so the people who own the task approve what the agent does for it. Left empty, a gate card stays tenant-wide as before. Only the agents run path sets it.
 - **Skip resumes the run too.** A run halts as `waiting_decision` and nothing else will wake it, so `ExecContext.GateResumeOnSkip` gives the Skip option a prompt. A prompt-only option with an origin job appends `decision_resolved` and requeues that job, exactly like Approve; the prompt text is never run. Cards from every other path keep a silent Skip.
+- **The approved call posts as the agent.** The call still runs as the approver, but `buildResolveToolExecutor` asks `agents.PersonaForCard` for the Slack client: when the card's origin job is an `agent_task`, it is the bot under that agent's name and icon, so an approved `post_to_channel` reads as the agent's. Any other card gets the plain client.
 
 **An agent can never resolve or edit a decision card.** `ResolveDecision` refuses any `Caller.AgentUser` with `ErrAgentCannotResolve` before it looks at the card, and `ReviseDecisionOption` and `Update` (on a decision card) refuse with `ErrAgentCannotEdit`. Do not add another entry point that skips these: an agent that can approve can approve its own outbound calls, and one that can revise can point someone else's approval at its own arguments or hang a prompt on it that runs as the approver.
 

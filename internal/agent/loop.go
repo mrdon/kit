@@ -195,6 +195,7 @@ func (a *Agent) buildExecContext(ctx context.Context, in RunInput) *tools.ExecCo
 		Session:     in.Session,
 		Channel:     in.Channel,
 		ThreadTS:    in.ThreadTS,
+		MessageTS:   in.MessageTS,
 		Svc:         a.svc,
 		LLM:         a.llm,
 		Responder:   in.Responder,

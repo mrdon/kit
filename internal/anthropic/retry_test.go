@@ -1,0 +1,163 @@
+package anthropic
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// fakeSleep swaps the retry loop's wait for one that records what it was
+// asked to wait and returns at once.
+func fakeSleep(t *testing.T) *[]time.Duration {
+	t.Helper()
+	var waits []time.Duration
+	orig := sleepFn
+	sleepFn = func(_ context.Context, d time.Duration) error {
+		waits = append(waits, d)
+		return nil
+	}
+	t.Cleanup(func() { sleepFn = orig })
+	return &waits
+}
+
+// apiStub answers with each status in turn, then 200. after is the
+// retry-after header sent with the non-200 answers ("" for none).
+func apiStub(t *testing.T, after string, statuses ...int) (*Client, *atomic.Int64) {
+	t.Helper()
+	var calls atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		n := int(calls.Add(1))
+		if n <= len(statuses) {
+			if after != "" {
+				w.Header().Set("Retry-After", after)
+			}
+			w.WriteHeader(statuses[n-1])
+			_, _ = w.Write([]byte(`{"type":"error","error":{"type":"rate_limit_error"}}`))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(Response{Type: "message", StopReason: "end_turn",
+			Content: []Content{{Type: "text", Text: "ok"}}})
+	}))
+	t.Cleanup(srv.Close)
+	return NewClientAt("test-key", srv.URL), &calls
+}
+
+func ask(c *Client) (*Response, error) {
+	return c.CreateMessage(context.Background(), &Request{Model: "m", MaxTokens: 1})
+}
+
+func TestCreateMessage_Retries429HonouringRetryAfter(t *testing.T) {
+	waits := fakeSleep(t)
+	c, calls := apiStub(t, "7", http.StatusTooManyRequests, http.StatusTooManyRequests)
+
+	resp, err := ask(c)
+	if err != nil {
+		t.Fatalf("CreateMessage: %v", err)
+	}
+	if resp.TextContent() != "ok" {
+		t.Errorf("response text = %q", resp.TextContent())
+	}
+	if calls.Load() != 3 {
+		t.Errorf("API calls = %d, want 3 (two 429s, then success)", calls.Load())
+	}
+	want := []time.Duration{7 * time.Second, 7 * time.Second}
+	if len(*waits) != 2 || (*waits)[0] != want[0] || (*waits)[1] != want[1] {
+		t.Errorf("waits = %v, want %v: retry-after must be honoured", *waits, want)
+	}
+}
+
+func TestCreateMessage_Retries529AndBacksOffWithoutRetryAfter(t *testing.T) {
+	waits := fakeSleep(t)
+	c, calls := apiStub(t, "", statusOverloaded, statusOverloaded)
+
+	if _, err := ask(c); err != nil {
+		t.Fatalf("CreateMessage: %v", err)
+	}
+	if calls.Load() != 3 {
+		t.Errorf("API calls = %d, want 3", calls.Load())
+	}
+	want := []time.Duration{baseBackoff, 2 * baseBackoff}
+	if len(*waits) != 2 || (*waits)[0] != want[0] || (*waits)[1] != want[1] {
+		t.Errorf("waits = %v, want doubling backoff %v", *waits, want)
+	}
+}
+
+func TestCreateMessage_GivesUpAfterMaxRetries(t *testing.T) {
+	waits := fakeSleep(t)
+	always := make([]int, maxRetries+5)
+	for i := range always {
+		always[i] = http.StatusTooManyRequests
+	}
+	c, calls := apiStub(t, "1", always...)
+
+	_, err := ask(c)
+	if !IsRateLimit(err) {
+		t.Fatalf("err = %v, want the 429 so callers can still tell", err)
+	}
+	if got := int(calls.Load()); got != maxRetries+1 {
+		t.Errorf("API calls = %d, want %d", got, maxRetries+1)
+	}
+	if len(*waits) != maxRetries {
+		t.Errorf("waits = %d, want %d", len(*waits), maxRetries)
+	}
+}
+
+func TestCreateMessage_DoesNotRetryOtherErrorsOrLongWaits(t *testing.T) {
+	waits := fakeSleep(t)
+
+	c, calls := apiStub(t, "", http.StatusBadRequest)
+	if _, err := ask(c); err == nil {
+		t.Fatal("a 400 must be returned, not retried")
+	}
+	if calls.Load() != 1 {
+		t.Errorf("API calls after a 400 = %d, want 1", calls.Load())
+	}
+
+	// A retry-after longer than the cap is not waited out.
+	c, calls = apiStub(t, "3600", http.StatusTooManyRequests)
+	if _, err := ask(c); !IsRateLimit(err) {
+		t.Fatalf("err = %v, want the 429", err)
+	}
+	if calls.Load() != 1 || len(*waits) != 0 {
+		t.Errorf("calls = %d, waits = %v: an hour-long retry-after must not be slept", calls.Load(), *waits)
+	}
+}
+
+func TestCreateMessage_StopsWaitingWhenContextEnds(t *testing.T) {
+	c, calls := apiStub(t, "30", http.StatusTooManyRequests)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := c.CreateMessage(ctx, &Request{Model: "m", MaxTokens: 1})
+	if err == nil {
+		t.Fatal("want an error from a cancelled context")
+	}
+	if calls.Load() > 1 {
+		t.Errorf("API calls = %d, want at most 1", calls.Load())
+	}
+}
+
+func TestRetryAfterHeader(t *testing.T) {
+	now := time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC)
+	cases := map[string]time.Duration{
+		"":     0,
+		"12":   12 * time.Second,
+		"0.5":  500 * time.Millisecond,
+		"-3":   0,
+		"soon": 0,
+		now.Add(90 * time.Second).Format(http.TimeFormat): 90 * time.Second,
+		now.Add(-time.Minute).Format(http.TimeFormat):     0,
+	}
+	for v, want := range cases {
+		h := http.Header{}
+		if v != "" {
+			h.Set("Retry-After", v)
+		}
+		if got := retryAfter(h, now); got != want {
+			t.Errorf("retryAfter(%q) = %v, want %v", v, got, want)
+		}
+	}
+}

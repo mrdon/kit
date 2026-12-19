@@ -76,6 +76,8 @@ type CreateInput struct {
 	// the work was asked in, so an agent assigned the task replies there.
 	OriginSlackChannel  string
 	OriginSlackThreadTS string
+	// OriginSlackMessageTS is the message itself, for status reactions.
+	OriginSlackMessageTS string
 	// OnBehalfOf is the task's subject user, carried into agent runs.
 	OnBehalfOf *uuid.UUID
 }
@@ -127,9 +129,10 @@ func newTask(c *services.Caller, in CreateInput, scopeID uuid.UUID) (*Task, erro
 		DueDate:        in.DueDate,
 		DedupKey:       in.DedupKey,
 
-		OriginSlackChannel:  in.OriginSlackChannel,
-		OriginSlackThreadTS: in.OriginSlackThreadTS,
-		OnBehalfOf:          in.OnBehalfOf,
+		OriginSlackChannel:   in.OriginSlackChannel,
+		OriginSlackThreadTS:  in.OriginSlackThreadTS,
+		OriginSlackMessageTS: in.OriginSlackMessageTS,
+		OnBehalfOf:           in.OnBehalfOf,
 	}
 	if t.Status == "" {
 		t.Status = "open"

@@ -1,10 +1,10 @@
 // Package scheduler: lane.go owns the execution pools.
 //
-// Lanes exist because the reason scheduled work was serialized applies to
-// only some of it. Every tenant's agent shares one Anthropic org-wide rate
-// limit, so two agent runs racing in the same minute can mutually 429 each
-// other on requests that would individually fit. A calendar sync has no such
-// constraint and spent years queued behind one anyway.
+// Lanes exist because the reason scheduled work is bounded applies to only
+// some of it. Every tenant's agent shares one Anthropic org-wide rate
+// limit, so LLM work is held to a small number at once and to fewer still
+// per tenant. A calendar sync has no such constraint and spent years queued
+// behind one anyway.
 package scheduler
 
 import (
@@ -23,27 +23,62 @@ import (
 //
 // Policy hangs off the lane rather than the JobRunner because lane is a
 // property of the row, not of job_type: a builtin registration that calls
-// the LLM has to be serialized alongside agent runs even though its handler
-// is native Go. ScheduledTask.LLMBound is what puts it there.
+// the LLM has to share the agent lane's bound even though its handler is
+// native Go. ScheduledTask.LLMBound is what puts it there.
 type ExecPolicy struct {
-	Lane         models.JobLane
-	MaxParallel  int
+	Lane        models.JobLane
+	MaxParallel int
+	// MaxPerTenant caps how many of the lane's jobs one tenant may have
+	// running at once. Zero means no per-tenant cap.
+	MaxPerTenant int
 	PollInterval time.Duration
 }
 
+// Defaults for the agent lane; AGENT_LANE_MAX and AGENT_LANE_PER_TENANT
+// override them through ConfigureAgentLane.
+const (
+	DefaultAgentLaneMax       = 6
+	DefaultAgentLanePerTenant = 3
+)
+
 // lanePolicies is the execution plan, one entry per lane.
 //
-// The agent lane stays at 1 until there is a rate limiter in
-// internal/anthropic. Today this number is the only thing bounding LLM
-// concurrency, and it never covered interactive Slack or card-chat traffic
-// competing for the same org limit — so raising it here would be trading an
-// invisible backlog for user-visible 429s.
+// The agent lane runs several LLM jobs at once: named agents hand work to
+// each other, and "two posts" is two runs that should not queue behind one
+// another. Two things keep that from turning into user-visible 429s on the
+// shared Anthropic limit. The per-tenant cap stops one tenant's queue from
+// taking every slot (and leaves the rest for interactive Slack and chat
+// traffic, which this number never covered). And internal/anthropic now
+// retries a 429 or 529, waiting as long as the API's retry-after says.
 //
 // The function lane is bounded by Postgres and outbound HTTP instead, and
 // polls faster so a minute-granularity sweep lands close to its cron minute.
 var lanePolicies = []ExecPolicy{
-	{Lane: models.JobLaneAgent, MaxParallel: 1, PollInterval: 60 * time.Second},
+	{
+		Lane: models.JobLaneAgent, MaxParallel: DefaultAgentLaneMax,
+		MaxPerTenant: DefaultAgentLanePerTenant, PollInterval: 60 * time.Second,
+	},
 	{Lane: models.JobLaneFunction, MaxParallel: 6, PollInterval: 15 * time.Second},
+}
+
+// ConfigureAgentLane sets how many agent-lane jobs run at once, in total
+// and per tenant. Call it before New: a scheduler copies the policy when it
+// is built. A value below 1 keeps the default, and the per-tenant cap is
+// never above the total.
+func ConfigureAgentLane(maxParallel, perTenant int) {
+	if maxParallel < 1 {
+		maxParallel = DefaultAgentLaneMax
+	}
+	if perTenant < 1 {
+		perTenant = DefaultAgentLanePerTenant
+	}
+	perTenant = min(perTenant, maxParallel)
+	for i := range lanePolicies {
+		if lanePolicies[i].Lane == models.JobLaneAgent {
+			lanePolicies[i].MaxParallel = maxParallel
+			lanePolicies[i].MaxPerTenant = perTenant
+		}
+	}
 }
 
 // laneRunner drives one lane: claim what fits, dispatch it, and get back to
@@ -77,9 +112,9 @@ func (l *laneRunner) free() int {
 	return l.policy.MaxParallel - int(l.inFlight.Load())
 }
 
-// claimAndDispatch runs one poll. tenantID scopes the claim for tests; nil
+// claimAndDispatch runs one poll. tenantIDs scopes the claim for tests; nil
 // claims across the fleet, which is what production does.
-func (l *laneRunner) claimAndDispatch(ctx context.Context, tenantID *uuid.UUID) {
+func (l *laneRunner) claimAndDispatch(ctx context.Context, tenantIDs []uuid.UUID) {
 	free := l.free()
 	if free <= 0 || !l.s.active() {
 		return
@@ -89,10 +124,10 @@ func (l *laneRunner) claimAndDispatch(ctx context.Context, tenantID *uuid.UUID) 
 		jobs []models.Job
 		err  error
 	)
-	if tenantID != nil {
-		jobs, err = models.ClaimDueTasksForTenant(ctx, l.s.pool, *tenantID, l.policy.Lane, free)
+	if tenantIDs != nil {
+		jobs, err = models.ClaimDueTasksForTenants(ctx, l.s.pool, tenantIDs, l.policy.Lane, free, l.policy.MaxPerTenant)
 	} else {
-		jobs, err = models.ClaimDueTasks(ctx, l.s.pool, l.policy.Lane, free)
+		jobs, err = models.ClaimDueTasks(ctx, l.s.pool, l.policy.Lane, free, l.policy.MaxPerTenant)
 	}
 	if err != nil {
 		slog.Error("claiming due jobs", "lane", l.policy.Lane, "error", err)

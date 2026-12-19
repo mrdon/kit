@@ -63,6 +63,9 @@ type runCtx struct {
 	task    *task.Task
 	session *models.Session
 	resumed bool
+	// parked is set when the stretch ended waiting on an approval card:
+	// the work is still in hand, so the status reactions stay as they are.
+	parked bool
 }
 
 // execute runs one stretch. An error return means the run could not be
@@ -76,6 +79,13 @@ func (a *AgentsApp) execute(ctx context.Context, job *models.Job) error {
 	if err != nil || rc == nil {
 		return err
 	}
+	// However this stretch ends, the message that asked for the work
+	// should say where it stands.
+	defer func() {
+		if rc.task != nil && !rc.parked {
+			a.svc.reflectOutcome(ctx, rc.tenant.ID, rc.task.ID)
+		}
+	}()
 	if stop, err := a.preflight(ctx, rc); stop || err != nil {
 		return err
 	}
@@ -89,7 +99,11 @@ func (a *AgentsApp) execute(ctx context.Context, job *models.Job) error {
 	modelID := modelRef.ModelID()
 	started, err := markRunStarted(ctx, a.pool, rc.tenant.ID, rc.run.ID, rc.session.ID, modelID)
 	if err != nil || !started {
-		return err // not started: another scheduler has this run
+		rc.parked = true // not ours to report on
+		return err       // not started: another scheduler has this run
+	}
+	if !rc.resumed {
+		a.svc.markWorking(ctx, rc.task)
 	}
 	in, err := a.buildRunInput(ctx, rc, modelID)
 	if err != nil {
@@ -108,6 +122,7 @@ func (a *AgentsApp) execute(ctx context.Context, job *models.Job) error {
 	if err := addRunUsage(sctx, a.pool, rc.tenant.ID, rc.run.ID, used); err != nil {
 		slog.Error("recording agent run usage", "run_id", rc.run.ID, "error", err)
 	}
+	a.adoptThread(sctx, rc)
 	return a.settle(sctx, rc, res, runErr, interrupted)
 }
 
@@ -200,7 +215,7 @@ func (a *AgentsApp) openSession(ctx context.Context, rc *runCtx) error {
 		return nil
 	}
 	s, err := models.CreateAgentSession(ctx, a.pool, rc.tenant.ID, rc.job.ChannelID,
-		"agentrun-"+rc.run.ID.String(), rc.user.ID, rc.agent.Name)
+		agentSessionPrefix+rc.run.ID.String(), rc.user.ID, rc.agent.Name)
 	if err != nil {
 		return err
 	}
@@ -222,17 +237,17 @@ func (a *AgentsApp) buildRunInput(ctx context.Context, rc *runCtx, modelID strin
 	if err := json.Unmarshal(rc.job.Config, &cfg); err != nil {
 		return agent.RunInput{}, fmt.Errorf("parsing run config: %w", err)
 	}
-	// P2 swaps this for the persona client, which posts under the agent's
-	// name and icon.
+	// Whatever the run posts goes out under the agent's name and icon.
 	slack, err := a.slackFor(ctx, rc.tenant)
 	if err != nil {
 		return agent.RunInput{}, fmt.Errorf("building slack client: %w", err)
 	}
+	slack = asAgent(slack, rc.agent)
 	roleName, err := task.Service().RoleName(ctx, rc.task)
 	if err != nil {
 		return agent.RunInput{}, err
 	}
-	hasThread := cfg.OriginChannel != "" && cfg.OriginThread != ""
+	reply := cfg.replyTarget(rc.task)
 	userText, err := a.runUserText(ctx, rc, roleName)
 	if err != nil {
 		return agent.RunInput{}, err
@@ -242,8 +257,8 @@ func (a *AgentsApp) buildRunInput(ctx context.Context, rc *runCtx, modelID strin
 		Tenant:   rc.tenant,
 		User:     rc.user,
 		Session:  rc.session,
-		Channel:  cfg.OriginChannel,
-		ThreadTS: cfg.OriginThread,
+		Channel:  reply.Channel,
+		ThreadTS: reply.ThreadTS,
 		UserText: userText,
 		Job: &agent.JobContext{
 			ID:             rc.job.ID,
@@ -255,12 +270,12 @@ func (a *AgentsApp) buildRunInput(ctx context.Context, rc *runCtx, modelID strin
 			GateRoleScopes:   []string{roleName},
 			GateResumeOnSkip: true,
 		},
-		SystemSuffix:  a.runSystemSuffix(ctx, rc, hasThread),
+		SystemSuffix:  a.runSystemSuffix(ctx, rc, cfg.replyTo()),
 		Model:         modelID,
 		MaxIterations: rc.agent.MaxTurnsPerRun,
 		TerminalOnly:  []string{toolFinishTaskRun},
 		StopOnHalt:    true,
-		ThreadReply:   hasThread,
+		ThreadReply:   reply.ok(),
 		OnlyTools:     *policy.AllowedTools,
 		LimitPrompt:   mustRender("user_agent_limit.tmpl", map[string]any{"MaxTurns": rc.agent.MaxTurnsPerRun}),
 	}, nil
@@ -302,6 +317,7 @@ func (a *AgentsApp) settle(ctx context.Context, rc *runCtx, res agent.RunResult,
 // waiting to cancel, so the card is cancelled here instead: nobody should
 // be asked to approve work on a finished task.
 func (a *AgentsApp) park(ctx context.Context, rc *runCtx) error {
+	rc.parked = true
 	if err := markRunWaiting(ctx, a.pool, rc.tenant.ID, rc.run.ID); err != nil {
 		return err
 	}
@@ -335,6 +351,8 @@ func (a *AgentsApp) failRun(ctx context.Context, rc *runCtx, why string) error {
 // endWithNote ends the run, then leaves the fallback comment and blocks
 // the task. It only writes the note if this call is what ended the run.
 func (a *AgentsApp) endWithNote(ctx context.Context, rc *runCtx, status, summary, errText, note, reason string) error {
-	_, err := a.svc.endWithNote(ctx, rc.run, status, summary, errText, note, reason)
+	// The quiet form: execute reflects the outcome in Slack once, on its
+	// way out.
+	_, err := a.svc.endWithNoteQuiet(ctx, rc.run, status, summary, errText, note, reason)
 	return err
 }

@@ -96,6 +96,17 @@ Kit tracks tasks for your team. Create them from conversation or explicitly:
 
 Tasks support priorities, due dates, role scoping, and an activity log. Use `list_tasks` to see open items or `complete_task` to mark one done. Use `snooze_task` (with `days` = any value 1–365; common picks are 1, 3, 7, 14, 30) to hide a todo from your swipe feed temporarily while keeping it active — worth doing for something urgent you've consciously deferred, since the feed shows urgent tasks only (see "Decisions and briefings"). To delete, set `status` to `cancelled` via `update_task` — it's a soft delete, recoverable by an admin via the DB if done accidentally.
 
+## Agents
+
+An admin can set up **agents**: named AI teammates with one job each (a copywriter, an inbox triager), each with its own instructions, roles and tools. An agent works tasks assigned to it, and anything it wants to send outside Kit waits for someone in the task's role to approve it on a card.
+
+You can give work to any agent that shares a role with you (admins can use all of them):
+
+- **In Slack**, start a message to Kit with the agent's name: "@Kit Copywriter, two Instagram posts for Friday's trivia". Or just ask Kit, and it hands the request to the right agent. Each thing you ask for becomes its own task, and the agent works them side by side.
+- The agent answers **in the same thread**, under its own name. Your message gets 👀 while it works, ✅ when everything you asked for is done, and ⚠️ if it is stuck and needs you.
+- **Reply in the thread** to answer its question or steer it. Your reply is added to the task as a comment and the agent picks it up.
+- **Anywhere else** (the web console, MCP), assign a task to the agent, or use `handoff`. `list_agents` shows who you can hand work to.
+
 ## Web console
 
 For deliberate, do-it-yourself work on a desktop, open the web console at `/<your-slug>/web`. It's a direct-manipulation UI — distinct from Slack (ask the agent) and the swipe feed (mobile triage). The launcher links to:

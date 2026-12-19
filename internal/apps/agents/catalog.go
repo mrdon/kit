@@ -25,9 +25,11 @@ const (
 // agent registry (internal/tools), which have no ToolMeta to carry an
 // effect.
 //
-// reply_in_thread is internal because in an agent run it can only post to
-// the thread the task was asked in; the run path enables it only when the
-// task has one. It is never granted: see EffectiveTools.
+// reply_in_thread is internal because in an agent run it can only post
+// where the run path points it: the thread the task was asked in, or
+// failing that the Slack channel an admin set up for the task's role
+// (replyTargetFor). The run path enables it only when there is such a
+// place. It is never granted: see EffectiveTools.
 var registryOnlyEffects = map[string]services.ToolEffect{
 	toolReplyInThread: services.EffectInternal,
 	"post_to_channel": services.EffectExternal,
@@ -131,8 +133,8 @@ func effectiveTools(granted []string) []string {
 // compilePolicy turns an agent's grants into the job policy that the tool
 // registry already enforces: nothing outside the effective set, and an
 // approval card in front of every granted tool that leaves Kit.
-// withThreadReply adds reply_in_thread for a task that was asked in a
-// Slack thread.
+// withThreadReply adds reply_in_thread for a run that has somewhere in
+// Slack to reply.
 func compilePolicy(granted []string, withThreadReply bool) *models.Policy {
 	allowed := effectiveTools(granted)
 	if withThreadReply {

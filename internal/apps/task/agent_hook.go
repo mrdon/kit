@@ -216,17 +216,64 @@ func (s *TaskService) RoleName(ctx context.Context, t *Task) (string, error) {
 	return name, nil
 }
 
-// originThread returns the Slack thread a task is being created from, so
-// an agent later assigned the task can reply where the work was asked for.
-// Only a live Slack conversation has one: a scheduled job's session
-// channel is not a thread anyone asked in, and the web chat has no Slack
-// thread at all.
-func originThread(ec *tools.ExecContext) (channel, threadTS string) {
+// OriginThread returns the Slack thread a task is being created from, and
+// the message in it that asked, so an agent later assigned the task can
+// reply where the work was asked for and mark that message with its
+// progress. Only a live Slack conversation has one: a scheduled job's
+// session channel is not a thread anyone asked in, and the web chat has no
+// Slack thread at all.
+func OriginThread(ec *tools.ExecContext) (channel, threadTS, messageTS string) {
 	if ec.Session == nil || ec.Session.BotInitiated || ec.TaskID != nil {
-		return "", ""
+		return "", "", ""
 	}
 	if ec.Channel == "" || ec.ThreadTS == "" || strings.HasPrefix(ec.Channel, "web:") {
-		return "", ""
+		return "", "", ""
 	}
-	return ec.Channel, ec.ThreadTS
+	messageTS = ec.MessageTS
+	if messageTS == "" {
+		messageTS = ec.ThreadTS
+	}
+	return ec.Channel, ec.ThreadTS, messageTS
+}
+
+// ByOriginThread returns the tasks that were asked for in a Slack thread,
+// oldest first, with no caller check: the agents app uses it to match a
+// reply in that thread to the work it is about, and checks access itself
+// before it writes anything.
+func (s *TaskService) ByOriginThread(ctx context.Context, tenantID uuid.UUID, channel, threadTS string) ([]Task, error) {
+	if channel == "" || threadTS == "" {
+		return nil, nil
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT `+taskColumns+` FROM app_tasks t
+		WHERE t.tenant_id = $1 AND t.origin_slack_channel = $2 AND t.origin_slack_thread_ts = $3
+		ORDER BY t.created_at, t.id`, tenantID, channel, threadTS)
+	if err != nil {
+		return nil, fmt.Errorf("finding tasks by slack thread: %w", err)
+	}
+	defer rows.Close()
+	var out []Task
+	for rows.Next() {
+		t, err := scanTask(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scanning task: %w", err)
+		}
+		out = append(out, *t)
+	}
+	return out, rows.Err()
+}
+
+// AdoptOriginThread records the Slack thread an agent started for a task
+// that was not asked for in one, so its later runs reply in the same
+// thread and a reply there reaches the task. A task that already has a
+// thread keeps it.
+func (s *TaskService) AdoptOriginThread(ctx context.Context, tenantID, taskID uuid.UUID, channel, threadTS string) error {
+	_, err := s.pool.Exec(ctx, `
+		UPDATE app_tasks SET origin_slack_channel = $3, origin_slack_thread_ts = $4
+		WHERE tenant_id = $1 AND id = $2 AND origin_slack_thread_ts IS NULL`,
+		tenantID, taskID, channel, threadTS)
+	if err != nil {
+		return fmt.Errorf("recording task's slack thread: %w", err)
+	}
+	return nil
 }

@@ -309,6 +309,7 @@ func main() {
 
 	// Job scheduler, fenced so an orphaned older container stands down
 	// instead of running jobs on stale code.
+	scheduler.ConfigureAgentLane(cfg.AgentLaneMax, cfg.AgentLanePerTenant)
 	sched := scheduler.New(pool, enc, app.Agent)
 	sched.SetGate(startFence(ctx, pool))
 
@@ -345,6 +346,9 @@ func main() {
 	// Named agents: their runs are agent_task jobs this scheduler claims,
 	// so the app needs the loop and the scheduler before the first claim.
 	agents.Configure(app.Agent, enc, sched)
+	if router := agents.NewRouter(); router != nil {
+		app.Agents = router
+	}
 
 	sched.Start(ctx)
 	// Let ResolveDecision wake the scheduler immediately on resume so
