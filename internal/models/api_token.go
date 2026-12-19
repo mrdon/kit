@@ -16,6 +16,11 @@ const (
 	TokenKindSession = "session"
 	TokenKindMCP     = "mcp"
 	TokenKindDevice  = "device"
+	// TokenKindRunnerRegistration is a single-use token a sandbox runner
+	// redeems once to register (internal/sandbox). It is not a login:
+	// LookupAPIToken never returns one, so it cannot authenticate a
+	// request as the admin who created it.
+	TokenKindRunnerRegistration = "runner_registration"
 )
 
 // APIToken is an issued credential row. Exactly one of UserID and ActorID
@@ -57,13 +62,15 @@ func CreateAPIToken(ctx context.Context, pool *pgxpool.Pool, t NewAPIToken) erro
 }
 
 // LookupAPIToken finds a live token by hash. Returns nil if not found,
-// expired or revoked.
+// expired or revoked, and for a runner registration token, which only the
+// runner registration endpoint may redeem.
 func LookupAPIToken(ctx context.Context, pool *pgxpool.Pool, tokenHash string) (*APIToken, error) {
 	t := &APIToken{}
 	err := pool.QueryRow(ctx, `
 		SELECT id, tenant_id, user_id, actor_id, kind, label, expires_at FROM api_tokens
 		WHERE token_hash = $1 AND expires_at > now() AND revoked_at IS NULL
-	`, tokenHash).Scan(&t.ID, &t.TenantID, &t.UserID, &t.ActorID, &t.Kind, &t.Label, &t.ExpiresAt)
+		  AND kind <> $2
+	`, tokenHash, TokenKindRunnerRegistration).Scan(&t.ID, &t.TenantID, &t.UserID, &t.ActorID, &t.Kind, &t.Label, &t.ExpiresAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil //nolint:nilnil // not found is not an error
 	}
