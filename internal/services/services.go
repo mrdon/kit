@@ -40,6 +40,11 @@ type Caller struct {
 	// decision card, refuse it. Not to be confused with Kind ==
 	// CallerAgent, which is any scheduled job acting for its owner.
 	AgentUser bool
+	// SubjectUserID is the person an agent's run is about, when it has
+	// one (agent_runs.on_behalf_of). It decides which "agent + user"
+	// memory the run may use. Only ever set alongside AgentUser, and only
+	// by the run path: no request can name its own subject.
+	SubjectUserID *uuid.UUID
 	// Timezone is the IANA tz of the caller, resolved as user.Timezone with
 	// fallback to tenant.Timezone, then "UTC". Always populated.
 	Timezone string

@@ -143,10 +143,10 @@ func TestEffectiveToolsAndCompiledPolicy(t *testing.T) {
 		t.Fatalf("EffectiveTools: %v", err)
 	}
 	want := []string{"list_tasks", "add_task_comment", "post_to_channel", "send_email",
-		toolFinishTaskRun, "load_skill", "load_skill_file"}
+		toolFinishTaskRun, "load_skill", "load_skill_file", "get_memory"}
 	slices.Sort(want)
 	if !slices.Equal(eff, want) {
-		t.Errorf("EffectiveTools = %v\nwant grants + load_skill + load_skill_file + finish_task_run = %v", eff, want)
+		t.Errorf("EffectiveTools = %v\nwant grants + load_skill + load_skill_file + get_memory + finish_task_run = %v", eff, want)
 	}
 
 	p := compilePolicy(a.Granted, false)
@@ -172,8 +172,8 @@ func TestEffectiveToolsAndCompiledPolicy(t *testing.T) {
 
 	// No grants at all still compiles to a restriction, never to "anything".
 	none := compilePolicy(nil, false)
-	if none.AllowedTools == nil || !slices.Equal(*none.AllowedTools, []string{toolFinishTaskRun, "load_skill", "load_skill_file"}) {
-		t.Errorf("an agent with no grants gets only load_skill, load_skill_file and finish_task_run: %v", none.AllowedTools)
+	if none.AllowedTools == nil || !slices.Equal(*none.AllowedTools, []string{toolFinishTaskRun, "get_memory", "load_skill", "load_skill_file"}) {
+		t.Errorf("an agent with no grants gets only finish_task_run, get_memory, load_skill and load_skill_file: %v", none.AllowedTools)
 	}
 }
 
@@ -210,7 +210,7 @@ func TestGrantTool_OnlyClassifiedTools(t *testing.T) {
 
 	// Unclassified (real tools with no declared effect), never-grantable,
 	// infrastructure, and made-up names are all refused.
-	for _, tool := range []string{"create_job", "assign_role", "forget_memory",
+	for _, tool := range []string{"create_job", "assign_role",
 		toolReplyInThread, toolFinishTaskRun, "load_skill", "no_such_tool", ""} {
 		if _, err := w.svc.GrantTool(w.ctx, w.admin, a.Name, tool); !errors.Is(err, ErrToolUnknown) {
 			t.Errorf("granting %q: err = %v, want ErrToolUnknown", tool, err)
