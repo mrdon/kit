@@ -528,6 +528,8 @@ Stored descriptions are kept forever, so this is a once-per-new-beer job.
 
 When a keg goes on before anyone has added it to the Untappd board, open the device's **Menu → Add a beer** tile. Give the name, style and ABV, and Kit suggests the beer on tap it is **priced like**: the closest one by style, then strength. Its pours and prices are copied, and you can change any price, or pick a different beer, before adding. A description is optional (with **Write it for me**). It goes on the screen and the paper menu at once, and Kit runs the Square check straight away, so the bartender can ring it tonight. Once Untappd lists the same beer, Untappd's row takes over, Kit removes the hand-added one and posts a briefing saying so. Its description carries over, because descriptions are kept by beer name. An agent does the same with `set_menu_items` and `until_untappd: true`.
 
+When Untappd changes during service (a keg blows, or a beer already on Untappd goes on tap), press **Sync from Untappd** at the top of the same page. Kit reads Untappd and runs the Square check now instead of at 4am, then lists what it changed in Square.
+
 ### Configuring it
 
 Configure the printed menu with `set_menu_print`, passing a JSON document:

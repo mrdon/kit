@@ -30,6 +30,7 @@ func registerBeerRoutes(mux apps.Mux, a *App) {
 	mux.Handle("GET /{slug}/api/menu/beers/suggest", route(a.handleSuggestLike))
 	mux.Handle("POST /{slug}/api/menu/beers", route(a.handleAddBeer))
 	mux.Handle("DELETE /{slug}/api/menu/beers", route(a.handleRemoveBeer))
+	mux.Handle("POST /{slug}/api/menu/beers/sync", route(a.handleSyncBeers))
 }
 
 // standInRow is one hand-added beer as the page lists it.
@@ -164,16 +165,40 @@ func (a *App) addStandIn(ctx context.Context, tenantID uuid.UUID, req addBeerReq
 // adds what has a right answer and files a card for the rest. Its outcome is
 // reported, never an error: the beer is on the menu either way.
 func (a *App) squareAfterAdd(ctx context.Context, tenantID uuid.UUID) []string {
+	return a.squareNow(ctx, tenantID, "square check after adding a beer")
+}
+
+// squareNow runs the nightly Square check now and says what it changed,
+// including the to-go listings, flight options and archives it took off or
+// put back. A failure is reported in the list, never as an error.
+func (a *App) squareNow(ctx context.Context, tenantID uuid.UUID, logMsg string) []string {
 	run, err := a.checkSquare(ctx, tenantID, true)
 	if errors.Is(err, square.ErrNotConfigured) {
 		return []string{}
 	}
-	out := append([]string{}, run.Done...)
+	out := append(append([]string{}, run.Done...), run.Counted...)
 	if err != nil {
-		slog.Warn("square check after adding a beer", "tenant_id", tenantID, "error", err)
+		slog.Warn(logMsg, "tenant_id", tenantID, "error", err)
 		out = append(out, "Square was not updated: "+err.Error())
 	}
 	return out
+}
+
+// handleSyncBeers is the page's "Sync from Untappd" button: a keg changed
+// on Untappd during service, and Square should follow tonight rather than
+// at 4am. The check reads Untappd first (at most once a minute), as it does
+// for every run.
+func (a *App) handleSyncBeers(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	tenant := auth.TenantFromContext(ctx)
+	sq := a.squareNow(ctx, tenant.ID, "square check from the sync button")
+	out, err := a.beersPayload(ctx, tenant.ID)
+	if err != nil {
+		a.writeBeerError(w, tenant.ID, err)
+		return
+	}
+	out.Square = sq
+	writeJSON(w, http.StatusOK, out)
 }
 
 type removeBeerRequest struct {

@@ -329,6 +329,7 @@ export const menuApi = {
     ),
   addMenuBeer: (beer: MenuBeerAdd) => apiPost<MenuBeers>('/menu/beers', beer),
   removeMenuBeer: (name: string) => apiDelete<MenuBeers>('/menu/beers', { name }),
+  syncMenuBeers: () => apiPost<MenuBeers>('/menu/beers/sync', {}),
   menuItems: () => apiGet<MenuItems>('/menu/items'),
   saveMenuItems: (change: MenuItemsChange) => apiPut<MenuItems>('/menu/items', change),
   menuDecor: () => apiGet<MenuDecor>('/menu/decor'),

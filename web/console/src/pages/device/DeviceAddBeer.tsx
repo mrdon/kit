@@ -18,6 +18,8 @@ export default function DeviceAddBeer() {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [done, setDone] = useState<{ name: string; square: string[] } | null>(null);
+  const [syncing, setSyncing] = useState(false);
+  const [synced, setSynced] = useState<string[] | null>(null);
   // Once someone picks a beer by hand, the suggestion stops following the
   // style and ABV, so it never overrides a choice.
   const [picked, setPicked] = useState(false);
@@ -69,6 +71,23 @@ export default function DeviceAddBeer() {
     }
   }
 
+  // Untappd changed during service (a keg blew, a new one went on): bring
+  // Square in line now instead of at 4am.
+  async function sync() {
+    setSyncing(true);
+    setErr(null);
+    setSynced(null);
+    try {
+      const r = await api.syncMenuBeers();
+      setData(r);
+      setSynced(r.square);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSyncing(false);
+    }
+  }
+
   async function remove(name: string) {
     setErr(null);
     try {
@@ -93,8 +112,18 @@ export default function DeviceAddBeer() {
           For a beer that is pouring but not on Untappd yet. It goes on the screen, the paper menu and Square now, and
           comes off by itself once Untappd has it.
         </p>
+        <div className="page-head-actions">
+          <button className="btn btn-ghost" type="button" disabled={syncing} onClick={() => void sync()}>
+            {syncing ? 'Syncing… (Square takes a few seconds)' : 'Sync from Untappd'}
+          </button>
+        </div>
       </div>
       {err && <p className="banner banner-error">{err}</p>}
+      {synced && (
+        <p className="banner">
+          {synced.length > 0 ? `Square: ${synced.join('; ')}.` : 'Square already matches Untappd.'}
+        </p>
+      )}
       {done && (
         <p className="banner">
           {done.name} is on the menu.{' '}
