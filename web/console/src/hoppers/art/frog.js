@@ -20,7 +20,8 @@ export const HATS = [
   "tophat", "flower", "pint", "chef", "headband", "bucket", "antlers",
   "silver", "curls", "cap", "blonde", "wild", "black", "ponytail", "pm",
   "helmet", "hacker", "finance", "construction", "baron", "growler", "garage",
-  "tractor",
+  "tractor", "fox", "floor", "gamer", "brewer", "docs",
+  "nurse", "golfer", "host", "producer", "teacher",
 ];
 
 export function shade(hex, amt) {
@@ -287,11 +288,19 @@ export const HAT_FIT = {
   hacker: [0, 0, 0, 1, true],
   finance: [47.5, 21.6, 5, 1], construction: [47.5, 20.8, 4, 1], baron: [0, 0, 0, 1],
   growler: [47.8, 22, 3, 1], garage: [47.5, 21.4, 3, 1],
-  tractor: [47.5, 21.4, 3, 0.95],
+  tractor: [47.5, 21.4, 3, 0.95], fox: [0, 0, 0, 1],
+  floor: [47.5, 21, 8, 0.95], gamer: [47.5, 21.5, 2, 1, true], brewer: [47.8, 22, 3, 0.95],
+  docs: [47.5, 21.4, 5, 0.95], nurse: [47.5, 21.2, 5, 1], golfer: [47.5, 21.4, 3, 1],
+  host: [47.5, 21.4, 6, 1], producer: [47.5, 21.4, 4, 1],
+  teacher: [47.5, 21.5, 2, 1, true],
 };
 export function placedHat(hat, color, layer) {
   const f = HAT_FIT[hat]; if (!f || !!f[4] !== (layer === "under")) return "";
-  return `<g transform="translate(${f[0]} ${f[1]}) rotate(${f[2]}) scale(${f[3]})"><g class="hat">${hatSVG(hat, color)}</g></g>`;
+  // Looks drawn in head coordinates (fit at 0,0: glasses, beards, the
+  // helmet) are part of the face, so they skip the hat wobble, whose pivot
+  // would be the viewBox corner and slide them across the eyes and mouth.
+  const face = f[0] === 0 && f[1] === 0 ? " face" : "";
+  return `<g transform="translate(${f[0]} ${f[1]}) rotate(${f[2]}) scale(${f[3]})"><g class="hat${face}">${hatSVG(hat, color)}</g></g>`;
 }
 
 // Hand-drawn "ink + marker" frog: wobbly ink outline, a marker band of the

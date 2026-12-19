@@ -13,6 +13,10 @@ const HAT_NAMES: Record<string, string> = {
   blonde: 'Cat herder', wild: 'Butler', black: 'Raven', ponytail: 'Welder', pm: 'PM guy',
   helmet: 'Major Tom', hacker: 'Hacker', finance: 'Finance', construction: 'Construction',
   baron: 'Property baron', growler: 'Mr 2:58', garage: 'Man cave', tractor: 'Tractor',
+  fox: 'Silver fox', floor: 'Nailed it', gamer: 'Gamer', brewer: 'Brewer',
+  docs: 'Tech writer', nurse: 'Nurse', golfer: 'Golfer',
+  host: 'Trivia host', producer: 'Producer',
+  teacher: 'Miss Teacher',
 };
 
 const DRAFT_KEY = 'hoppers.frog';

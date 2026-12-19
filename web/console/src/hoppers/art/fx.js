@@ -20,6 +20,7 @@ import { FROG_RIG_CSS } from './frog.js';
   .frogsvg .torso { transform-box: fill-box; transform-origin: 50% 100%; animation: frog-breathe 2.4s ease-in-out infinite; animation-delay: calc(var(--breathe) * -1); }
   .frogsvg .pupils { animation: frog-look 7s ease-in-out infinite; animation-delay: calc(var(--blink) * -1.3); }
   .frogsvg .hat { transform-box: view-box; transform-origin: 0 0; animation: frog-hat 2.4s ease-in-out infinite; animation-delay: calc(var(--breathe) * -1); }
+  .frogsvg .hat.face { animation: none; }
   @keyframes frog-breathe { 0%,100% { transform: scale(1, 1); } 50% { transform: scale(1.035, 0.965); } }
   @keyframes frog-blink { 0%, 92%, 100% { transform: scaleY(1); } 95% { transform: scaleY(2.05); } }
   @keyframes frog-look { 0%,40%,100% { transform: translate(0,0); } 50%,60% { transform: translate(-2px,0); } 70%,80% { transform: translate(2px,-1px); } }

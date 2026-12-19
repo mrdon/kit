@@ -107,6 +107,147 @@ export function lookSVG(hat, color, k) {
         L("M2.6 -15.4 l1 1.4 M12.4 -13.2 l-1.4 0.6 M11.8 -2.4 l-1.2 -0.8 M1.4 -2.8 l1.4 -0.4", 1.4, "#636e72") +
         dot(-10.2, -4.2, 4.2, T) + dot(-10.2, -4.2, 2.2, Y);
     }
+    case "fox": {
+      // silver fox: a short, neatly trimmed silver beard along the jaw with a
+      // matching mustache over the mouth. Drawn in head coordinates (HAT_FIT
+      // puts it at 0,0); the beard's top edge stops just under the mouth line
+      // so the smile still shows.
+      const beard = "M23.4 37.8 C22.4 41 23.2 44.4 25.6 47 Q27 49.8 29.8 49.6 Q31.8 52.4 35 51.4 Q37.6 53.4 40.6 51.8 Q43.6 53 46 50.4 Q49.2 50.6 50.6 47.6 Q54 46.2 53.8 43 C54.6 41.4 54.2 39.8 53.4 38.8 C51 40.6 49 41.6 47 41.9 C39 44 31 43.8 25.4 40.8 Z";
+      const stache = "M22.8 38.6 C23 35.4 26.4 33.4 30.6 34.4 C34.4 33.2 38.8 34.2 41 37.4 C40.4 38.6 38.8 38.8 37.6 38 C35.4 37.4 33 37 30.8 36.8 C28.4 37.6 26 39.2 22.8 38.6 Z";
+      return S(beard, "#c9ced3", { band: "#7d868e", op: 0.95, w: 1.6, bw: 2.2 }) +
+        L("M26.4 42.8 C26.6 44.6 27.4 46.2 28.6 47.4 M30.4 44.2 C30.6 46.2 31.6 48 33 49.2 M35 45 C35.2 47 36 48.8 37.4 50 M39.8 45 C40 47 40.6 48.6 41.6 49.8 M44.4 44.2 C44.8 45.8 45.4 47.2 46.4 48.2 M48.6 42.8 C49.2 44.2 49.8 45.2 50.8 46", 0.9, "#6b747c") +
+        L("M28.2 45.6 C29 47 30 48 31.2 48.6 M37.4 46.6 C38 48.2 38.8 49.4 39.8 50.2 M46.6 43.6 C47.2 44.8 47.8 45.8 48.6 46.6", 1.1, "#ffffff") +
+        S(stache, "#e4e7ea", { band: "#8a939b", op: 0.95, w: 1.5, bw: 1.8 }) +
+        L("M25.6 37 C26.6 36 27.8 35.4 29.2 35.2 M32.6 35.4 C34.6 35.2 36.6 35.8 38.2 37", 0.8, "#6b747c") +
+        L("M26 35.6 C27.4 34.8 28.8 34.6 30 34.8", 1, "#ffffff");
+    }
+    case "floor": {
+      // floor guy: a claw hammer standing on its handle, rubber grip at the
+      // bottom, striking face to the front and the claw curling back.
+      const W = "#c8873f", WD = "#8a5522", M = "#aeb6bd", MD = "#5d666e";
+      return S("M-1.9 0 C-0.6 0.4 0.6 0.4 1.9 0 L1.5 -20.4 L-1.5 -20.4 Z", W, { band: WD, w: 1.6, bw: 1.8 }) +
+        L("M-0.4 -3 C-0.2 -8 -0.6 -13 -0.2 -18", 0.7, WD) +
+        S("M-2.3 0.2 C-0.8 0.8 0.8 0.8 2.3 0.2 L2 -6.6 L-2 -6.6 Z", "#2d3436", { band: "#e67e22", w: 1.5, bw: 1.4 }) +
+        S("M2 -25.8 C7.4 -26.4 11.6 -24.4 13.6 -20 L11.2 -19.6 C10 -21.8 7.6 -23 5 -23 L2 -22.8 Z", M, { band: MD, w: 1.6, bw: 1.8 }) +
+        L("M5.6 -24 C8.4 -23.8 10.8 -22.4 12.2 -20", 0.8, MD) +
+        S("M-10.6 -26.4 L-3 -26.6 L-2.6 -27.6 L2.6 -27.6 L2.8 -18.8 L-2.6 -18.8 L-3 -19.8 L-10.6 -20 Z", M, { band: MD, w: 1.7 }) +
+        S("M-12.2 -27.2 L-10.4 -27.2 L-10.4 -19.2 L-12.2 -19.2 Z", "#d7dde2", { band: false, op: 0.95, w: 1.4 }) +
+        L("M-9 -25 L-4 -25.2 M-1.4 -26.2 L1.2 -26.2", 1.2, "#ffffff");
+    }
+    case "gamer": {
+      // long grey hair: soft waves falling well past the back of the head to
+      // the shoulders, and a side-swept fringe up front. Behind the eyes.
+      const back = "M-5 -13 C6 -13.8 16 -10.8 20.8 -4.8 C23.6 -1 25.8 4 24.6 8.6 C23.6 12.6 26.8 15.6 25.8 19.8 C25 23.4 28.4 26 26.6 29.6 C24.4 31.6 21.6 30.4 20 32 C17.6 33.4 15 31.6 13 32.4 C10.6 33 9.4 30.6 10.8 27.6 C12.6 24 10 20.4 11.6 16.6 C13 13 10.4 10 11 7 C11 4.4 10 2.6 7.6 1.4 C2 0.3 -4 0.1 -8.5 0.6 L-6.5 -6 Z";
+      const front = "M-5.6 -13 C-12.8 -13.2 -19 -9.6 -21 -3.6 C-21.8 -0.8 -21.6 2.4 -20.4 5.2 C-19.4 1.6 -17.6 -0.6 -15.6 -1.4 C-14 -0.2 -12.4 -1.6 -12.2 -3.8 C-9 -5 -6.6 -8 -5.6 -13 Z";
+      return S(back, "#bfc4c9", { band: "#7d868e", op: 0.95, w: 1.7 }) +
+        L("M-2 -9.6 C5 -10.6 12 -9 16.6 -5 M14.4 2 C16 6 13.4 10 15 14 C16.6 18 13.6 22 15.2 26 C16 28 15 30 15 31 M18.4 0 C20.4 5 17.6 9 19.4 14 C21 18.4 18 22.6 19.8 27 C20.4 28.6 20 29.8 20.6 30.6 M22 3 C23.4 7 21.2 11 22.8 15 C24.2 18.6 22 22 23.8 26 C24.2 27.4 24 28.6 24.4 29.6", 1.1, "#5d666e") +
+        S(front, "#dde1e4", { band: "#8a939b", op: 0.95, w: 1.7 }) +
+        L("M-8.4 -11.6 C-13 -11 -16.8 -8.2 -18.6 -4 M-8 -8.6 C-11.6 -7.8 -14.8 -5.8 -16.8 -2.6", 1.1, "#6b747c") +
+        L("M2 -11.4 C7 -11.4 11.5 -10 14.6 -7.6 M22.4 6 C23 10 22.6 14 23.4 18 M16.4 8 C17 12 16.4 16 17.2 20", 1.4, "#ffffff");
+    }
+    case "brewer": {
+      // a wooden beer barrel standing on end: bulging staves, two iron hoops
+      // near each end, a bung on the side and a brass tap out the front.
+      const W = "#b5763a", WD = "#7a4a1e", H = "#4a4f57";
+      const body = "M-8.8 0.2 C-3 1.4 3 1.4 8.8 0.2 C11.6 -7 11.6 -17 8.8 -24.2 C3 -25.4 -3 -25.4 -8.8 -24.2 C-11.6 -17 -11.6 -7 -8.8 0.2 Z";
+      const hoop = (y, k) => `M${-10.2 * k} ${y} C${-3.4 * k} ${y + 1.4} ${3.4 * k} ${y + 1.4} ${10.2 * k} ${y}`;
+      return S(body, W, { band: WD, op: 0.85 }) +
+        L("M-4.6 0.8 C-6.2 -7 -6.2 -17 -4.6 -24.8 M0 1.1 C0 -7 0 -17 0 -25.1 M4.6 0.8 C6.2 -7 6.2 -17 4.6 -24.8", 0.9, WD) +
+        S("M-8.8 -24.2 C-3 -25.4 3 -25.4 8.8 -24.2 C3 -22.8 -3 -22.8 -8.8 -24.2 Z", "#d39a5c", { band: false, op: 0.9, w: 1.3 }) +
+        L(hoop(-3.6, 0.98), 2.4, H) + L(hoop(-6.4, 1.04), 2.4, H) + L(hoop(-18.2, 1.04), 2.4, H) + L(hoop(-21, 0.98), 2.4, H) +
+        L("M-6 -17 C-2 -16.6 2 -16.6 6 -17", 0.6, "#8a9496") +
+        L("M-7.6 -9.6 C-8.2 -12.4 -8.2 -14.8 -7.6 -17", 1.4, "#e8b47a") +
+        dot(5.6, -12.4, 1.4, "#6b3f17") +
+        S("M-10.6 -13.6 L-14.4 -13.6 L-14.4 -11.2 L-10.6 -11.2 Z", "#e0b040", { band: false, op: 0.95, w: 1.2 }) +
+        S("M-15.6 -14.8 L-13.2 -14.8 L-13.2 -9 L-15.6 -9 Z", "#e0b040", { band: false, op: 0.95, w: 1.2 }) +
+        L("M-14.4 -14.8 L-14.4 -17.6 L-12 -17.6", 1.4, "#2d3436");
+    }
+    case "docs": {
+      // tech writer: a dog-eared page of documentation standing on the head,
+      // a heading, body text, a dark code block and a pencil tucked behind it.
+      const page = "M-10.4 0.4 C-4 1.2 4 1.2 10.4 0.4 L10.8 -21.6 L4.6 -28 L-10.8 -27.6 Z";
+      return O("M7.4 -2.4 L15.6 -30.4", "#f6c445", 1.6) +
+        S("M14.6 -30 L16.6 -30.8 L17.8 -34.6 Z", "#f2d2a9", { band: false, op: 0.95, w: 1 }) +
+        S(page, "#ffffff", { band: "#9aa2a9", op: 0.9 }) +
+        S("M4.6 -28 L4.6 -21.8 L10.8 -21.6 Z", "#dfe4e8", { band: false, op: 0.95, w: 1.3 }) +
+        L("M-7.6 -23.6 h8.6", 2, "#3498db") +
+        L("M-7.6 -19.6 h14.6 M-7.6 -16.6 h12 M-7.6 -4.4 h14.6 M-7.6 -1.6 h9", 0.9, "#6b747c") +
+        S("M-8 -13.6 L7.8 -13.6 L7.8 -6.8 L-8 -6.8 Z", "#2d3436", { band: false, op: 0.95, w: 1.1 }) +
+        L("M-5.6 -11.6 l-1.4 1.4 l1.4 1.4 M-2.6 -11.2 h5.4 M-2.6 -8.8 h3.4", 0.8, "#7bed9f");
+    }
+    case "nurse": {
+      // a traditional starched white nurse's cap: folded-back wings up top, a
+      // turned-up band along the brim and a red cross in front.
+      return S("M-13 -9.4 L-16.4 -14.6 L-8 -12.8 Z M13 -9.4 L16.4 -14.6 L8 -12.8 Z", "#e6ebef", { band: "#aab3ba", op: 0.95, w: 1.5, bw: 1.8 }) +
+        S("M-15.6 0.4 L-12.4 -12.6 C-4 -14.2 4 -14.2 12.4 -12.6 L15.6 0.4 C5 -1.4 -5 -1.4 -15.6 0.4 Z", "#ffffff", { band: "#aab3ba", op: 0.9 }) +
+        S("M-15.2 -1.2 L-14.4 -4.8 C-5 -6.4 5 -6.4 14.4 -4.8 L15.2 -1.2 C5 -2.8 -5 -2.8 -15.2 -1.2 Z", "#f2f5f7", { band: false, op: 0.95, w: 1.3 }) +
+        S("M-1.6 -12 h3.2 v2.6 h2.6 v3.2 h-2.6 v2.4 h-3.2 v-2.4 h-2.6 v-3.2 h2.6 Z", "#e74c3c", { band: false, op: 0.95, w: 1 }) +
+        L("M-9.6 -11 C-4 -12 4 -12 9.6 -11", 1.2, "#ffffff");
+    }
+    case "golfer": {
+      // a big driver balanced upright on its grip, the clubhead up top in
+      // profile with its toe pointing back, and a ball sitting up on a tee.
+      return O("M3.4 -6 L10.6 -25.4", "#c3c9ce", 1.6) +
+        O("M1.4 -0.4 L4.2 -8.2", "#2d3436", 2.8) +
+        L("M1.8 -2.6 l1.6 0.6 M2.6 -4.8 l1.6 0.6", 0.7, "#636e72") +
+        S("M9.6 -24.4 C8.6 -29.4 12.4 -33.8 18.4 -33.8 C23.4 -33.8 26 -31 25.4 -27.8 C24.8 -24.8 20.4 -23.4 15 -23.6 C12.6 -23.6 10.8 -23.8 9.6 -24.4 Z", "#2d3436", { band: "#000", op: 0.9 }) +
+        S("M9.6 -24.4 C9.2 -27 9.8 -29.4 11.2 -31.2 L12.4 -24 Z", "#b8c0c8", { band: false, op: 0.9, w: 1 }) +
+        L("M13.4 -31.4 C17 -33 21.4 -32.8 23.8 -30.6", 1.3, "#8a9496") +
+        O("M-12.4 0 L-12.4 -4.6", "#f6c445", 1) +
+        dot(-12.4, -7.2, 2.8, "#ffffff") + dot(-13.2, -8, 0.4, "#b8c0c8") + dot(-11.6, -6.6, 0.4, "#b8c0c8");
+    }
+    case "host": {
+      // trivia host: a handheld stage mic standing on its tail, a silver mesh
+      // ball on a black body with a red on/off band, cord curling off behind.
+      const ball = "M-6.6 -22 C-6.6 -27.4 -3.6 -30.4 0 -30.4 C3.6 -30.4 6.6 -27.4 6.6 -22 Z";
+      return L("M1.2 0 C6 1.4 10.4 -0.4 11.4 -3.6 C12.4 -7 9 -8.6 8.4 -6 C7.8 -3.6 12 -1.6 16.4 -3", 1.4, "#2d3436") +
+        S("M-2.2 0.2 C-0.8 0.6 0.8 0.6 2.2 0.2 L4.4 -20.2 L-4.4 -20.2 Z", "#2d3436", { band: "#000", op: 0.9 }) +
+        S("M-3.6 -13.4 L3.6 -13.4 L3.4 -11.4 L-3.4 -11.4 Z", "#e74c3c", { band: false, op: 0.95, w: 1 }) +
+        S("M-5 -22.2 L5 -22.2 L4.6 -19.8 L-4.6 -19.8 Z", "#b8c0c8", { band: false, op: 0.95, w: 1.3 }) +
+        S(ball, "#c3c9ce", { band: "#7d868e", op: 0.92 }) +
+        L("M-5.4 -25.6 h10.8 M-4 -28.6 h8 M-3 -22.4 C-3.6 -25.4 -3 -28.4 -1.4 -30 M1.4 -22.4 C1.8 -25.4 1.6 -28.4 0.8 -30.2 M4.6 -22.4 C4.8 -24.6 4.4 -26.8 3.4 -28.8", 0.7, "#5d666e") +
+        L("M-4.4 -26.4 C-3.6 -28.4 -2 -29.4 -0.6 -29.6", 1.3, "#ffffff") +
+        L("M-2.4 -17.6 C-2.4 -10 -1.6 -5 -1 -1.8", 1, "#636e72");
+    }
+    case "producer": {
+      // producer: an old-school film reel standing on its edge, five round
+      // cut-outs around the hub, and a strip of film curling off the front.
+      const strip = "M-3.6 -3.4 C-8.4 -2.6 -11.6 -4.6 -13 -8.4 C-14 -11.4 -16.8 -12.4 -19 -11 L-20.6 -14.4 C-16.6 -16.8 -11.8 -15.2 -10 -10.8 C-8.8 -7.8 -6.4 -6.6 -3.6 -7.4 Z";
+      return S(strip, "#3d3d40", { band: "#000", op: 0.92, w: 1.5, bw: 1.8 }) +
+        L("M-5.6 -6.4 v0 M-8.2 -6.2 v0 M-10.6 -8.2 v0 M-12.2 -11.2 v0 M-14.4 -13.6 v0 M-17.2 -14 v0", 1.3, "#f2ede1") +
+        dot(3.4, -13, 12.4, "#4a4f57") + dot(3.4, -13, 10.6, "#6b737c") +
+        '<circle cx="3.40" cy="-19.20" r="2.6" style="fill:#f2ede1;stroke:#1f1a17;stroke-width:1.1"/><circle cx="9.30" cy="-14.92" r="2.6" style="fill:#f2ede1;stroke:#1f1a17;stroke-width:1.1"/><circle cx="7.04" cy="-7.98" r="2.6" style="fill:#f2ede1;stroke:#1f1a17;stroke-width:1.1"/><circle cx="-0.24" cy="-7.98" r="2.6" style="fill:#f2ede1;stroke:#1f1a17;stroke-width:1.1"/><circle cx="-2.50" cy="-14.92" r="2.6" style="fill:#f2ede1;stroke:#1f1a17;stroke-width:1.1"/>' +
+        dot(3.4, -13, 1.8, "#c3c9ce") +
+        L("M-5.4 -20.6 C-3 -23.4 0.6 -24.8 4 -24.6", 1.4, "#b8c0c8");
+    }
+    case "teacher": {
+      // Miss Teacher: curly brown hair with blond highlights, pinned up into
+      // a big curly bun on top of the head, with a loose corkscrew tendril
+      // at the temple and one at the nape. Behind the eyes.
+      const cap = "M-20.6 -0.6 C-24 -3 -23.4 -7 -20.6 -8.4 C-21.8 -12 -18.4 -14.8 -15 -13.6 C-13.4 -17 -8.4 -18.2 -5.2 -16 C-2.4 -18.6 3 -18.6 5.2 -15.8 C8.6 -17.4 13.4 -15.6 14 -12.4 C18 -12.4 20.8 -9.4 20 -6.2 C23.8 -4.8 24.2 -0.6 22 1.6 C21.6 3.6 19.4 4.2 17.8 3 C15.8 1.4 13 0.4 9.4 -0.2 C3 -1.4 -3.6 -1.4 -8.6 -0.8 C-10.6 -3 -14.4 -3 -15.8 -0.8 C-17.4 -2 -19.6 -1.8 -20.6 -0.6 Z";
+      // the bun: a scalloped ball of curls
+      const bx = 4, by = -21.6, br = 8.2, n = 11;
+      let bun = "";
+      for (let i = 0; i < n; i++) {
+        const a0 = (i / n) * Math.PI * 2, a1 = ((i + 1) / n) * Math.PI * 2, am = (a0 + a1) / 2;
+        const p = (a, k) => `${(bx + k * Math.cos(a)).toFixed(2)} ${(by + k * Math.sin(a)).toFixed(2)}`;
+        bun += (i ? " " : `M${p(a0, br)}`) + ` Q${p(am, br * 1.32)} ${p(a1, br)}`;
+      }
+      bun += " Z";
+      // a loose open curl: a little more than three-quarters of a loop
+      const loop = ([x, y, r], c, w) => L(`M${x - r} ${y + r * 0.3} A${r} ${r} 0 1 1 ${x + r * 0.2} ${y + r}`, w, c);
+      const spring = (x, y) => `M${x} ${y} c-2.4 0.8 -2.4 3.2 0 3.4 c2.4 0.2 2.4 2.8 0 3.2`;
+      const dark = [[-17.4, -7, 2.6], [-11, -10.6, 2.8], [-3.4, -12.4, 2.6], [11, -10, 2.6], [17, -5.6, 2.4],
+        [-12.4, -5.2, 2.4], [-4.4, -7, 2.6], [3.6, -6.8, 2.6], [11, -4.6, 2.4], [17.6, -1.4, 2],
+        [0, -24.6, 2.8], [7.6, -25, 2.6], [-0.8, -18, 2.6], [7.8, -18, 2.6], [4, -29.2, 2]];
+      const blond = [[-7.6, -9.6, 2.2], [5.4, -10.4, 2], [0, -4, 2], [3.8, -21.4, 2.4], [10.4, -21.6, 2], [-2.6, -21.6, 2]];
+      return O(spring(-20.6, -1.6), "#94582c", 1.6) + O(spring(20.6, 1.4), "#94582c", 1.6) +
+        S(cap, "#94582c", { band: "#5a3214", op: 0.92, w: 1.7 }) +
+        S(bun, "#94582c", { band: "#5a3214", op: 0.92, w: 1.7 }) +
+        dark.map((c) => loop(c, "#4a2410", 1.1)).join("") +
+        blond.map((c) => loop(c, "#e2b45c", 1.7)).join("") +
+        L("M-12.6 -12 C-10.4 -13.8 -8 -13.8 -6.2 -12.8 M-1.4 -27.6 C0.6 -29.6 3.4 -30.4 5.8 -30", 1.2, "#fff1c4");
+    }
     default:
       return "";
   }
