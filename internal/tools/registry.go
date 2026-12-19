@@ -124,6 +124,11 @@ type ExecContext struct {
 	// instead of as a user; User is nil.
 	Device *models.Actor
 
+	// SubjectUserID is the person a named agent's run is about, if any.
+	// Caller() carries it so the memory tools can reach that agent's
+	// memory about that person and nobody else's.
+	SubjectUserID *uuid.UUID
+
 	// GateRoleScopes scopes any approval card minted in this run to these
 	// roles instead of the whole tenant. A named agent's run sets it to the
 	// role that owns its task, so only that team sees (and can approve)
@@ -153,6 +158,9 @@ func (ec *ExecContext) Caller() *services.Caller {
 	}
 	cr, _ := services.NewRoleService(ec.Pool).ResolveCallerRoles(ec.Ctx, ec.Tenant, ec.User.ID)
 	caller := services.NewUserCaller(ec.Tenant, ec.User, cr)
+	if caller.AgentUser {
+		caller.SubjectUserID = ec.SubjectUserID
+	}
 	if ec.TaskID != nil {
 		// A scheduled job acts as its owner, but says so: the agent
 		// caller keeps the owner's authority and adds the job's name.

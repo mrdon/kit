@@ -254,6 +254,9 @@ func (a *AgentsApp) buildRunInput(ctx context.Context, rc *runCtx, modelID strin
 			// Skip has to wake this run just as an Approve does.
 			GateRoleScopes:   []string{roleName},
 			GateResumeOnSkip: true,
+			// The subject, when the run has one, is what opens the
+			// agent's memory about that person.
+			SubjectUserID: rc.run.OnBehalfOf,
 		},
 		SystemSuffix:  a.runSystemSuffix(ctx, rc, hasThread),
 		Model:         modelID,

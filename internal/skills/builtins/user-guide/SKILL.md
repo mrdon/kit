@@ -85,7 +85,17 @@ Kit remembers important facts from conversations. These are short-lived, context
 
 > "Remember that our holiday hours start December 20th."
 
-Use `search_memories` to find previously saved facts, or `forget_memory` to remove one.
+Use `search_memories` to find previously saved facts (leave the query out to list them), `get_memory` to read one in full, or `forget_memory` to remove one. You can forget your own memories; shared ones (workspace or role) take an admin.
+
+A memory lives in one place: just you (`user`), a role, the whole workspace (`tenant`), or with one of your agents. A memory can have a short name and description, a kind (fact, feedback or reference) and an end date after which Kit stops using it.
+
+**Standing instructions.** Tell Kit how things should go from now on and it keeps it:
+
+> "From now on, never put prices in social posts."
+
+Kit says the rule back to you, asks who it is for (you, a team, everyone, or one agent) and whether it has an end date, and saves it. If it clashes with an instruction that is already there, Kit shows you the old one and asks whether to replace it. Standing instructions are always in front of Kit and of the agents they apply to.
+
+**What agents remember about you.** An agent that works on your behalf (your mailbox, say) keeps its notes about you separate: only that agent sees them, only when it is working for you, and you. Ask "what do you remember about me?" to list them, and tell Kit to change or forget any of them. Nobody else, admins included, can read them.
 
 ## Tasks
 

@@ -219,6 +219,7 @@ func (a *Agent) buildExecContext(ctx context.Context, in RunInput) *tools.ExecCo
 	}
 	ec.GateRoleScopes = in.Job.GateRoleScopes
 	ec.GateResumeOnSkip = in.Job.GateResumeOnSkip
+	ec.SubjectUserID = in.Job.SubjectUserID
 	return ec
 }
 
@@ -238,11 +239,11 @@ func (a *Agent) buildSystemPrompt(ctx context.Context, in RunInput) []anthropic.
 	var systemText string
 	switch {
 	case in.WidgetMode:
-		systemText = BuildWidgetSystemPrompt(ctx, a.pool, in.Tenant)
+		systemText = BuildWidgetSystemPrompt(ctx, a.pool, in.Tenant, in.UserText)
 	case in.Device != nil:
-		systemText = BuildDeviceSystemPrompt(ctx, a.pool, in.Tenant, in.Device)
+		systemText = BuildDeviceSystemPrompt(ctx, a.pool, in.Tenant, in.Device, in.UserText)
 	default:
-		systemText = BuildSystemPrompt(ctx, a.pool, a.baseURL, in.Tenant, in.User, in.Job)
+		systemText = BuildSystemPromptFor(ctx, a.pool, a.baseURL, in.Tenant, in.User, in.Job, in.UserText)
 	}
 	if in.SystemSuffix != "" {
 		systemText += "\n\n" + in.SystemSuffix

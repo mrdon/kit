@@ -100,7 +100,7 @@ func TestAcceptance_AgentCreatedOverMCPCommentsOnAndCompletesItsTask(t *testing.
 	if len(calls) != 2 {
 		t.Fatalf("model calls = %d, want 2 (finish_task_run must end the run)", len(calls))
 	}
-	wantTools := []string{"add_task_comment", toolFinishTaskRun, "load_skill", "load_skill_file"}
+	wantTools := []string{"add_task_comment", toolFinishTaskRun, "get_memory", "load_skill", "load_skill_file"}
 	slices.Sort(wantTools)
 	if got := offered(calls[0]); !slices.Equal(got, wantTools) {
 		t.Errorf("tools offered = %v, want exactly %v", got, wantTools)

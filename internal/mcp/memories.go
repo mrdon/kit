@@ -2,9 +2,7 @@ package mcp
 
 import (
 	"context"
-	"errors"
-	"fmt"
-	"strings"
+	"encoding/json"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -12,66 +10,42 @@ import (
 	mcpserver "github.com/mark3labs/mcp-go/server"
 
 	"github.com/mrdon/kit/internal/mcpauth"
-	"github.com/mrdon/kit/internal/models"
 	"github.com/mrdon/kit/internal/services"
 )
 
+// memoryMCPHandler is the MCP side of a memory tool: parse, hand to the
+// shared service runner, wrap its text. internal/tools/memories.go is the
+// agent-loop side and does the same.
 func memoryMCPHandler(name string, _ *pgxpool.Pool, svc *services.Services) mcpserver.ToolHandlerFunc {
-	switch name {
-	case "save_memory":
-		return mcpauth.WithCaller(func(ctx context.Context, req mcp.CallToolRequest, caller *services.Caller) (*mcp.CallToolResult, error) {
-			content, _ := req.RequireString("content")
-			scope := req.GetString("scope", "tenant")
-			key := req.GetString("key", "")
-			// uuid.Nil is intentional — MCP calls have no session to attribute
-			// the memory to. Agent-side save_memory passes ec.Session.ID because
-			// that path always runs inside a session.
-			if err := svc.Memories.Save(ctx, caller, content, scope, key, uuid.Nil); err != nil {
-				return nil, err
-			}
-			return mcp.NewToolResultText("Got it, I'll remember that."), nil
-		})
-	case "search_memories":
-		return mcpauth.WithCaller(func(ctx context.Context, req mcp.CallToolRequest, caller *services.Caller) (*mcp.CallToolResult, error) {
-			query, _ := req.RequireString("query")
-			results, err := svc.Memories.Search(ctx, caller, query)
-			if err != nil {
-				return nil, err
-			}
-			if len(results) == 0 {
-				return mcp.NewToolResultText("No relevant memories found."), nil
-			}
-			var b strings.Builder
-			for _, m := range results {
-				fmt.Fprintf(&b, "- [%s] %s\n", m.ID, m.Content)
-			}
-			return mcp.NewToolResultText(b.String()), nil
-		})
-	case "get_memory":
-		return mcpauth.WithCaller(func(ctx context.Context, req mcp.CallToolRequest, caller *services.Caller) (*mcp.CallToolResult, error) {
-			key, _ := req.RequireString("key")
-			m, err := svc.Memories.GetByKey(ctx, caller, key)
-			if errors.Is(err, models.ErrMemoryNotFound) {
-				return mcp.NewToolResultText(fmt.Sprintf("No memory stored under key %q.", key)), nil
-			}
-			if err != nil {
-				return nil, err
-			}
-			return mcp.NewToolResultText(fmt.Sprintf("[%s] %s", m.ID, m.Content)), nil
-		})
-	case "forget_memory":
-		return mcpauth.WithCaller(func(ctx context.Context, req mcp.CallToolRequest, caller *services.Caller) (*mcp.CallToolResult, error) {
-			idStr, _ := req.RequireString("memory_id")
-			memoryID, err := uuid.Parse(idStr)
-			if err != nil {
-				return mcp.NewToolResultError("Invalid memory ID."), nil
-			}
-			if err := svc.Memories.Forget(ctx, caller, memoryID); err != nil {
-				return nil, err
-			}
-			return mcp.NewToolResultText("Memory forgotten."), nil
-		})
-	default:
+	known := false
+	for _, meta := range services.MemoryTools {
+		known = known || meta.Name == name
+	}
+	if !known {
 		return nil
 	}
+	return mcpauth.WithCaller(func(ctx context.Context, req mcp.CallToolRequest, caller *services.Caller) (*mcp.CallToolResult, error) {
+		raw, err := json.Marshal(req.GetArguments())
+		if err != nil {
+			return mcp.NewToolResultError("Invalid arguments."), nil
+		}
+		args, err := services.ParseMemoryToolArgs(raw)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		if name == "save_memory" && args.Scope == "" && args.MemoryID == "" {
+			// MCP has always defaulted a save to the whole workspace; the
+			// agent loop defaults to the user. Kept as it was.
+			args.Scope = "tenant"
+		}
+		// uuid.Nil: an MCP call has no session to attribute a memory to.
+		out, err := svc.Memories.RunMemoryTool(ctx, caller, name, args, uuid.Nil)
+		if err != nil {
+			if services.IsMemoryToolRefusal(err) {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			return nil, err
+		}
+		return mcp.NewToolResultText(out), nil
+	})
 }

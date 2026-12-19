@@ -113,11 +113,13 @@ func isGrantable(name string) bool {
 }
 
 // alwaysTools are what every agent run can call without a grant: reading
-// a skill, and ending the run. Deliberately not models.InfrastructureTools,
+// a skill, opening a memory its prompt index lists (the index is in every
+// run, and is only names; the SQL behind get_memory keeps it to the run's
+// own scopes), and ending the run. Deliberately not models.InfrastructureTools,
 // which also holds resolve_decision and revise_decision_option: those are
 // how a person signs off, and an agent holding them could rewrite or
 // answer someone else's approval card.
-var alwaysTools = []string{"load_skill", "load_skill_file", toolFinishTaskRun}
+var alwaysTools = []string{"load_skill", "load_skill_file", "get_memory", toolFinishTaskRun}
 
 // effectiveTools is what an agent with these grants may call in a run:
 // the grants plus alwaysTools.

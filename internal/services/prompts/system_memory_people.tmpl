@@ -1,0 +1,12 @@
+{{- if .Instructions -}}
+## Standing Instructions
+
+People here gave these earlier and they still apply. Follow them without being asked again. If one seems wrong for the case in front of you, say so rather than quietly ignoring it.
+{{ range .Instructions }}- {{ . }}
+{{ end }}
+{{ end -}}
+{{- if .Facts -}}
+## Remembered Facts
+{{ range .Facts }}- {{ . }}
+{{ end }}
+{{- end -}}
