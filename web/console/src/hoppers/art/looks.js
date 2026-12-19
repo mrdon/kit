@@ -271,6 +271,34 @@ export function lookSVG(hat, color, k) {
         S("M4 -18.6 C5.6 -19.4 7.4 -19.4 9 -18.6 L9 -14.4 C7.4 -13.6 5.6 -13.6 4 -14.4 Z", R, { band: RD, op: 0.95, w: 1.5, bw: 1.6 }) +
         L("M5.4 -17.8 L5.4 -15.2", 1, "#ffffff");
     }
+    case "lumberjill": {
+      // lumberjill: a red-and-black buffalo-plaid trapper hat with a cream
+      // fleece brim, over a long blonde braid down the back.
+      const R = "#e03a2c", B = "#1f1a17";
+      const cx = 0, cy = -1, rx = 14.4, ry = 16.4;
+      const top = (x) => cy - ry * Math.sqrt(Math.max(0, 1 - ((x - cx) / rx) ** 2));
+      const half = (y) => rx * Math.sqrt(Math.max(0, 1 - ((y - cy) / ry) ** 2));
+      let check = "";
+      for (let x = -12; x < 12; x += 8) {
+        const t = Math.max(top(x), top(x + 4));
+        check += `M${x} ${t.toFixed(1)} L${x + 4} ${t.toFixed(1)} L${x + 4} -1 L${x} -1 Z `;
+      }
+      for (let y = -14; y < -2; y += 8) {
+        const h = Math.min(half(y), half(y + 4));
+        check += `M${(-h).toFixed(1)} ${y} L${h.toFixed(1)} ${y} L${h.toFixed(1)} ${y + 4} L${(-h).toFixed(1)} ${y + 4} Z `;
+      }
+      const dome = "M-14.4 -1 C-15.4 -11 -9 -17.4 0 -17.4 C9 -17.4 15.4 -11 14.4 -1 Z";
+      let braid = "";
+      for (let i = 0; i < 6; i++) braid += S(`M${19 + i * 0.9} ${-1 + i * 4.6} C${23 + i * 0.9} ${-1.4 + i * 4.6} ${24.4 + i * 0.9} ${2.4 + i * 4.6} ${21.6 + i * 0.9} ${4.4 + i * 4.6} C${19 + i * 0.9} ${5 + i * 4.6} ${17 + i * 0.9} ${2 + i * 4.6} ${19 + i * 0.9} ${-1 + i * 4.6} Z`, "#f2c14e", { band: "#b8862a", op: 0.95, w: 1.4, bw: 1.6 });
+      return braid +
+        S("M22.4 26.6 C24.6 26.2 25.8 27.4 25.2 28.8 C24.4 30 22.6 30 22 28.6 Z", "#d63031", { band: false, op: 0.95, w: 1.2 }) +
+        S(dome, R, { band: "#8e1f14", op: 0.95 }) +
+        `<path d="${check}" style="${st({ fill: B, "fill-opacity": 0.55, stroke: "none" })}"/>` +
+        L(dome, 1.9) +
+        S("M-16 -3.6 C-6 -5.2 6 -5.2 16 -3.6 L15.6 1.6 C6 0.2 -6 0.2 -15.6 1.6 Z", "#f2e6cf", { band: "#c9b48e", op: 0.95, w: 1.7 }) +
+        L("M-12 -2.6 l1 2.2 M-7 -3.4 l0.8 2.4 M-2 -3.8 l0.6 2.6 M3 -3.8 l0.4 2.6 M8 -3.4 l0.2 2.4 M12.6 -2.8 l0 2.2", 0.8, "#c9b48e") +
+        L("M-9 -13.4 C-6 -15.6 -2.6 -16.6 1 -16.6", 1.3, "#ffffff99");
+    }
     default:
       return "";
   }
