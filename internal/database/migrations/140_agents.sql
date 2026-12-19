@@ -83,7 +83,13 @@ CREATE TABLE agent_runs (
     -- Stamped each time the run halts on an approval card; the expiry
     -- sweep measures the 7 days from here.
     waiting_since      TIMESTAMPTZ,
-    finished_at        TIMESTAMPTZ
+    finished_at        TIMESTAMPTZ,
+    -- A wake (a comment, a reassignment) that arrived while this run held
+    -- the task's one live slot. Cleared when the run next starts a stretch,
+    -- because it reads the task then; otherwise a follow-up run is queued
+    -- when this one ends.
+    wake_requested_at  TIMESTAMPTZ,
+    wake_requested_by  UUID REFERENCES users(id) ON DELETE SET NULL
 );
 CREATE INDEX agent_runs_agent ON agent_runs (tenant_id, agent_user_id, created_at DESC);
 CREATE INDEX agent_runs_job ON agent_runs (tenant_id, job_id);

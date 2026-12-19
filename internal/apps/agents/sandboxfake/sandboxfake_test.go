@@ -1,4 +1,4 @@
-package agents
+package sandboxfake
 
 import (
 	"context"
@@ -12,14 +12,15 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/mrdon/kit/internal/apps/agents"
 )
 
-func TestFakeSandbox_SessionLifecycle(t *testing.T) {
+func TestSandbox_SessionLifecycle(t *testing.T) {
 	ctx := context.Background()
-	fake := NewFakeSandbox(t.TempDir())
-	var _ Sandbox = fake
+	fake := New(t)
 
-	req := SandboxOpenRequest{TenantID: uuid.New(), RunID: uuid.New(), TTL: time.Minute}
+	req := agents.SandboxOpenRequest{TenantID: uuid.New(), RunID: uuid.New(), TTL: time.Minute}
 	s, err := fake.Open(ctx, req)
 	if err != nil {
 		t.Fatalf("open: %v", err)
@@ -64,7 +65,7 @@ func TestFakeSandbox_SessionLifecycle(t *testing.T) {
 		t.Fatalf("ChangedFiles: %v", err)
 	}
 	sum := sha256.Sum256([]byte("hello"))
-	want := map[string]SandboxFile{
+	want := map[string]agents.SandboxFile{
 		"keep/a.txt":     {Path: "keep/a.txt", SHA256: hex.EncodeToString(sum[:]), Size: 5},
 		"keep/link":      {Path: "keep/link", Symlink: true},
 		"keep/sub/b.txt": {Path: "keep/sub/b.txt", Size: 5},
@@ -90,7 +91,7 @@ func TestFakeSandbox_SessionLifecycle(t *testing.T) {
 	}
 
 	// Close wipes the workspace, is safe twice, and ends the session.
-	dir := filepath.Join(fake.Root, s.ID())
+	dir := filepath.Join(fake.Root(), s.ID())
 	if err := s.Close(ctx); err != nil {
 		t.Fatalf("close: %v", err)
 	}
@@ -108,16 +109,16 @@ func TestFakeSandbox_SessionLifecycle(t *testing.T) {
 	}
 }
 
-func TestFakeSandbox_RejectsEscapingPathsTimesOutAndGoesOffline(t *testing.T) {
+func TestSandbox_RejectsEscapingPathsTimesOutAndGoesOffline(t *testing.T) {
 	ctx := context.Background()
-	fake := NewFakeSandbox(t.TempDir())
-	s, err := fake.Open(ctx, SandboxOpenRequest{})
+	fake := New(t)
+	s, err := fake.Open(ctx, agents.SandboxOpenRequest{})
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
 	defer func() { _ = s.Close(ctx) }()
 
-	outside := filepath.Join(fake.Root, "outside.txt")
+	outside := filepath.Join(fake.Root(), "outside.txt")
 	if err := os.WriteFile(outside, []byte("secret"), 0o600); err != nil {
 		t.Fatalf("seeding: %v", err)
 	}
@@ -146,7 +147,7 @@ func TestFakeSandbox_RejectsEscapingPathsTimesOutAndGoesOffline(t *testing.T) {
 	}
 
 	fake.Offline = true
-	if _, err := fake.Open(ctx, SandboxOpenRequest{}); !errors.Is(err, ErrNoRunner) {
-		t.Errorf("offline Open: err = %v, want ErrNoRunner", err)
+	if _, err := fake.Open(ctx, agents.SandboxOpenRequest{}); !errors.Is(err, agents.ErrNoRunner) {
+		t.Errorf("offline Open: err = %v, want agents.ErrNoRunner", err)
 	}
 }

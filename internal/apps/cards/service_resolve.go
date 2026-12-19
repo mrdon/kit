@@ -129,6 +129,28 @@ func (s *CardService) resolvableCard(ctx context.Context, c *services.Caller, ca
 	return card, nil
 }
 
+// queuePromptJob queues an option's prompt as a run-once job owned by the
+// person who answered, reporting to their DM.
+func queuePromptJob(ctx context.Context, tx pgx.Tx, c *services.Caller, prompt string, dm DMOpener) (*uuid.UUID, error) {
+	dmChannel, err := dm.OpenConversation(ctx, c.Identity)
+	if err != nil {
+		return nil, fmt.Errorf("opening DM channel: %w", err)
+	}
+	now := time.Now()
+	roleID, userID := pickTaskScope(c)
+	job, err := models.CreateJobTx(
+		ctx, tx,
+		c.TenantID, c.UserID,
+		prompt, "", "UTC", dmChannel, "", nil,
+		true, &now,
+		roleID, userID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("queuing agent job: %w", err)
+	}
+	return &job.ID, nil
+}
+
 // resolvePromptOnly finishes Branch C (prompt-only) inside the caller's
 // open Transaction 1, which it commits. It is the prompt-side counterpart
 // of runResolveTool.
@@ -141,6 +163,10 @@ func (s *CardService) resolvePromptOnly(
 	// in one go, no intermediate resolving state.
 	var jobID *uuid.UUID
 	resumed := false
+	// A card an agent drafted never queues work as the person answering
+	// it: the option's prompt is the agent's text, and it would run with
+	// the approver's rights. The answer goes to the agent's task instead.
+	drafted := s.draftedByAgent(ctx, c.TenantID, locked)
 	if hasPrompt && locked.Decision != nil && locked.Decision.OriginJobID != nil && locked.Decision.OriginSessionID != nil {
 		originTaskID := *locked.Decision.OriginJobID
 		originSessionID := *locked.Decision.OriginSessionID
@@ -159,24 +185,12 @@ func (s *CardService) resolvePromptOnly(
 		jobID = &originTaskID
 		resumed = true
 	}
-	if hasPrompt && !resumed {
-		dmChannel, err := dm.OpenConversation(ctx, c.Identity)
+	if hasPrompt && !resumed && drafted == nil {
+		id, err := queuePromptJob(ctx, tx, c, opt.Prompt, dm)
 		if err != nil {
-			return nil, fmt.Errorf("opening DM channel: %w", err)
+			return nil, err
 		}
-		now := time.Now()
-		roleID, userID := pickTaskScope(c)
-		job, err := models.CreateJobTx(
-			ctx, tx,
-			c.TenantID, c.UserID,
-			opt.Prompt, "", "UTC", dmChannel, "", nil,
-			true, &now,
-			roleID, userID,
-		)
-		if err != nil {
-			return nil, fmt.Errorf("queuing agent job: %w", err)
-		}
-		jobID = &job.ID
+		jobID = id
 	}
 
 	if err := finishResolveDecision(ctx, tx, c.TenantID, cardID, c.UserID, opt.OptionID, jobID); err != nil {
@@ -189,6 +203,7 @@ func (s *CardService) resolvePromptOnly(
 	if resumed && s.kicker != nil {
 		s.kicker.Kick()
 	}
+	s.tellAgentTask(ctx, c, drafted, locked, opt, "")
 	return s.Get(ctx, c, cardID)
 }
 
@@ -271,7 +286,10 @@ func (s *CardService) runResolveTool(
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	jobID, resumed, err := s.queueToolFollowupTx(ctx, tx, c, cardID, opt, locked, output, hasPrompt, dm)
+	// See resolvePromptOnly: a card an agent drafted queues nothing as
+	// the approver.
+	drafted := s.draftedByAgent(ctx, c.TenantID, locked)
+	jobID, resumed, err := s.queueToolFollowupTx(ctx, tx, c, cardID, opt, locked, output, hasPrompt && drafted == nil, dm)
 	if err != nil {
 		return nil, err
 	}
@@ -285,6 +303,7 @@ func (s *CardService) runResolveTool(
 	if resumed && s.kicker != nil {
 		s.kicker.Kick()
 	}
+	s.tellAgentTask(ctx, c, drafted, locked, opt, output)
 	return s.Get(ctx, c, cardID)
 }
 
@@ -312,7 +331,7 @@ func (s *CardService) preflightResolveTool(
 	if locked.Decision != nil && locked.Decision.OriginJobID != nil {
 		job, err := models.GetJob(ctx, s.pool, c.TenantID, *locked.Decision.OriginJobID)
 		if err == nil && job != nil {
-			if policy, perr := models.ParseConfigPolicy(job.Config); perr == nil && !policy.IsAllowed(opt.ToolName) {
+			if policy, perr := models.ParseConfigPolicy(job.Config); perr == nil && !jobPermits(job, policy, opt.ToolName) {
 				msg := fmt.Sprintf("job policy no longer permits %q", opt.ToolName)
 				s.abortResolving(ctx, c.TenantID, cardID, msg)
 				return errors.New(msg)
@@ -320,6 +339,18 @@ func (s *CardService) preflightResolveTool(
 		}
 	}
 	return nil
+}
+
+// jobPermits is the resume-path policy check. For a named agent's run it
+// is strict: the only tools a card from that run may call are the ones the
+// agent holds that need approval, as its policy stands now (a revoked
+// grant rewrites it). Policy.IsAllowed would also pass every
+// infrastructure tool, and a nil policy would pass everything.
+func jobPermits(job *models.Job, policy *models.Policy, tool string) bool {
+	if job.JobType == models.JobTypeAgentTask {
+		return policy.ForcesGate(tool)
+	}
+	return policy.IsAllowed(tool)
 }
 
 // queueToolFollowupTx is the follow-up half of Transaction 2: resume the

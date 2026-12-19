@@ -175,6 +175,12 @@ func (s *CardService) ReviseDecisionOption(
 	ctx context.Context, c *services.Caller, cardID uuid.UUID, optionID string,
 	newToolArguments *json.RawMessage, newPrompt *string,
 ) (*DecisionOption, error) {
+	// What is on a card is what a person approves. An agent that could
+	// rewrite an option could point someone else's approval at its own
+	// arguments, or hang a prompt on it that then runs as the approver.
+	if c.AgentUser {
+		return nil, ErrAgentCannotEdit
+	}
 	// Visibility / write check. Uses the full Get path so non-admin
 	// callers can only revise cards their scopes allow.
 	existing, err := s.Get(ctx, c, cardID)

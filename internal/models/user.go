@@ -238,14 +238,22 @@ func EnsureUserBySlackID(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.
 	return hydrateUser(ctx, pool, u), nil
 }
 
+// notDeletedAgent filters a users query to leave out named agents that
+// have been deleted. Their users row stays, so what they wrote keeps an
+// author, but they should not turn up anywhere a person picks from the
+// workspace's users.
+const notDeletedAgent = `NOT EXISTS (
+	SELECT 1 FROM agent_profiles ap
+	WHERE ap.tenant_id = users.tenant_id AND ap.user_id = users.id AND ap.deleted_at IS NOT NULL)`
+
 // SearchUsers finds users matching a query within a tenant.
 // The query is matched case-insensitively against display_name and slack_user_id.
-// An empty query returns all users.
+// An empty query returns all users. Deleted agents are left out.
 func SearchUsers(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID, query string) ([]User, error) {
 	rows, err := pool.Query(ctx, `
 		SELECT id, tenant_id, slack_user_id, display_name, timezone, created_at, is_agent
 		FROM users
-		WHERE tenant_id = $1
+		WHERE tenant_id = $1 AND `+notDeletedAgent+`
 		  AND ($2 = ''
 		       OR display_name ILIKE '%' || $2 || '%'
 		       OR slack_user_id ILIKE '%' || $2 || '%')
@@ -320,7 +328,7 @@ func ResolveUserRef(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID,
 func ListUsersByTenant(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID) ([]User, error) {
 	rows, err := pool.Query(ctx, `
 		SELECT id, tenant_id, slack_user_id, display_name, timezone, created_at, is_agent
-		FROM users WHERE tenant_id = $1
+		FROM users WHERE tenant_id = $1 AND `+notDeletedAgent+`
 	`, tenantID)
 	if err != nil {
 		return nil, fmt.Errorf("listing users: %w", err)

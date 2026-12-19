@@ -48,7 +48,7 @@ var agentTools = []services.ToolMeta{
 			"description":       services.Field("string", "New charter. Replaces the old one."),
 			"model":             services.Field("string", "New model, as provider:model."),
 			"icon_emoji":        services.Field("string", "New emoji."),
-			"enabled":           services.Field("boolean", "false stops it taking new work; runs already going finish."),
+			"enabled":           services.Field("boolean", "false stops it taking new work and cancels its pending approval cards; a run waiting on one ends. A run that is mid-turn finishes."),
 			"max_turns_per_run": services.Field("integer", "Model round trips allowed in one run."),
 			"max_runs_per_task": services.Field("integer", "Runs allowed on one task."),
 			"daily_budget_usd":  services.Field("number", "Estimated spend allowed per day."),
@@ -57,7 +57,7 @@ var agentTools = []services.ToolMeta{
 	},
 	{
 		Name:        "delete_agent",
-		Description: "Retire an agent. It stops taking work and loses its roles and tools; what it already wrote stays, and its name can be reused.",
+		Description: "Retire an agent. Its runs end, its pending approval cards are cancelled, and it loses its roles and tools; what it already wrote stays, and its name can be reused.",
 		Schema: services.PropsReq(map[string]any{
 			"agent": services.Field("string", agentRefDesc),
 		}, "agent"),
@@ -75,7 +75,7 @@ var agentTools = []services.ToolMeta{
 	},
 	{
 		Name:        "revoke_agent_tool",
-		Description: "Take a tool away from an agent.",
+		Description: "Take a tool away from an agent, effective at once: pending approval cards that would call it are cancelled, and a run waiting on one ends.",
 		Schema: services.PropsReq(map[string]any{
 			"agent": services.Field("string", agentRefDesc),
 			"tool":  services.Field("string", "Tool name to revoke."),

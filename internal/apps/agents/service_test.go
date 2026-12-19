@@ -142,13 +142,11 @@ func TestEffectiveToolsAndCompiledPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EffectiveTools: %v", err)
 	}
-	want := []string{"list_tasks", "add_task_comment", "post_to_channel", "send_email", toolFinishTaskRun}
-	for name := range models.InfrastructureTools {
-		want = append(want, name)
-	}
+	want := []string{"list_tasks", "add_task_comment", "post_to_channel", "send_email",
+		toolFinishTaskRun, "load_skill", "load_skill_file"}
 	slices.Sort(want)
 	if !slices.Equal(eff, want) {
-		t.Errorf("EffectiveTools = %v\nwant grants + infrastructure + finish_task_run = %v", eff, want)
+		t.Errorf("EffectiveTools = %v\nwant grants + load_skill + load_skill_file + finish_task_run = %v", eff, want)
 	}
 
 	p := compilePolicy(a.Granted, false)
@@ -158,22 +156,24 @@ func TestEffectiveToolsAndCompiledPolicy(t *testing.T) {
 	if !slices.Equal(p.ForceGate, []string{"post_to_channel", "send_email"}) {
 		t.Errorf("ForceGate = %v, want exactly the granted external tools", p.ForceGate)
 	}
-	if p.IsAllowed("list_calendars") || p.IsAllowed(toolReplyInThread) {
-		t.Error("a tool that was not granted must not be allowed")
+	for _, name := range []string{"list_calendars", toolReplyInThread, "resolve_decision", "revise_decision_option", "update_decision"} {
+		if slices.Contains(*p.AllowedTools, name) {
+			t.Errorf("%s was not granted and must not be in the allowed tools", name)
+		}
 	}
 	if !slices.Equal(a.NeedsApproval, p.ForceGate) {
 		t.Errorf("get_agent should report the same approval set: %v", a.NeedsApproval)
 	}
 
 	threaded := compilePolicy(a.Granted, true)
-	if !threaded.IsAllowed(toolReplyInThread) || threaded.ForcesGate(toolReplyInThread) {
+	if !slices.Contains(*threaded.AllowedTools, toolReplyInThread) || threaded.ForcesGate(toolReplyInThread) {
 		t.Error("a task with an origin thread allows reply_in_thread, ungated")
 	}
 
 	// No grants at all still compiles to a restriction, never to "anything".
 	none := compilePolicy(nil, false)
-	if none.AllowedTools == nil || none.IsAllowed("list_tasks") || !none.IsAllowed(toolFinishTaskRun) {
-		t.Errorf("an agent with no grants gets only infrastructure and finish: %v", none.AllowedTools)
+	if none.AllowedTools == nil || !slices.Equal(*none.AllowedTools, []string{toolFinishTaskRun, "load_skill", "load_skill_file"}) {
+		t.Errorf("an agent with no grants gets only load_skill, load_skill_file and finish_task_run: %v", none.AllowedTools)
 	}
 }
 
@@ -197,7 +197,7 @@ func TestCatalog_EffectsAgreeWithGatePolicies(t *testing.T) {
 			t.Errorf("%s (%s): ForceGate = %v", name, effect, gated)
 		}
 	}
-	for _, name := range []string{"post_to_channel", "dm_user", "send_email"} {
+	for _, name := range []string{"post_to_channel", "dm_user", "send_email", "web_fetch"} {
 		if e, ok := ToolEffect(name); !ok || e != services.EffectExternal {
 			t.Errorf("%s should be classified external, got %q (classified=%v)", name, e, ok)
 		}

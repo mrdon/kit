@@ -17,6 +17,7 @@ import (
 
 	"github.com/mrdon/kit/internal/agent"
 	"github.com/mrdon/kit/internal/apps"
+	"github.com/mrdon/kit/internal/apps/cards"
 	"github.com/mrdon/kit/internal/apps/task"
 	"github.com/mrdon/kit/internal/crypto"
 	"github.com/mrdon/kit/internal/models"
@@ -82,6 +83,7 @@ func (a *AgentsApp) Init(pool *pgxpool.Pool) {
 		CheckAssign: a.svc.checkAssign,
 		Notify:      a.svc.onTaskEvent,
 	}
+	cards.SetAgentAnswerHook(a.svc.onCardAnswered)
 	scheduler.RegisterJobRunner(&runner{app: a})
 	a.registerSchedule()
 }

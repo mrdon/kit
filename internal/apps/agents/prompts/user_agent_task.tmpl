@@ -1,5 +1,7 @@
 {{ if eq .Trigger "comment" -}}
 There is a new comment on a task assigned to you. Read the activity log, newest last, and carry on from where the task stands.
+{{- else if gt .RunNumber 1 -}}
+A task you worked on before is back on your desk: it was reopened or handed back to you. Read the activity log, newest last, and carry on from where the task stands.
 {{- else -}}
 A task has been assigned to you.
 {{- end }}

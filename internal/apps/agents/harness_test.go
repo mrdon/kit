@@ -44,6 +44,10 @@ type scriptedLLM struct {
 	steps    []anthropic.Response
 	requests []anthropic.Request
 	srv      *httptest.Server
+	// onCall, when set, runs as model call n (counting from 1) arrives and
+	// before it is answered: the place to make something happen "while
+	// the run is working".
+	onCall func(n int)
 }
 
 func newScriptedLLM(t *testing.T) *scriptedLLM {
@@ -62,6 +66,11 @@ func (l *scriptedLLM) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	l.mu.Lock()
 	l.requests = append(l.requests, req)
+	if hook, n := l.onCall, len(l.requests); hook != nil {
+		l.mu.Unlock()
+		hook(n)
+		l.mu.Lock()
+	}
 	resp := anthropic.Response{
 		Type: "message", Role: "assistant", StopReason: "end_turn",
 		Content: []anthropic.Content{{Type: "text", Text: "(script exhausted)"}},
@@ -394,7 +403,7 @@ type pendingCard struct {
 func dropTenant(t *testing.T, pool *pgxpool.Pool, tenantID uuid.UUID) {
 	t.Helper()
 	ctx := context.Background()
-	for _, table := range []string{"session_events", "sessions", "app_task_events", "app_tasks"} {
+	for _, table := range []string{"memories", "session_events", "sessions", "app_task_events", "app_tasks"} {
 		if _, err := pool.Exec(ctx, "DELETE FROM "+table+" WHERE tenant_id = $1", tenantID); err != nil {
 			t.Errorf("cleaning %s: %v", table, err)
 		}

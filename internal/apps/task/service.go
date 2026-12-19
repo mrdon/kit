@@ -314,20 +314,10 @@ func (s *TaskService) validateUpdate(ctx context.Context, c *services.Caller, u 
 
 // Update updates a task. Checks both read and write access.
 func (s *TaskService) Update(ctx context.Context, c *services.Caller, taskID uuid.UUID, u UpdateInput) (*Task, error) {
-	t, err := getTask(ctx, s.pool, c.TenantID, taskID)
+	t, err := s.loadForWrite(ctx, c, taskID)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, services.ErrNotFound
-		}
 		return nil, err
 	}
-	if !s.canRead(ctx, c, t) {
-		return nil, services.ErrNotFound
-	}
-	if !s.canWrite(ctx, c, t) {
-		return nil, services.ErrForbidden
-	}
-
 	newScope, err := s.validateUpdate(ctx, c, u)
 	if err != nil {
 		return nil, err
@@ -344,16 +334,47 @@ func (s *TaskService) Update(ctx context.Context, c *services.Caller, taskID uui
 		u.NewAssigneeUserID = &caller
 	}
 
-	assignScope := t.ScopeID
-	if newScope != nil {
-		assignScope = *newScope
-	}
-	toAgent, err := checkAgentAssign(ctx, c, assignScope, t.AssigneeUserID, u.NewAssigneeUserID)
+	toAgent, err := checkUpdateAssign(ctx, c, t, u, newScope)
 	if err != nil {
 		return nil, err
 	}
 
-	dbUpdates := TaskUpdates{
+	s.appendUpdateEvents(ctx, c, taskID, t, u, newScope)
+
+	if err := updateTask(ctx, s.pool, c.TenantID, taskID, u.dbUpdates(newScope)); err != nil {
+		return nil, err
+	}
+
+	updated, err := getTask(ctx, s.pool, c.TenantID, taskID)
+	if err != nil {
+		return nil, err
+	}
+	notifyAgentsOfUpdate(ctx, c, t, updated, toAgent)
+	return updated, nil
+}
+
+// loadForWrite loads a task the caller is about to change. A task the
+// caller can't see reads as missing, not forbidden.
+func (s *TaskService) loadForWrite(ctx context.Context, c *services.Caller, taskID uuid.UUID) (*Task, error) {
+	t, err := getTask(ctx, s.pool, c.TenantID, taskID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, services.ErrNotFound
+		}
+		return nil, err
+	}
+	if !s.canRead(ctx, c, t) {
+		return nil, services.ErrNotFound
+	}
+	if !s.canWrite(ctx, c, t) {
+		return nil, services.ErrForbidden
+	}
+	return t, nil
+}
+
+// dbUpdates maps an UpdateInput onto the columns it writes.
+func (u UpdateInput) dbUpdates(newScope *uuid.UUID) TaskUpdates {
+	return TaskUpdates{
 		Title:          u.Title,
 		Description:    u.Description,
 		Status:         u.Status,
@@ -368,19 +389,6 @@ func (s *TaskService) Update(ctx context.Context, c *services.Caller, taskID uui
 		SnoozedUntil:   u.SnoozedUntil,
 		ClearSnooze:    u.ClearSnooze,
 	}
-
-	s.appendUpdateEvents(ctx, c, taskID, t, u, newScope)
-
-	if err := updateTask(ctx, s.pool, c.TenantID, taskID, dbUpdates); err != nil {
-		return nil, err
-	}
-
-	updated, err := getTask(ctx, s.pool, c.TenantID, taskID)
-	if err != nil {
-		return nil, err
-	}
-	notifyAgentsOfUpdate(ctx, c, t, updated, toAgent)
-	return updated, nil
 }
 
 // appendUpdateEvents writes the audit-log entries for whichever fields an
@@ -442,7 +450,11 @@ func (s *TaskService) AddComment(ctx context.Context, c *services.Caller, taskID
 	if !s.canRead(ctx, c, t) {
 		return services.ErrNotFound
 	}
-	if err := appendEvent(ctx, s.pool, c.TenantID, taskID, &c.UserID, "comment", content, "", ""); err != nil {
+	return s.addComment(ctx, c, t, content)
+}
+
+func (s *TaskService) addComment(ctx context.Context, c *services.Caller, t *Task, content string) error {
+	if err := appendEvent(ctx, s.pool, c.TenantID, t.ID, &c.UserID, "comment", content, "", ""); err != nil {
 		return err
 	}
 	// A comment on someone else's desk wakes them if they are an agent.

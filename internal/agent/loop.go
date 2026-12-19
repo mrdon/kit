@@ -336,6 +336,20 @@ func (a *Agent) handleEndTurn(ctx context.Context, ec *tools.ExecContext, in Run
 	return true
 }
 
+// skipReason says why a tool call in a batch must not run, or "" when it
+// should: an earlier call halted the turn at a gate, or a TerminalOnly
+// run already ended on an earlier call (an agent's finish_task_run) and
+// nothing after that may act under it.
+func skipReason(halted, terminal bool, in RunInput) string {
+	switch {
+	case halted:
+		return "skipped — prior tool halted this turn"
+	case terminal && len(in.TerminalOnly) > 0:
+		return "skipped — the run had already finished"
+	}
+	return ""
+}
+
 // executeTools runs each tool_use block in resp.Content, collects tool_result
 // blocks, and reports whether any tool was terminal (i.e. already posted the
 // final message, so the loop should stop).
@@ -354,15 +368,10 @@ func (a *Agent) executeTools(st *runState, resp *anthropic.Response, in RunInput
 	for _, toolUse := range resp.ToolUses() {
 		inputJSON, _ := json.Marshal(toolUse.Input)
 
-		if halted {
-			// Prior tool in this turn halted the run. Emit a synthetic
-			// tool_result so the API accepts the message pairing, but
-			// don't invoke the tool.
-			results = append(results, anthropic.Content{
-				Type:      "tool_result",
-				ToolUseID: toolUse.ID,
-				Content:   "skipped — prior tool halted this turn",
-			})
+		if why := skipReason(halted, terminal, in); why != "" {
+			// Emit a synthetic tool_result so the API accepts the
+			// message pairing, but don't invoke the tool.
+			results = append(results, anthropic.Content{Type: "tool_result", ToolUseID: toolUse.ID, Content: why})
 			continue
 		}
 

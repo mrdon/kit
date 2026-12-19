@@ -24,6 +24,9 @@ const (
 	AgentWorkComment AgentWorkKind = "comment"
 	// AgentWorkClosed: the task went to done or cancelled.
 	AgentWorkClosed AgentWorkKind = "closed"
+	// AgentWorkReopened: someone other than the assignee put a blocked or
+	// closed task back into play (open or in progress).
+	AgentWorkReopened AgentWorkKind = "reopened"
 )
 
 // AgentWork is one such event. Task is the row after the change.
@@ -79,8 +82,14 @@ func notifyAgentWork(ctx context.Context, kind AgentWorkKind, c *services.Caller
 // notifyAgentsOfUpdate fires the hooks an Update can trigger: a new agent
 // assignee, and a task that just closed.
 func notifyAgentsOfUpdate(ctx context.Context, c *services.Caller, before, after *Task, toAgent bool) {
-	if toAgent {
+	switch {
+	case toAgent:
 		notifyAgentWork(ctx, AgentWorkAssigned, c, after)
+	case wasParked(before.Status) && !wasParked(after.Status) &&
+		after.AssigneeUserID != nil && *after.AssigneeUserID != c.UserID:
+		// Unblocking a task is how a person says "carry on" without
+		// writing a comment. Not when the assignee did it themself.
+		notifyAgentWork(ctx, AgentWorkReopened, c, after)
 	}
 	if isClosed(after.Status) && !isClosed(before.Status) {
 		notifyAgentWork(ctx, AgentWorkClosed, c, after)
@@ -88,6 +97,47 @@ func notifyAgentsOfUpdate(ctx context.Context, c *services.Caller, before, after
 }
 
 func isClosed(status string) bool { return status == "done" || status == "cancelled" }
+
+// wasParked reports a status nobody is expected to be working from.
+func wasParked(status string) bool { return status == "blocked" || isClosed(status) }
+
+// checkUpdateAssign runs the assignment check for an update: for a new
+// assignee, in the role the task will be in afterwards; and for an
+// assignee who is staying while the task moves to another role, because
+// an agent must hold the role of every task on its desk.
+func checkUpdateAssign(ctx context.Context, c *services.Caller, t *Task, u UpdateInput, newScope *uuid.UUID) (toAgent bool, err error) {
+	scope := t.ScopeID
+	if newScope != nil {
+		scope = *newScope
+	}
+	toAgent, err = checkAgentAssign(ctx, c, scope, t.AssigneeUserID, u.NewAssigneeUserID)
+	if err != nil || scope == t.ScopeID {
+		return toAgent, err
+	}
+	staying := u.NewAssigneeUserID == nil && !u.ClearAssignee && t.AssigneeUserID != nil
+	if !staying || OnAgentWork.CheckAssign == nil {
+		return toAgent, nil
+	}
+	roleID, err := ScopeRoleID(ctx, c.TenantID, scope)
+	if err != nil {
+		return false, err
+	}
+	_, err = OnAgentWork.CheckAssign(ctx, c, roleID, *t.AssigneeUserID)
+	return false, err
+}
+
+// AddCommentAnswering writes a comment by c without checking that c can
+// see the task. It is for a person answering a card an agent drafted about
+// this task: the card's own scope is what let them answer, and an admin
+// outside the task's role may be the one who did. The normal wake rules
+// apply.
+func (s *TaskService) AddCommentAnswering(ctx context.Context, c *services.Caller, taskID uuid.UUID, content string) error {
+	t, err := s.GetUnscoped(ctx, c.TenantID, taskID)
+	if err != nil {
+		return err
+	}
+	return s.addComment(ctx, c, t, content)
+}
 
 // IsClosed reports whether a task status is terminal (done or cancelled).
 func IsClosed(status string) bool { return isClosed(status) }

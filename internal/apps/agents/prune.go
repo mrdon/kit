@@ -27,18 +27,24 @@ const (
 	TranscriptRetention = 7 * 24 * time.Hour
 	// RunRetention is how long the agent_runs audit row itself is kept.
 	RunRetention = 90 * 24 * time.Hour
+	// StuckRunAfter is how long a run may stay 'running' since its job was
+	// claimed before the sweep decides it was cut off. Far longer than any
+	// real stretch: turns are capped and each model call has a timeout.
+	StuckRunAfter = time.Hour
 )
 
 // registerSchedule declares the app's recurring work. Called from Init.
 func (a *AgentsApp) registerSchedule() {
 	scheduler.RegisterScheduledTask(scheduler.ScheduledTask{
 		Key:         "agents.expire_approvals",
-		Description: "Cancel agent approval cards nobody answered",
+		Description: "Cancel agent approval cards nobody answered, and fail agent runs that were cut off",
 		DefaultCron: "17 * * * *",
 		AppliesTo:   a.hasAgents,
 		Run: func(ctx context.Context, job models.Job) error {
-			_, err := a.svc.ExpireWaitingRuns(ctx, job.TenantID, time.Now().Add(-ApprovalExpiry))
-			return err
+			now := time.Now()
+			_, expireErr := a.svc.ExpireWaitingRuns(ctx, job.TenantID, now.Add(-ApprovalExpiry))
+			_, stuckErr := a.svc.FailStuckRuns(ctx, job.TenantID, now.Add(-StuckRunAfter))
+			return errors.Join(expireErr, stuckErr)
 		},
 	})
 	scheduler.RegisterScheduledTask(scheduler.ScheduledTask{
@@ -106,17 +112,10 @@ func (s *AgentService) expireRun(ctx context.Context, r *Run) (bool, error) {
 			return false, err
 		}
 	}
-	ended, err := endRun(ctx, s.pool, r.TenantID, r.ID, StatusFailed, "", "approval expired")
-	if err != nil || !ended {
-		return false, err
-	}
-	if r.TaskID != nil {
-		days := int(ApprovalExpiry.Hours() / 24)
-		s.noteAndBlock(ctx, r.TenantID, r.AgentUserID, *r.TaskID,
-			fmt.Sprintf("An approval this task was waiting on went unanswered for %d days, so it was cancelled and the action was not taken.", days),
-			"Approval expired")
-	}
-	return true, nil
+	days := int(ApprovalExpiry.Hours() / 24)
+	return s.endWithNote(ctx, r, StatusFailed, "", "approval expired",
+		fmt.Sprintf("An approval this task was waiting on went unanswered for %d days, so it was cancelled and the action was not taken.", days),
+		"Approval expired")
 }
 
 // PruneResult counts what one prune pass deleted.
@@ -135,6 +134,9 @@ func (r PruneResult) any() bool { return r.Events+r.Jobs+r.Runs > 0 }
 // A live run is never touched, however old: one waiting on an approval
 // card keeps its transcript and its job until the card is answered or
 // expires, because approving it resumes that session through that job.
+// A finished run's job is also kept while a card it drafted is still
+// pending: the card's link to the job is how its answer finds the task
+// and how the tool it would run is checked against the agent's grants.
 // Session rows are kept; memories and decisions point at them.
 func Prune(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID, transcriptsBefore, runsBefore time.Time) (PruneResult, error) {
 	var res PruneResult
@@ -155,6 +157,11 @@ func Prune(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID, transcri
 	if err != nil {
 		return res, err
 	}
+	carded, err := cards.PendingOriginJobs(ctx, tenantID)
+	if err != nil {
+		return res, err
+	}
+	keep = append(keep, carded...)
 	if res.Jobs, err = models.PruneAgentTaskJobs(ctx, pool, tenantID, transcriptsBefore, keep); err != nil {
 		return res, err
 	}

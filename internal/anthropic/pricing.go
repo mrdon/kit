@@ -37,6 +37,22 @@ func EstimateCost(model string, u Usage) (usd float64, ok bool) {
 	return usd, true
 }
 
+// EstimateCostOrMax prices a usage record like EstimateCost, but a model
+// whose family is not in the table is priced at the dearest family that
+// is, and known comes back false. For spend limits, which must not read
+// an unrecognised model as free.
+func EstimateCostOrMax(model string, u Usage) (usd float64, known bool) {
+	if usd, ok := EstimateCost(model, u); ok {
+		return usd, true
+	}
+	for family := range prices {
+		if c, _ := EstimateCost(family, u); c > usd {
+			usd = c
+		}
+	}
+	return usd, false
+}
+
 // Add accumulates another usage record.
 func (u *Usage) Add(x Usage) {
 	u.InputTokens += x.InputTokens

@@ -31,9 +31,6 @@ func (a *AgentsApp) runSystemSuffix(ctx context.Context, rc *runCtx, hasThread b
 // task and its whole log; a resumed one already has that in its session
 // and only needs telling that the card was answered.
 func (a *AgentsApp) runUserText(ctx context.Context, rc *runCtx, roleName string) (string, error) {
-	if rc.resumed {
-		return mustRender("user_agent_resume.tmpl", nil), nil
-	}
 	c, err := a.svc.agentCaller(ctx, rc.tenant.ID, rc.user.ID)
 	if err != nil {
 		return "", err
@@ -41,6 +38,13 @@ func (a *AgentsApp) runUserText(ctx context.Context, rc *runCtx, roleName string
 	events, err := task.Service().History(ctx, c, rc.task.ID, historyLimit)
 	if err != nil {
 		return "", fmt.Errorf("loading task history: %w", err)
+	}
+	if rc.resumed {
+		// The session already holds the task as it was. What it can't
+		// hold is what people wrote while the run sat waiting.
+		return mustRender("user_agent_resume.tmpl", map[string]any{
+			"Since": a.formatHistory(ctx, rc.tenant.ID, othersSince(events, rc.run)),
+		}), nil
 	}
 	n, err := countRunsOnTask(ctx, a.pool, rc.tenant.ID, rc.user.ID, rc.task.ID)
 	if err != nil {
@@ -115,4 +119,20 @@ func (a *AgentsApp) userName(ctx context.Context, tenantID uuid.UUID, id *uuid.U
 		name += " (agent)"
 	}
 	return name
+}
+
+// othersSince picks the log entries written by anyone but the agent since
+// its run stopped to wait.
+func othersSince(events []task.TaskEvent, run *Run) []task.TaskEvent {
+	if run.WaitingSince == nil {
+		return nil
+	}
+	var out []task.TaskEvent
+	for _, e := range events {
+		mine := e.AuthorID != nil && *e.AuthorID == run.AgentUserID
+		if !mine && e.CreatedAt.After(*run.WaitingSince) {
+			out = append(out, e)
+		}
+	}
+	return out
 }

@@ -32,7 +32,9 @@ var registryOnlyEffects = map[string]services.ToolEffect{
 	toolReplyInThread: services.EffectInternal,
 	"post_to_channel": services.EffectExternal,
 	"dm_user":         services.EffectExternal,
-	"web_fetch":       services.EffectRead,
+	// The model picks the URL, so a fetch can carry anything the agent has
+	// read out of Kit in its query string.
+	"web_fetch": services.EffectExternal,
 }
 
 // neverGrantable are classified tools an admin can't put in agent_tools:
@@ -110,15 +112,18 @@ func isGrantable(name string) bool {
 	return ok
 }
 
+// alwaysTools are what every agent run can call without a grant: reading
+// a skill, and ending the run. Deliberately not models.InfrastructureTools,
+// which also holds resolve_decision and revise_decision_option: those are
+// how a person signs off, and an agent holding them could rewrite or
+// answer someone else's approval card.
+var alwaysTools = []string{"load_skill", "load_skill_file", toolFinishTaskRun}
+
 // effectiveTools is what an agent with these grants may call in a run:
-// the grants, the infrastructure tools every policy allows, and the tool
-// that ends a run.
+// the grants plus alwaysTools.
 func effectiveTools(granted []string) []string {
 	out := slices.Clone(granted)
-	for name := range models.InfrastructureTools {
-		out = append(out, name)
-	}
-	out = append(out, toolFinishTaskRun)
+	out = append(out, alwaysTools...)
 	slices.Sort(out)
 	return slices.Compact(out)
 }

@@ -65,7 +65,7 @@ type AgentDetail struct {
 	Roles []string
 	// Granted are the tools in agent_tools.
 	Granted []string
-	// Effective is what a run may call: Granted plus infrastructure.
+	// Effective is what a run may call: Granted plus alwaysTools.
 	Effective []string
 	// NeedsApproval are the granted tools that file an approval card.
 	NeedsApproval []string
@@ -152,12 +152,20 @@ func (s *AgentService) Update(ctx context.Context, c *services.Caller, ref strin
 	if err != nil {
 		return nil, err
 	}
+	wasEnabled := a.Enabled
 	applyUpdate(a, in)
 	if err := validateAgent(a); err != nil {
 		return nil, err
 	}
 	if err := s.inTx(ctx, func(tx pgx.Tx) error { return updateAgent(ctx, tx, a) }); err != nil {
 		return nil, nameTakenOr(err)
+	}
+	if wasEnabled && !a.Enabled {
+		// Switching an agent off has to stop what it already asked for: a
+		// pending approval card would otherwise still run when approved.
+		if err := s.withdraw(ctx, a, "", a.Name+" was disabled", false); err != nil {
+			return nil, err
+		}
 	}
 	return s.detail(ctx, c.TenantID, a.UserID)
 }
@@ -221,6 +229,11 @@ func (s *AgentService) Delete(ctx context.Context, c *services.Caller, ref strin
 	if err != nil {
 		return nil, err
 	}
+	// Before the delete: the notes on its tasks are written as the agent,
+	// which needs the roles the delete is about to remove.
+	if err := s.withdraw(ctx, a, "", a.Name+" was deleted", true); err != nil {
+		return nil, err
+	}
 	if err := s.inTx(ctx, func(tx pgx.Tx) error { return softDeleteAgent(ctx, tx, a) }); err != nil {
 		return nil, err
 	}
@@ -270,23 +283,34 @@ func (s *AgentService) GrantTool(ctx context.Context, c *services.Caller, ref, t
 	if err := grantTool(ctx, s.pool, c.TenantID, a.UserID, tool, c.UserID); err != nil {
 		return nil, err
 	}
+	if err := s.refreshLivePolicies(ctx, a); err != nil {
+		return nil, err
+	}
 	return s.detail(ctx, c.TenantID, a.UserID)
 }
 
-// RevokeTool takes a tool away. Runs already queued keep the policy they
-// were queued with; an approval card for the revoked tool is refused when
-// someone tries to approve it.
+// RevokeTool takes a tool away, at once: live runs get the new policy,
+// pending approval cards that would call the tool are cancelled, and a
+// run that was waiting on one of them ends with a note on its task.
 func (s *AgentService) RevokeTool(ctx context.Context, c *services.Caller, ref, tool string) (*AgentDetail, error) {
 	a, err := s.resolveForAdmin(ctx, c, ref)
 	if err != nil {
 		return nil, err
 	}
-	found, err := revokeTool(ctx, s.pool, c.TenantID, a.UserID, strings.TrimSpace(tool))
+	tool = strings.TrimSpace(tool)
+	found, err := revokeTool(ctx, s.pool, c.TenantID, a.UserID, tool)
 	if err != nil {
 		return nil, err
 	}
 	if !found {
 		return nil, fmt.Errorf("%s doesn't have %q", a.Name, tool)
+	}
+	if err := s.refreshLivePolicies(ctx, a); err != nil {
+		return nil, err
+	}
+	why := fmt.Sprintf("%s was taken away from %s while it was waiting for approval to use it", tool, a.Name)
+	if err := s.withdraw(ctx, a, tool, why, false); err != nil {
+		return nil, err
 	}
 	return s.detail(ctx, c.TenantID, a.UserID)
 }
@@ -338,7 +362,7 @@ func (s *AgentService) SetRoles(ctx context.Context, c *services.Caller, ref str
 }
 
 // EffectiveTools is what a run of this agent may call: its grants plus
-// models.InfrastructureTools and the tool that ends a run.
+// load_skill, load_skill_file and the tool that ends a run.
 func (s *AgentService) EffectiveTools(ctx context.Context, tenantID, agentID uuid.UUID) ([]string, error) {
 	granted, err := listGrantedTools(ctx, s.pool, tenantID, agentID)
 	if err != nil {

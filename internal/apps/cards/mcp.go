@@ -56,6 +56,9 @@ func cardsMCPHandler(name string, svc *CardService) mcpserver.ToolHandlerFunc {
 
 func mcpCreateDecision(svc *CardService) mcpserver.ToolHandlerFunc {
 	return mcpauth.WithCaller(func(ctx context.Context, req mcp.CallToolRequest, caller *services.Caller) (*mcp.CallToolResult, error) {
+		if caller.AgentUser {
+			return mcp.NewToolResultError(errAgentOutsideRun.Error()), nil
+		}
 		title, _ := req.RequireString("title")
 		body, _ := req.RequireString("context")
 		priority := req.GetString("priority", "")
@@ -86,6 +89,9 @@ func mcpCreateDecision(svc *CardService) mcpserver.ToolHandlerFunc {
 
 func mcpCreateBriefing(svc *CardService) mcpserver.ToolHandlerFunc {
 	return mcpauth.WithCaller(func(ctx context.Context, req mcp.CallToolRequest, caller *services.Caller) (*mcp.CallToolResult, error) {
+		if caller.AgentUser {
+			return mcp.NewToolResultError(errAgentOutsideRun.Error()), nil
+		}
 		title, _ := req.RequireString("title")
 		body, _ := req.RequireString("body")
 		severity := req.GetString("severity", "")

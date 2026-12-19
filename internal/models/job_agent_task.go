@@ -64,3 +64,18 @@ func PruneAgentTaskJobs(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.U
 	}
 	return tag.RowsAffected(), nil
 }
+
+// SetAgentTaskJobConfig replaces the config of an agent_task job. The
+// agents app uses it to rewrite a live run's tool policy when the agent's
+// grants change, so a revoked tool stops working for runs already queued
+// or waiting, not only for the next one.
+func SetAgentTaskJobConfig(ctx context.Context, pool *pgxpool.Pool, tenantID, jobID uuid.UUID, config []byte) error {
+	_, err := pool.Exec(ctx, `
+		UPDATE jobs SET config = $3
+		WHERE tenant_id = $1 AND id = $2 AND job_type = $4
+	`, tenantID, jobID, config, JobTypeAgentTask)
+	if err != nil {
+		return fmt.Errorf("updating agent run job config: %w", err)
+	}
+	return nil
+}

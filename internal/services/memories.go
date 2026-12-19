@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"errors"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -26,6 +27,10 @@ type MemoryService struct {
 	pool *pgxpool.Pool
 }
 
+// ErrAgentTenantMemory is returned when a named agent tries to save a
+// tenant-wide memory.
+var ErrAgentTenantMemory = errors.New("an agent can't save a tenant-wide memory; use scope 'user' or one of your roles")
+
 // Save creates a memory with scope resolution.
 // scope: "user" (default), "tenant", or a role name.
 // key: optional dedup key. Empty = append (classic fact). Non-empty = upsert
@@ -39,7 +44,12 @@ func (s *MemoryService) Save(ctx context.Context, c *Caller, content, scope, key
 	case string(models.ScopeTypeUser):
 		userID = &c.UserID
 	case string(models.ScopeTypeTenant):
-		// both nil → tenant-wide
+		// both nil → tenant-wide. Not for a named agent: tenant memory is
+		// read into everyone's context, so one agent could steer every
+		// other agent and assistant in the workspace with it.
+		if c.AgentUser {
+			return ErrAgentTenantMemory
+		}
 	default:
 		if !c.IsAdmin && !hasRole(c, scope) {
 			return ErrForbidden

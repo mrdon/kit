@@ -81,6 +81,10 @@ func (s *AgentService) onTaskEvent(ctx context.Context, ev task.AgentWork) {
 		if !task.IsClosed(t.Status) {
 			err = s.wake(ctx, t, TriggerComment, ev.Caller.UserID)
 		}
+	case task.AgentWorkReopened:
+		if !task.IsClosed(t.Status) {
+			err = s.wake(ctx, t, TriggerTask, ev.Caller.UserID)
+		}
 	case task.AgentWorkClosed:
 		err = s.onTaskClosed(ctx, t)
 	}
@@ -114,24 +118,31 @@ func (s *AgentService) onTaskClosed(ctx context.Context, t *task.Task) error {
 		if r.Status != StatusWaitingDecision {
 			continue // a queued or running run notices for itself
 		}
-		if r.JobID != nil {
-			if _, err := cards.CancelPendingForJob(ctx, t.TenantID, *r.JobID); err != nil {
-				return err
-			}
-		}
-		if _, err := endRun(ctx, s.pool, t.TenantID, r.ID, StatusCompleted,
-			"The task was closed while this run was waiting for approval, so the approval card was cancelled.", ""); err != nil {
+		if err := s.endForClosedTask(ctx, &r); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
+// endForClosedTask cancels a run's pending cards and ends it, because its
+// task is closed: nothing it was waiting to do should happen now.
+func (s *AgentService) endForClosedTask(ctx context.Context, r *Run) error {
+	if r.JobID != nil {
+		if _, err := cards.CancelPendingForJob(ctx, r.TenantID, *r.JobID); err != nil {
+			return err
+		}
+	}
+	_, err := endRun(ctx, s.pool, r.TenantID, r.ID, StatusCompleted,
+		"The task was closed while this run was waiting for approval, so the approval card was cancelled.", "")
+	return err
+}
+
 // EnqueueResult says what Enqueue did.
 type EnqueueResult struct {
 	// Run is the run that was written: queued, or refused (skipped_*).
-	// Nil when nothing was written because the task already has a live
-	// run or the agent is switched off.
+	// Nil when nothing was queued: the agent is switched off, or the task
+	// already has a live run (which then has the wake recorded on it).
 	Run *Run
 }
 
@@ -160,8 +171,8 @@ func (s *AgentService) Enqueue(ctx context.Context, agentID uuid.UUID, t *task.T
 		return txErr
 	})
 	if isLiveRunConflict(err) {
-		// Lost a race with another wake for the same task. That run will
-		// read whatever this one would have.
+		// Lost a race with another wake for the same task. That run has
+		// not started, so it will read whatever this one would have.
 		return EnqueueResult{}, nil
 	}
 	if err != nil {
@@ -195,8 +206,15 @@ func (s *AgentService) enqueueTx(
 		return nil, nil, nil
 	}
 	live, err := liveRunsForTask(ctx, tx, tenant.ID, t.ID)
-	if err != nil || len(live) > 0 {
+	if err != nil {
 		return nil, nil, err
+	}
+	if len(live) > 0 {
+		// The task's one live slot is taken. Leave a note on that run: if
+		// it starts a stretch after this it will read the task and see
+		// what this wake was about, and if it ends first a follow-up run
+		// is queued (followUp).
+		return nil, nil, requestWake(ctx, tx, tenant.ID, live[0].ID, requestedBy)
 	}
 	run := &Run{
 		ID: uuid.New(), TenantID: tenant.ID, AgentUserID: a.UserID, TaskID: &t.ID,
@@ -253,8 +271,8 @@ type runJobConfig struct {
 }
 
 // insertRunJob writes the jobs row for a run, with the policy compiled
-// from the agent's grants as they stand now. A run keeps the policy it was
-// queued with.
+// from the agent's grants as they stand now. A later grant or revoke
+// rewrites it for as long as the run is live (refreshLivePolicies).
 func (s *AgentService) insertRunJob(ctx context.Context, tx pgx.Tx, tenant *models.Tenant, a *Agent, t *task.Task, runID uuid.UUID) (*models.Job, error) {
 	granted, err := listGrantedTools(ctx, tx, tenant.ID, a.UserID)
 	if err != nil {

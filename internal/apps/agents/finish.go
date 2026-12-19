@@ -100,6 +100,10 @@ func (s *AgentService) FinishRun(ctx context.Context, c *services.Caller, in Fin
 			"The run finished but the task could not be updated as asked: "+err.Error(),
 			"Agent could not update the task")
 	}
+	// Someone commented (or the task changed hands) while this run was
+	// working and it may never have seen it: run again if the task is
+	// still open on an agent's desk.
+	s.followUp(ctx, run)
 	return res, nil
 }
 

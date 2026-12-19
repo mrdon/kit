@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/google/uuid"
+
 	"github.com/mrdon/kit/internal/agent"
 	"github.com/mrdon/kit/internal/anthropic"
 	"github.com/mrdon/kit/internal/apps/task"
@@ -41,7 +43,11 @@ func (r *runner) Run(ctx context.Context, job *models.Job) error {
 		msg := err.Error()
 		lastError = &msg
 	}
-	if err := models.ReleaseAgentTaskJob(ctx, r.app.pool, job.TenantID, job.ID, lastError); err != nil {
+	// Detached: a shutdown cancels ctx, and a job left 'running' is only
+	// handed back by the startup recovery, long after.
+	rctx, cancel := detached(ctx)
+	defer cancel()
+	if err := models.ReleaseAgentTaskJob(rctx, r.app.pool, job.TenantID, job.ID, lastError); err != nil {
 		slog.Error("releasing agent run job", "job_id", job.ID, "error", err)
 	}
 	return nil
@@ -90,23 +96,35 @@ func (a *AgentsApp) execute(ctx context.Context, job *models.Job) error {
 		return a.failRun(ctx, rc, err.Error())
 	}
 	var used usageDelta
-	in.OnUsage = func(model string, u anthropic.Usage) { used.add(model, u) }
+	in.OnUsage = func(model string, u anthropic.Usage) { used.add(rc.run.ID, model, u) }
 
 	res, runErr := a.agent.RunWithResult(ctx, in)
-	if err := addRunUsage(ctx, a.pool, rc.tenant.ID, rc.run.ID, used); err != nil {
+	// What happened is recorded even if ctx was cancelled under the run
+	// (Kit shutting down): a run left 'running' holds its task's live
+	// slot until the stuck-run sweep finds it.
+	interrupted := ctx.Err() != nil
+	sctx, cancel := detached(ctx)
+	defer cancel()
+	if err := addRunUsage(sctx, a.pool, rc.tenant.ID, rc.run.ID, used); err != nil {
 		slog.Error("recording agent run usage", "run_id", rc.run.ID, "error", err)
 	}
-	return a.settle(ctx, rc, res, runErr)
+	return a.settle(sctx, rc, res, runErr, interrupted)
 }
 
-// add tallies one model response.
-func (u *usageDelta) add(model string, x anthropic.Usage) {
+// add tallies one model response. A model Kit has no price for is charged
+// at the dearest rate it knows: the daily budget is a safety limit, and a
+// run that costs nothing on paper would never trip it.
+func (u *usageDelta) add(runID uuid.UUID, model string, x anthropic.Usage) {
 	u.In += x.InputTokens
 	u.Out += x.OutputTokens
 	u.CacheRead += x.CacheReadInputTokens
 	u.CacheWrite += x.CacheCreationInputTokens
-	if usd, ok := anthropic.EstimateCost(model, x); ok {
-		u.CostUSD += usd
+	usd, known := anthropic.EstimateCostOrMax(model, x)
+	u.CostUSD += usd
+	if !known && !u.warned {
+		u.warned = true
+		slog.Warn("agent run uses a model with no known price; charging it at the highest known rate",
+			"run_id", runID, "model", model)
 	}
 }
 
@@ -150,7 +168,7 @@ func (a *AgentsApp) preflight(ctx context.Context, rc *runCtx) (stop bool, err e
 		// Claimed while already running: the process that had it died, and
 		// the scheduler's stuck-row recovery handed the job back. What it
 		// had done is in the session; picking up mid-turn isn't safe.
-		return true, a.failRun(ctx, rc, "the run was interrupted (Kit restarted while it was working)")
+		return true, a.failRun(ctx, rc, interruptedText)
 	case rc.task == nil:
 		return true, a.failRun(ctx, rc, "the task this run was for no longer exists")
 	case task.IsClosed(rc.task.Status):
@@ -248,8 +266,9 @@ func (a *AgentsApp) buildRunInput(ctx context.Context, rc *runCtx, modelID strin
 	}, nil
 }
 
-// settle records how a stretch ended.
-func (a *AgentsApp) settle(ctx context.Context, rc *runCtx, res agent.RunResult, runErr error) error {
+// settle records how a stretch ended. interrupted is true when the
+// scheduler's context was cancelled under the run.
+func (a *AgentsApp) settle(ctx context.Context, rc *runCtx, res agent.RunResult, runErr error, interrupted bool) error {
 	// finish_task_run (or the task being closed under it) may already have
 	// ended the run; then there is nothing left to record.
 	current, err := getRun(ctx, a.pool, rc.tenant.ID, rc.run.ID)
@@ -260,10 +279,12 @@ func (a *AgentsApp) settle(ctx context.Context, rc *runCtx, res agent.RunResult,
 		return nil
 	}
 	switch {
+	case res.Halted:
+		return a.park(ctx, rc)
+	case interrupted:
+		return a.failRun(ctx, rc, interruptedText)
 	case runErr != nil:
 		return a.failRun(ctx, rc, "the run hit an error: "+runErr.Error())
-	case res.Halted:
-		return markRunWaiting(ctx, a.pool, rc.tenant.ID, rc.run.ID)
 	case res.HitLimit:
 		return a.stopAtLimit(ctx, rc, res.LimitSummary)
 	}
@@ -274,6 +295,24 @@ func (a *AgentsApp) settle(ctx context.Context, rc *runCtx, res agent.RunResult,
 	return a.endWithNote(ctx, rc, StatusFailed, "", "ended without finish_task_run",
 		rc.agent.Name+" stopped without finishing this task properly, so it has been blocked for someone to look at."+said,
 		"Agent stopped without finishing")
+}
+
+// park leaves a run waiting on the approval card it just filed. If the
+// task was closed while the run was working, the close hook found nothing
+// waiting to cancel, so the card is cancelled here instead: nobody should
+// be asked to approve work on a finished task.
+func (a *AgentsApp) park(ctx context.Context, rc *runCtx) error {
+	if err := markRunWaiting(ctx, a.pool, rc.tenant.ID, rc.run.ID); err != nil {
+		return err
+	}
+	t, err := task.Service().GetUnscoped(ctx, rc.tenant.ID, rc.task.ID)
+	if err != nil {
+		return fmt.Errorf("reloading task: %w", err)
+	}
+	if !task.IsClosed(t.Status) {
+		return nil
+	}
+	return a.svc.endForClosedTask(ctx, rc.run)
 }
 
 // stopAtLimit ends a run that used all its turns: stopped_limit, with the
@@ -296,12 +335,6 @@ func (a *AgentsApp) failRun(ctx context.Context, rc *runCtx, why string) error {
 // endWithNote ends the run, then leaves the fallback comment and blocks
 // the task. It only writes the note if this call is what ended the run.
 func (a *AgentsApp) endWithNote(ctx context.Context, rc *runCtx, status, summary, errText, note, reason string) error {
-	ended, err := endRun(ctx, a.pool, rc.tenant.ID, rc.run.ID, status, summary, errText)
-	if err != nil || !ended {
-		return err
-	}
-	if rc.task != nil {
-		a.svc.noteAndBlock(ctx, rc.tenant.ID, rc.agent.UserID, rc.task.ID, note, reason)
-	}
-	return nil
+	_, err := a.svc.endWithNote(ctx, rc.run, status, summary, errText, note, reason)
+	return err
 }

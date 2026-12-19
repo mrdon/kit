@@ -59,6 +59,9 @@ type Run struct {
 	StartedAt        *time.Time
 	WaitingSince     *time.Time
 	FinishedAt       *time.Time
+	// WakeRequestedAt is set when a wake arrived while this run was live.
+	WakeRequestedAt *time.Time
+	WakeRequestedBy *uuid.UUID
 }
 
 // IsLive reports whether the run still holds its task's one live slot.
@@ -69,7 +72,8 @@ func (r *Run) IsLive() bool {
 const runColumns = `id, tenant_id, agent_user_id, task_id, job_id, session_id, trigger,
 	requested_by, on_behalf_of, model, status, input_tokens, output_tokens,
 	cache_read_tokens, cache_write_tokens, cost_usd::float8, key_source, key_suffix,
-	summary, error, created_at, started_at, waiting_since, finished_at`
+	summary, error, created_at, started_at, waiting_since, finished_at,
+	wake_requested_at, wake_requested_by`
 
 func scanRun(row pgx.Row) (*Run, error) {
 	r := &Run{}
@@ -77,7 +81,7 @@ func scanRun(row pgx.Row) (*Run, error) {
 		&r.Trigger, &r.RequestedBy, &r.OnBehalfOf, &r.Model, &r.Status, &r.InputTokens,
 		&r.OutputTokens, &r.CacheReadTokens, &r.CacheWriteTokens, &r.CostUSD, &r.KeySource,
 		&r.KeySuffix, &r.Summary, &r.Error, &r.CreatedAt, &r.StartedAt, &r.WaitingSince,
-		&r.FinishedAt)
+		&r.FinishedAt, &r.WakeRequestedAt, &r.WakeRequestedBy)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil //nolint:nilnil // not found is not an error
 	}
@@ -179,12 +183,15 @@ func spendSince(ctx context.Context, q querier, tenantID, agentID uuid.UUID, sin
 }
 
 // markRunStarted flips a run to running and records its session and model.
+// It clears any pending wake: the stretch that starts now reads the task
+// as it stands, so it sees whatever the wake was about.
 // Only from the two states a run can start from, so a second scheduler
 // that claimed the same job loses the race instead of running it twice.
 func markRunStarted(ctx context.Context, q querier, tenantID, runID, sessionID uuid.UUID, model string) (bool, error) {
 	tag, err := q.Exec(ctx, `
 		UPDATE agent_runs SET status = 'running', session_id = $3, model = $4,
-			started_at = COALESCE(started_at, now()), waiting_since = NULL
+			started_at = COALESCE(started_at, now()), waiting_since = NULL,
+			wake_requested_at = NULL, wake_requested_by = NULL
 		WHERE tenant_id = $1 AND id = $2 AND status IN ('queued', 'waiting_decision')`,
 		tenantID, runID, sessionID, model)
 	if err != nil {
@@ -198,6 +205,8 @@ func markRunStarted(ctx context.Context, q querier, tenantID, runID, sessionID u
 type usageDelta struct {
 	In, Out, CacheRead, CacheWrite int
 	CostUSD                        float64
+	// warned: the unknown-price warning has been logged for this stretch.
+	warned bool
 }
 
 // addRunUsage adds a stretch's tokens and cost to the run's totals.
@@ -239,4 +248,89 @@ func endRun(ctx context.Context, q querier, tenantID, runID uuid.UUID, status, s
 		return false, fmt.Errorf("ending agent run: %w", err)
 	}
 	return tag.RowsAffected() > 0, nil
+}
+
+// requestWake records on a live run that something happened on its task
+// while it held the live slot.
+func requestWake(ctx context.Context, q querier, tenantID, runID uuid.UUID, by *uuid.UUID) error {
+	_, err := q.Exec(ctx, `
+		UPDATE agent_runs SET wake_requested_at = now(), wake_requested_by = $3
+		WHERE tenant_id = $1 AND id = $2
+		  AND status IN ('queued', 'running', 'waiting_decision')`,
+		tenantID, runID, by)
+	if err != nil {
+		return fmt.Errorf("recording pending wake: %w", err)
+	}
+	return nil
+}
+
+// takeWake clears a run's pending wake and reports whether there was one,
+// and who asked. Taking it is atomic, so two paths that both end a run
+// can't both queue the follow-up.
+func takeWake(ctx context.Context, q querier, tenantID, runID uuid.UUID) (bool, *uuid.UUID, error) {
+	var by *uuid.UUID
+	err := q.QueryRow(ctx, `
+		WITH pending AS (
+			SELECT id, wake_requested_by FROM agent_runs
+			WHERE tenant_id = $1 AND id = $2 AND wake_requested_at IS NOT NULL
+			FOR UPDATE
+		)
+		UPDATE agent_runs r SET wake_requested_at = NULL, wake_requested_by = NULL
+		FROM pending WHERE r.tenant_id = $1 AND r.id = pending.id
+		RETURNING pending.wake_requested_by`, tenantID, runID).Scan(&by)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil, nil
+	}
+	if err != nil {
+		return false, nil, fmt.Errorf("taking pending wake: %w", err)
+	}
+	return true, by, nil
+}
+
+// liveRunsForAgent returns every live run of one agent.
+func liveRunsForAgent(ctx context.Context, q querier, tenantID, agentID uuid.UUID) ([]Run, error) {
+	rows, err := q.Query(ctx,
+		`SELECT `+runColumns+` FROM agent_runs
+		 WHERE tenant_id = $1 AND agent_user_id = $2
+		   AND status IN ('queued', 'running', 'waiting_decision')`, tenantID, agentID)
+	if err != nil {
+		return nil, fmt.Errorf("listing agent's live runs: %w", err)
+	}
+	return collectRuns(rows)
+}
+
+// agentJobIDs returns the jobs behind every run an agent still has a row
+// for, live or finished: a card it drafted can outlive the run.
+func agentJobIDs(ctx context.Context, q querier, tenantID, agentID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.Query(ctx, `
+		SELECT job_id FROM agent_runs
+		WHERE tenant_id = $1 AND agent_user_id = $2 AND job_id IS NOT NULL`, tenantID, agentID)
+	if err != nil {
+		return nil, fmt.Errorf("listing agent's jobs: %w", err)
+	}
+	defer rows.Close()
+	ids := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scanning agent job: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// stuckRuns returns runs that have been 'running' since before the cutoff,
+// measured from when their job was last claimed.
+func stuckRuns(ctx context.Context, q querier, tenantID uuid.UUID, claimedBefore time.Time) ([]Run, error) {
+	rows, err := q.Query(ctx,
+		`SELECT `+runColumns+` FROM agent_runs
+		 WHERE tenant_id = $1 AND status = 'running'
+		   AND COALESCE((SELECT j.claimed_at FROM jobs j
+		                 WHERE j.tenant_id = agent_runs.tenant_id AND j.id = agent_runs.job_id),
+		                started_at, created_at) < $2`, tenantID, claimedBefore)
+	if err != nil {
+		return nil, fmt.Errorf("listing stuck runs: %w", err)
+	}
+	return collectRuns(rows)
 }

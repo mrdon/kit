@@ -1,9 +1,14 @@
-package agents
-
-// An in-process Sandbox for tests. It is NOT a sandbox: commands run as
-// the test process, with its privileges, on this machine. Nothing in
-// production may construct one; the real implementation is the kit-runner
-// protocol (docs/agent-sandbox.md).
+// Package sandboxfake is an in-process agents.Sandbox for tests. It is NOT
+// a sandbox: commands run as the test process, with its privileges, on
+// this machine. The real implementation is the kit-runner protocol
+// (docs/agent-sandbox.md).
+//
+// It can only be built by a test. New takes a testing.TB, which nothing
+// but the testing package can supply, and a Sandbox not made by New
+// refuses to open a session. It lives in its own package, rather than
+// next to the interface, so that importing "testing" here never reaches
+// the production binary.
+package sandboxfake
 
 import (
 	"bytes"
@@ -19,44 +24,62 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/mrdon/kit/internal/apps/agents"
 )
 
-// fakeSandboxDefaultTimeout bounds a command given no timeout.
-const fakeSandboxDefaultTimeout = 30 * time.Second
+// defaultTimeout bounds a command given no timeout.
+const defaultTimeout = 30 * time.Second
 
-// FakeSandbox implements Sandbox on local temp directories, one per
+// Sandbox implements agents.Sandbox on local temp directories, one per
 // session, each laid out like the real workspace (tmp/ and keep/).
-type FakeSandbox struct {
-	// Root is where session directories are made. Tests pass t.TempDir().
-	Root string
-	// Offline makes Open fail with ErrNoRunner, as when a tenant has no
-	// runner connected.
+type Sandbox struct {
+	// Offline makes Open fail with agents.ErrNoRunner, as when a tenant
+	// has no runner connected.
 	Offline bool
 
+	// root is where session directories are made. Set only by New, so a
+	// zero Sandbox (one not made in a test) can't open anything.
+	root string
+
 	mu     sync.Mutex
-	opened []SandboxOpenRequest
+	opened []agents.SandboxOpenRequest
 }
 
-// NewFakeSandbox returns a fake that keeps its sessions under root.
-func NewFakeSandbox(root string) *FakeSandbox { return &FakeSandbox{Root: root} }
+var _ agents.Sandbox = (*Sandbox)(nil)
+
+// New returns a fake that keeps its sessions under a temp directory the
+// test owns and cleans up.
+func New(tb testing.TB) *Sandbox {
+	tb.Helper()
+	return &Sandbox{root: tb.TempDir()}
+}
+
+// Root is the directory session workspaces are made in, for a test that
+// needs to look at one from outside.
+func (f *Sandbox) Root() string { return f.root }
 
 // Opened returns the requests Open has served, in order.
-func (f *FakeSandbox) Opened() []SandboxOpenRequest {
+func (f *Sandbox) Opened() []agents.SandboxOpenRequest {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return append([]SandboxOpenRequest(nil), f.opened...)
+	return append([]agents.SandboxOpenRequest(nil), f.opened...)
 }
 
 // Open implements Sandbox.
-func (f *FakeSandbox) Open(_ context.Context, req SandboxOpenRequest) (SandboxSession, error) {
+func (f *Sandbox) Open(_ context.Context, req agents.SandboxOpenRequest) (agents.SandboxSession, error) {
+	if f.root == "" {
+		return nil, errors.New("sandboxfake: not built with New; the fake only works in tests")
+	}
 	if f.Offline {
-		return nil, ErrNoRunner
+		return nil, agents.ErrNoRunner
 	}
 	id := "fake-" + uuid.NewString()
-	dir := filepath.Join(f.Root, id)
+	dir := filepath.Join(f.root, id)
 	for _, sub := range []string{"tmp", "keep"} {
 		if err := os.MkdirAll(filepath.Join(dir, sub), 0o755); err != nil {
 			return nil, fmt.Errorf("creating fake workspace: %w", err)
@@ -65,10 +88,10 @@ func (f *FakeSandbox) Open(_ context.Context, req SandboxOpenRequest) (SandboxSe
 	f.mu.Lock()
 	f.opened = append(f.opened, req)
 	f.mu.Unlock()
-	return &fakeSandboxSession{id: id, dir: dir}, nil
+	return &session{id: id, dir: dir}, nil
 }
 
-type fakeSandboxSession struct {
+type session struct {
 	id  string
 	dir string // stands in for /workspace
 
@@ -78,9 +101,9 @@ type fakeSandboxSession struct {
 
 var errSandboxClosed = errors.New("sandbox session is closed")
 
-func (s *fakeSandboxSession) ID() string { return s.id }
+func (s *session) ID() string { return s.id }
 
-func (s *fakeSandboxSession) isClosed() bool {
+func (s *session) isClosed() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.closed
@@ -88,7 +111,7 @@ func (s *fakeSandboxSession) isClosed() bool {
 
 // resolve maps a workspace-relative path to a real one, refusing absolute
 // paths and anything that climbs out of the workspace.
-func (s *fakeSandboxSession) resolve(path string) (string, error) {
+func (s *session) resolve(path string) (string, error) {
 	if path == "" {
 		return "", errors.New("path is empty")
 	}
@@ -102,13 +125,13 @@ func (s *fakeSandboxSession) resolve(path string) (string, error) {
 	return filepath.Join(s.dir, clean), nil
 }
 
-// Exec implements SandboxSession: sh -c in tmp/, stdout and stderr apart.
-func (s *fakeSandboxSession) Exec(ctx context.Context, cmd string, timeout time.Duration) (SandboxExecResult, error) {
+// Exec implements agents.SandboxSession: sh -c in tmp/, stdout and stderr apart.
+func (s *session) Exec(ctx context.Context, cmd string, timeout time.Duration) (agents.SandboxExecResult, error) {
 	if s.isClosed() {
-		return SandboxExecResult{}, errSandboxClosed
+		return agents.SandboxExecResult{}, errSandboxClosed
 	}
 	if timeout <= 0 {
-		timeout = fakeSandboxDefaultTimeout
+		timeout = defaultTimeout
 	}
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -121,7 +144,7 @@ func (s *fakeSandboxSession) Exec(ctx context.Context, cmd string, timeout time.
 	c.WaitDelay = time.Second
 	err := c.Run()
 
-	res := SandboxExecResult{Stdout: stdout.String(), Stderr: stderr.String()}
+	res := agents.SandboxExecResult{Stdout: stdout.String(), Stderr: stderr.String()}
 	if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
 		res.TimedOut, res.ExitCode = true, -1
 		return res, fmt.Errorf("command timed out after %s: %w", timeout, context.DeadlineExceeded)
@@ -137,8 +160,8 @@ func (s *fakeSandboxSession) Exec(ctx context.Context, cmd string, timeout time.
 	return res, fmt.Errorf("running command: %w", err)
 }
 
-// ReadFile implements SandboxSession.
-func (s *fakeSandboxSession) ReadFile(_ context.Context, path string) ([]byte, error) {
+// ReadFile implements agents.SandboxSession.
+func (s *session) ReadFile(_ context.Context, path string) ([]byte, error) {
 	if s.isClosed() {
 		return nil, errSandboxClosed
 	}
@@ -153,8 +176,8 @@ func (s *fakeSandboxSession) ReadFile(_ context.Context, path string) ([]byte, e
 	return data, nil
 }
 
-// WriteFile implements SandboxSession, creating parent directories.
-func (s *fakeSandboxSession) WriteFile(_ context.Context, path string, data []byte) error {
+// WriteFile implements agents.SandboxSession, creating parent directories.
+func (s *session) WriteFile(_ context.Context, path string, data []byte) error {
 	if s.isClosed() {
 		return errSandboxClosed
 	}
@@ -171,9 +194,9 @@ func (s *fakeSandboxSession) WriteFile(_ context.Context, path string, data []by
 	return nil
 }
 
-// ChangedFiles implements SandboxSession: every regular file and symlink
+// ChangedFiles implements agents.SandboxSession: every regular file and symlink
 // under dir, sorted by path. A symlink is reported, never followed.
-func (s *fakeSandboxSession) ChangedFiles(_ context.Context, dir string) ([]SandboxFile, error) {
+func (s *session) ChangedFiles(_ context.Context, dir string) ([]agents.SandboxFile, error) {
 	if s.isClosed() {
 		return nil, errSandboxClosed
 	}
@@ -181,7 +204,7 @@ func (s *fakeSandboxSession) ChangedFiles(_ context.Context, dir string) ([]Sand
 	if err != nil {
 		return nil, err
 	}
-	var out []SandboxFile
+	var out []agents.SandboxFile
 	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			if errors.Is(walkErr, fs.ErrNotExist) && p == root {
@@ -206,9 +229,9 @@ func (s *fakeSandboxSession) ChangedFiles(_ context.Context, dir string) ([]Sand
 	return out, nil
 }
 
-// describe builds the SandboxFile for one directory entry, or nil for
+// describe builds the agents.SandboxFile for one directory entry, or nil for
 // something that is neither a regular file nor a symlink.
-func (s *fakeSandboxSession) describe(p string, d fs.DirEntry) (*SandboxFile, error) {
+func (s *session) describe(p string, d fs.DirEntry) (*agents.SandboxFile, error) {
 	rel, err := filepath.Rel(s.dir, p)
 	if err != nil {
 		return nil, err
@@ -219,7 +242,7 @@ func (s *fakeSandboxSession) describe(p string, d fs.DirEntry) (*SandboxFile, er
 		return nil, err
 	}
 	if d.Type()&fs.ModeSymlink != 0 {
-		return &SandboxFile{Path: rel, Symlink: true, Size: info.Size()}, nil
+		return &agents.SandboxFile{Path: rel, Symlink: true, Size: info.Size()}, nil
 	}
 	if !d.Type().IsRegular() {
 		return nil, nil //nolint:nilnil // sockets, devices: not part of a workspace
@@ -229,11 +252,11 @@ func (s *fakeSandboxSession) describe(p string, d fs.DirEntry) (*SandboxFile, er
 		return nil, err
 	}
 	sum := sha256.Sum256(data)
-	return &SandboxFile{Path: rel, SHA256: hex.EncodeToString(sum[:]), Size: info.Size()}, nil
+	return &agents.SandboxFile{Path: rel, SHA256: hex.EncodeToString(sum[:]), Size: info.Size()}, nil
 }
 
-// Close implements SandboxSession: wipes the workspace. Safe to call twice.
-func (s *fakeSandboxSession) Close(_ context.Context) error {
+// Close implements agents.SandboxSession: wipes the workspace. Safe to call twice.
+func (s *session) Close(_ context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
