@@ -241,14 +241,22 @@ func TestRateLimit_CoolsDownOnlyThatTenantKeyAndModel(t *testing.T) {
 	ctxB := anthropic.WithKey(context.Background(), uuid.New(), tenantBKey)
 	ctxG := anthropic.WithGlobalKey(context.Background())
 
+	// CreateMessage retries a 429 (retry.go). The 429 from the API rested
+	// the key, so the retry is refused locally: the call ends with the
+	// cooldown, having reached the API once.
+	waits, restore := anthropic.SetSleepForTest()
+	t.Cleanup(restore)
 	api.setStatus(tenantAKey+" big-model", http.StatusTooManyRequests)
 	_, err := c.CreateMessage(ctxA, reqFor("big-model"))
 	var apiErr *anthropic.APIError
-	if !anthropic.IsRateLimit(err) || !errors.As(err, &apiErr) {
-		t.Fatalf("first call: err = %v, want the 429 APIError from the API", err)
+	if !anthropic.IsCoolingDown(err) || errors.As(err, &apiErr) || anthropic.IsRateLimit(err) {
+		t.Fatalf("first call: err = %v, want the cooldown its 429 started", err)
 	}
-	if _, ok := anthropic.RetryAfter(err); ok {
-		t.Error("the 429 from the API itself is not a cooldown error")
+	if n := api.calls(tenantAKey); n != 1 {
+		t.Fatalf("first call reached the API %d times, want 1: the retry must be refused locally", n)
+	}
+	if w := waits(); len(w) != 1 || w[0] != 30*time.Second {
+		t.Errorf("waits = %v, want one of 30s (the retry-after)", w)
 	}
 
 	// Anthropic would accept the key again, but it is resting: the call is

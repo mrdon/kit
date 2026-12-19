@@ -1,6 +1,9 @@
 package anthropic
 
-import "time"
+import (
+	"context"
+	"time"
+)
 
 // SetNowForTest swaps the cooldown clock and returns a restore func.
 func SetNowForTest(fn func() time.Time) (restore func()) {
@@ -16,4 +19,17 @@ func ResetUnstampedCallSites() {
 		unstampedSites.Delete(k)
 		return true
 	})
+}
+
+// SetSleepForTest swaps the retry loop's wait for one that records what
+// it was asked to wait and returns at once. It returns the waits so far
+// and a restore func.
+func SetSleepForTest() (waits func() []time.Duration, restore func()) {
+	var got []time.Duration
+	old := sleepFn
+	sleepFn = func(_ context.Context, d time.Duration) error {
+		got = append(got, d)
+		return nil
+	}
+	return func() []time.Duration { return got }, func() { sleepFn = old }
 }

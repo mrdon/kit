@@ -341,7 +341,11 @@ demand, and scopes that keep each memory where it belongs.
   stay on the global key. An unstamped call uses the global key and logs `slog.Warn`
   (a bug to fix). The model resolver stays on the global key.
 - A 429 on a tenant's key cools down only that key, for that model. The global key is
-  shared, so it is never parked locally; the client's retry loop handles its 429s. A
+  shared, so it is never parked locally; the client's retry loop handles its 429s.
+  The loop picks the key and checks its cooldown on every attempt: a tenant key's 429
+  is retried once its wait is over, and a retry that would land inside the cooldown is
+  refused locally (`CooldownError`) and ends the call. A rejected key (401), a key
+  that may not use the model (403) and a resting key are never retried. A
   key Anthropic rejects (401 `authentication_error`) mid-run fails the run and notifies
   the admins; never silently falls back. The mark clears on the key's next success.
 

@@ -33,6 +33,8 @@ package llmkeys_test
 // key on every request, and fail if any call went out unstamped:
 //
 //   - Slack message: internal/app_keystamp_test.go
+//   - Slack message addressed to a named agent (the narrowed handoff
+//     loop) and the runs it starts: internal/apps/agents/slack_key_test.go
 //   - MCP request: internal/mcp/keystamp_test.go
 //   - console route: internal/apps/menu/keystamp_test.go
 //   - session, bearer and tenant-path middleware: internal/auth/keystamp_test.go
@@ -67,6 +69,8 @@ var modelCallSites = map[string]string{
 	"internal/agent/loop.go:callLLM -> CreateMessage": "The agent loop. agent.RunWithResult stamps the run's tenant before anything else, " +
 		"so every caller of the loop is covered: Slack messages, scheduled agent jobs, named-agent runs, card chat, " +
 		"console and poster chat, the public widget, email intake, run_job, onboarding.",
+	"internal/anthropic/retry.go:CreateMessage -> createMessageOnce": "The retry loop around one request. Every attempt is made on the " +
+		"caller's context, so the key is picked and its cooldown checked again each time; a retry never changes key.",
 	"internal/anthropic/vision.go:DescribeImage -> CreateMessage": "A helper: uses its caller's context (read_attachment, below).",
 	"internal/apps/attachment/tool.go:readAttachment -> DescribeImage": "The read_attachment tool. Agent surface: inside the agent loop. " +
 		"MCP: the caller middleware. Approved from a card: the resolve executor stamps.",
@@ -87,7 +91,8 @@ var modelCallSites = map[string]string{
 
 // modelCallees are the functions whose calls the table above must list.
 var modelCallees = map[string]bool{
-	"CreateMessage": true, "DescribeImage": true, "CheckKey": true, "listModels": true, "listModelsWith": true,
+	"CreateMessage": true, "createMessageOnce": true, "DescribeImage": true, "CheckKey": true,
+	"listModels": true, "listModelsWith": true,
 }
 
 // stampPoints is every function that must stamp a tenant's key.
