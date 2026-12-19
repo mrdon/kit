@@ -1,0 +1,243 @@
+package runner
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/mrdon/kit/internal/sandbox/proto"
+)
+
+type recorder struct {
+	cmds []string
+	envs [][]string
+	fail string
+}
+
+func (r *recorder) run(env []string, name string, args ...string) error {
+	line := name + " " + strings.Join(args, " ")
+	r.cmds = append(r.cmds, line)
+	r.envs = append(r.envs, env)
+	if r.fail != "" && strings.Contains(line, r.fail) {
+		return errors.New("boom")
+	}
+	return nil
+}
+
+func fakeExe(t *testing.T) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "kit-runner")
+	if err := os.WriteFile(p, []byte("binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestInstallSystemService(t *testing.T) {
+	root := t.TempDir()
+	rec := &recorder{}
+	var out bytes.Buffer
+	err := Install(InstallOptions{
+		URL: "https://kit.example", Token: "kitreg_secret", Root: root, Exe: fakeExe(t), Out: &out,
+		Run: rec.run, LookupUID: func(string) (string, error) { return "993", nil }, Euid: func() int { return 1000 },
+	})
+	if err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	want := []string{
+		"loginctl enable-linger kit-runner",
+		"runuser -u kit-runner -- /usr/local/bin/kit-runner check",
+		"runuser -u kit-runner -- /usr/local/bin/kit-runner register --url https://kit.example --state-dir /var/lib/kit-runner/state",
+		"systemctl daemon-reload",
+		"systemctl enable --now kit-runner",
+	}
+	if strings.Join(rec.cmds, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("commands:\n%s\nwant:\n%s", strings.Join(rec.cmds, "\n"), strings.Join(want, "\n"))
+	}
+	// The token travels in the environment of the register step only,
+	// never on a command line or in the printed steps.
+	if strings.Contains(strings.Join(rec.cmds, " ")+out.String(), "kitreg_secret") {
+		t.Fatal("the registration token appears on a command line or in the output")
+	}
+	if len(rec.envs[2]) != 1 || rec.envs[2][0] != "KIT_RUNNER_TOKEN=kitreg_secret" {
+		t.Fatalf("register env = %v", rec.envs[2])
+	}
+	unit, err := os.ReadFile(filepath.Join(root, systemUnit))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range []string{
+		"User=kit-runner", "Environment=XDG_RUNTIME_DIR=/run/user/993", "After=user@993.service",
+		"ExecStart=/usr/local/bin/kit-runner run --state-dir /var/lib/kit-runner/state\n",
+		"Restart=always", "RestartPreventExitStatus=77", "NoNewPrivileges=yes", "WantedBy=multi-user.target",
+	} {
+		if !strings.Contains(string(unit), line) {
+			t.Errorf("unit lacks %q:\n%s", line, unit)
+		}
+	}
+	if strings.Contains(string(unit), "host-root") || strings.Contains(string(unit), "User=root") {
+		t.Errorf("unit runs as root or in host-root mode:\n%s", unit)
+	}
+	if bin, _ := os.ReadFile(filepath.Join(root, systemBinary)); string(bin) != "binary" {
+		t.Error("binary was not copied")
+	}
+}
+
+func TestInstallCreatesUserWhenMissing(t *testing.T) {
+	rec := &recorder{}
+	created := false
+	err := Install(InstallOptions{
+		URL: "u", Token: "t", Root: t.TempDir(), Exe: fakeExe(t), Out: &bytes.Buffer{}, Run: func(env []string, name string, args ...string) error {
+			if name == "useradd" {
+				created = true
+			}
+			return rec.run(env, name, args...)
+		},
+		LookupUID: func(string) (string, error) {
+			if !created {
+				return "", errors.New("no such user")
+			}
+			return "993", nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(rec.cmds[0], "useradd --system --create-home --home-dir /var/lib/kit-runner --shell /usr/sbin/nologin kit-runner") {
+		t.Fatalf("first command = %q", rec.cmds[0])
+	}
+}
+
+func TestInstallUserMode(t *testing.T) {
+	home := t.TempDir()
+	rec := &recorder{}
+	t.Setenv("USER", "pat")
+	err := Install(InstallOptions{
+		URL: "https://kit.example", Token: "tok", UserMode: true, Home: home, Exe: fakeExe(t), Out: &bytes.Buffer{},
+		Run: rec.run, LookupUID: func(string) (string, error) { return "1000", nil }, Euid: func() int { return 1000 },
+	})
+	if err != nil {
+		t.Fatalf("Install --user: %v", err)
+	}
+	joined := strings.Join(rec.cmds, "\n")
+	for _, c := range []string{"loginctl enable-linger pat", home + "/.local/bin/kit-runner check", "systemctl --user enable --now kit-runner"} {
+		if !strings.Contains(joined, c) {
+			t.Errorf("missing %q in:\n%s", c, joined)
+		}
+	}
+	if strings.Contains(joined, "runuser") || strings.Contains(joined, "useradd") {
+		t.Errorf("user mode used root-only commands:\n%s", joined)
+	}
+	unit, err := os.ReadFile(filepath.Join(home, ".config/systemd/user/kit-runner.service"))
+	if err != nil || strings.Contains(string(unit), "User=") || !strings.Contains(string(unit), "WantedBy=default.target") {
+		t.Fatalf("user unit: %v\n%s", err, unit)
+	}
+}
+
+func TestInstallRefusals(t *testing.T) {
+	base := InstallOptions{URL: "u", Token: "t", Exe: fakeExe(t), Out: &bytes.Buffer{}, Run: (&recorder{}).run}
+	noRoot := base
+	noRoot.Euid = func() int { return 1000 }
+	if err := Install(noRoot); err == nil || !strings.Contains(err.Error(), "sudo") {
+		t.Errorf("system install without root: %v", err)
+	}
+	noToken := base
+	noToken.Token = ""
+	if err := Install(noToken); err == nil {
+		t.Error("install without a token went ahead")
+	}
+	// A failed sandbox check stops before anything is registered.
+	rec := &recorder{fail: "check"}
+	failing := base
+	failing.Root, failing.Run = t.TempDir(), rec.run
+	failing.LookupUID = func(string) (string, error) { return "993", nil }
+	err := Install(failing)
+	if err == nil || !strings.Contains(err.Error(), "nothing was registered") {
+		t.Errorf("failed check: %v", err)
+	}
+	if strings.Contains(strings.Join(rec.cmds, "\n"), "register") {
+		t.Error("registered despite a failed sandbox check")
+	}
+}
+
+func TestDryRunChangesNothing(t *testing.T) {
+	rec := &recorder{}
+	var out bytes.Buffer
+	root := t.TempDir()
+	err := Install(InstallOptions{URL: "u", Token: "t", DryRun: true, Root: root, Exe: fakeExe(t), Out: &out, Run: rec.run,
+		LookupUID: func(string) (string, error) { return "", errors.New("none") }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.cmds) != 0 {
+		t.Fatalf("dry run executed: %v", rec.cmds)
+	}
+	if left, _ := os.ReadDir(root); len(left) != 0 {
+		t.Fatalf("dry run wrote files: %v", left)
+	}
+	if !strings.Contains(out.String(), "useradd") || !strings.Contains(out.String(), systemUnit) {
+		t.Fatalf("dry run did not print the plan:\n%s", out.String())
+	}
+}
+
+func TestUninstall(t *testing.T) {
+	root := t.TempDir()
+	rec := &recorder{}
+	for _, p := range []string{systemUnit, systemBinary} {
+		full := filepath.Join(root, p)
+		_ = os.MkdirAll(filepath.Dir(full), 0o755)
+		_ = os.WriteFile(full, []byte("x"), 0o644)
+	}
+	if err := Uninstall(InstallOptions{Root: root, Exe: fakeExe(t), Out: &bytes.Buffer{}, Run: rec.run}); err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(rec.cmds, "\n")
+	for _, c := range []string{"systemctl disable --now kit-runner", "userdel --remove kit-runner"} {
+		if !strings.Contains(joined, c) {
+			t.Errorf("missing %q", c)
+		}
+	}
+	for _, p := range []string{systemUnit, systemBinary} {
+		if _, err := os.Stat(filepath.Join(root, p)); err == nil {
+			t.Errorf("%s still there", p)
+		}
+	}
+}
+
+func TestRegisterSavesKeyPrivately(t *testing.T) {
+	var got proto.RegisterRequest
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&got)
+		_ = json.NewEncoder(w).Encode(proto.RegisterResponse{RunnerID: "rid", TenantID: "tid", Name: "office-1"})
+	}))
+	defer srv.Close()
+	state := filepath.Join(t.TempDir(), "state")
+	id, err := Register(context.Background(), RegisterOptions{StateDir: state, URL: srv.URL + "/", Token: "tok", Version: "v1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.RegToken != "tok" || got.PubKey == "" || strings.Contains(got.PubKey, id.PrivateKey) {
+		t.Fatalf("registration sent %+v", got)
+	}
+	fi, err := os.Stat(filepath.Join(state, identityFile))
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("identity file mode = %v (%v), want 0600", fi.Mode().Perm(), err)
+	}
+	if di, _ := os.Stat(state); di.Mode().Perm() != 0o700 {
+		t.Fatalf("state dir mode = %v, want 0700", di.Mode().Perm())
+	}
+	loaded, err := LoadIdentity(state)
+	if err != nil || loaded.RunnerID != "rid" || loaded.URL != srv.URL {
+		t.Fatalf("loaded %+v, %v", loaded, err)
+	}
+	if _, err := loaded.Key(); err != nil {
+		t.Fatal(err)
+	}
+}
