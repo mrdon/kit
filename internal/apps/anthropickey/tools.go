@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/mrdon/kit/internal/apps/integrations"
 	"github.com/mrdon/kit/internal/llmkeys"
 	"github.com/mrdon/kit/internal/mcpauth"
+	"github.com/mrdon/kit/internal/models"
 	"github.com/mrdon/kit/internal/services"
 	"github.com/mrdon/kit/internal/tools"
 )
@@ -28,7 +30,7 @@ import (
 const (
 	toolSetKey    = "set_anthropic_key"
 	toolKeyStatus = "anthropic_key_status"
-	toolClearKey  = "clear_anthropic_key"
+	toolClearKey  = llmkeys.ToolClearKey
 )
 
 // keyTools is the shared metadata. No Effect is declared, so none of
@@ -93,8 +95,9 @@ func formatStatus(st llmkeys.Status) string {
 	fmt.Fprintf(&b, "This workspace's AI calls use its own Anthropic key (source: tenant), ending …%s, saved %s.",
 		st.Suffix, st.SetAt.UTC().Format("2006-01-02"))
 	if st.RejectedAt != "" {
-		fmt.Fprintf(&b, "\n\nAnthropic REJECTED this key (status %d, first seen %s). AI calls for this workspace fail until "+
-			"the key is replaced with set_anthropic_key or removed with clear_anthropic_key; Kit does not fall back to its own key.",
+		fmt.Fprintf(&b, "\n\nAnthropic REJECTED this key as invalid or revoked (status %d, first seen %s). AI calls for this "+
+			"workspace fail until the key is replaced with set_anthropic_key or removed with clear_anthropic_key; Kit does not "+
+			"fall back to its own key. The mark clears by itself if the key starts working again.",
 			st.RejectedStatus, st.RejectedAt)
 	}
 	return b.String()
@@ -102,8 +105,9 @@ func formatStatus(st llmkeys.Status) string {
 
 // clearKey deletes the key. It is reached only from the agent-surface
 // handler of clear_anthropic_key, which tools.Registry dispatches only
-// with an approval token on ctx; llmkeys.Clear checks for that token
-// again, as does the delete underneath it.
+// with an approval token on ctx. The delete underneath checks more than
+// that: the token must belong to this tenant's own clear_anthropic_key
+// card, mid-resolution (llmkeys.requireApprovedClear).
 func (a *App) clearKey(ctx context.Context, caller *services.Caller) (string, error) {
 	if caller == nil || !caller.IsAdmin {
 		return "", errAdminOnly
@@ -156,6 +160,8 @@ var clearPreview = tools.GateCardPreview{
 	Body:         "Kit's AI for this workspace will go back to running on Kit's own key. The stored key is deleted and can't be recovered; setting one again means pasting it in again.",
 	ApproveLabel: "Remove key",
 	SkipLabel:    "Keep key",
+	// Only admins manage the key, so only admins see the card.
+	RoleScopes: []string{models.RoleAdmin},
 }
 
 // --- MCP surface ---
@@ -191,22 +197,31 @@ func (a *App) mcpHandler(name string) mcpserver.ToolHandlerFunc {
 	})
 }
 
-// mcpRequestClear is clear_anthropic_key over MCP: it never deletes. It
-// files the same approval card the agent surface's gate files, and the
-// delete happens when an admin approves it, through tools.Registry and
-// the agent-surface handler. MCP's own require_approval flag is opt-in,
-// so the gate is forced here.
-func (a *App) mcpRequestClear(ctx context.Context, caller *services.Caller) (string, error) {
+// fileClearCard files the approval card for removing the key: the same
+// card the agent surface's gate files. It never deletes; the delete
+// happens when an admin approves the card, through tools.Registry and
+// the agent-surface handler.
+func (a *App) fileClearCard(ctx context.Context, caller *services.Caller) (cardID uuid.UUID, cardURL string, err error) {
 	if caller == nil || !caller.IsAdmin {
-		return "", errAdminOnly
+		return uuid.Nil, "", errAdminOnly
 	}
 	svc := cards.ServiceForGating()
 	if svc == nil {
-		return "", errors.New("approval cards are not configured on this server, so the key can't be cleared from here")
+		return uuid.Nil, "", errors.New("approval cards are not configured on this server, so the key can't be cleared from here")
 	}
-	cardID, cardURL, err := svc.CreateGateCardForCaller(ctx, caller, toolClearKey, json.RawMessage(`{}`), clearPreview)
+	cardID, cardURL, err = svc.CreateGateCardForCaller(ctx, caller, toolClearKey, json.RawMessage(`{}`), clearPreview)
 	if err != nil {
-		return "", fmt.Errorf("creating the approval card: %w", err)
+		return uuid.Nil, "", fmt.Errorf("creating the approval card: %w", err)
+	}
+	return cardID, cardURL, nil
+}
+
+// mcpRequestClear is clear_anthropic_key over MCP. MCP's own
+// require_approval flag is opt-in, so the gate is forced here.
+func (a *App) mcpRequestClear(ctx context.Context, caller *services.Caller) (string, error) {
+	cardID, cardURL, err := a.fileClearCard(ctx, caller)
+	if err != nil {
+		return "", err
 	}
 	urlClause := ""
 	if cardURL != "" {
@@ -214,4 +229,19 @@ func (a *App) mcpRequestClear(ctx context.Context, caller *services.Caller) (str
 	}
 	return fmt.Sprintf("%s%s requires human approval. Decision card %s was created.%s Do NOT tell the user the key was removed; say it's queued for their review.",
 		tools.HaltedPrefix, toolClearKey, cardID, urlClause), nil
+}
+
+// consoleRequestClear is the console's Disconnect button for the key. It
+// makes no model call, so it works when the key is rejected and Kit can't
+// be asked in chat. Like MCP, it only files the card.
+func (a *App) consoleRequestClear(ctx context.Context, caller *services.Caller) (string, error) {
+	_, cardURL, err := a.fileClearCard(ctx, caller)
+	if err != nil {
+		return "", err
+	}
+	msg := "Removing the Anthropic key needs an admin's approval. A card has been filed in Kit's feed; the key stays in use until it is approved."
+	if cardURL != "" {
+		msg += " Approve it here: " + cardURL
+	}
+	return msg, nil
 }

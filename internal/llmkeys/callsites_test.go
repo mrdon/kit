@@ -1,19 +1,54 @@
 package llmkeys_test
 
+// A tripwire, not a proof.
+//
 // "Every AI call for a tenant uses its key" is a claim about the whole
-// program, so it is pinned here against the source rather than sampled:
+// program. This file pins the source as it stood when somebody last
+// thought that through, so that the next change which could break the
+// claim fails a test and makes its author think it through again:
 //
-//   - every place that reaches the Anthropic API is listed, with how its
+//   - every call that reaches the Anthropic API is listed, with how its
 //     context comes to be stamped;
-//   - every place that stamps is checked to still do so;
-//   - every place that starts from a bare context is listed, because a
-//     bare context is how a stamp gets lost.
+//   - every function that stamps is checked to still do so;
+//   - every context.Background()/TODO() is listed, because a bare context
+//     is the usual way a stamp gets lost.
 //
-// When this test fails you have added, moved or removed one of those.
-// Work out how the new code's context gets its tenant's key (it inherits
-// a stamped context, or calls llmkeys.Stamp itself), then update the
-// table. The per-entry-point tests (auth, scheduler, agents, task) show
-// the stamps working at run time.
+// It matches names in the syntax tree and knows nothing about what flows
+// where, so there is plenty it cannot see. Do not read a pass as "every
+// call is stamped". It misses, at least:
+//
+//   - a route registered with no caller or tenant middleware, whose
+//     handler calls the model on the bare request context;
+//   - the process's root context handed to a new long-lived worker;
+//   - a call through a method value, an interface or a wrapper
+//     (f := llm.CreateMessage; f(ctx, req)), or under a renamed import of
+//     llmkeys or context;
+//   - a context derived from one of the listed bare contexts but used for
+//     more than the listed reason;
+//   - a stamp for the wrong tenant: it checks that Stamp is called, not
+//     with what.
+//
+// What actually shows the stamps working is the run-time tests, which
+// drive real entry points against a stand-in Anthropic that records the
+// key on every request, and fail if any call went out unstamped:
+//
+//   - Slack message: internal/app_keystamp_test.go
+//   - MCP request: internal/mcp/keystamp_test.go
+//   - console route: internal/apps/menu/keystamp_test.go
+//   - session, bearer and tenant-path middleware: internal/auth/keystamp_test.go
+//   - scheduler dispatch: internal/scheduler/keystamp_test.go
+//   - a scheduled named-agent run, end to end, and the agent loop:
+//     internal/apps/agents/tenant_key_test.go
+//   - detached goroutines: internal/apps/task/keystamp_test.go
+//
+// And in production an unstamped call still works (on the global key) and
+// logs "anthropic call with no tenant key stamp" once per call site.
+//
+// When a test here fails you have added, moved or removed a model call, a
+// stamp or a bare context. Work out how the new code's context gets its
+// tenant's key (it inherits a stamped context, or calls llmkeys.Stamp
+// itself), add a run-time test if it is a new entry point, then update
+// the table.
 
 import (
 	"go/ast"

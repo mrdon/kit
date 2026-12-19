@@ -151,7 +151,7 @@ func main() {
 	// so a Claude outage never touches startup.
 	llm.ResolveLatestInBackground(ctx)
 	// A tenant's new key is checked with Anthropic before it is stored.
-	anthropickey.Configure(llm)
+	anthropickey.Configure(llm, cfg.BaseURL)
 
 	// PWA session signer. Prefer an explicit KIT_SESSION_SECRET; fall back
 	// to deriving from ENCRYPTION_KEY (domain-separated in NewSessionSigner)

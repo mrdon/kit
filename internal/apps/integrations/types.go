@@ -11,6 +11,8 @@ import (
 	"sync"
 
 	"github.com/google/uuid"
+
+	"github.com/mrdon/kit/internal/services"
 )
 
 // DefaultContext carries the bits a DefaultBuilder needs to compute a
@@ -89,7 +91,20 @@ type TypeSpec struct {
 	// point is the secret (an API key): the default update form hides
 	// secrets, which would leave no way to replace the key.
 	ReenterSecrets bool
+
+	// RequestDelete, when set, replaces deletion through this app (the
+	// console's Disconnect button): instead of removing the row it asks
+	// for the removal to be approved, and returns what to tell the person.
+	// For a type whose delete is a gated tool. The caller is an admin.
+	RequestDelete func(ctx context.Context, caller *services.Caller) (message string, err error)
 }
+
+// DeleteQueuedError is returned by DeleteIntegrationForCaller when nothing
+// was deleted because the type's removal needs approval and that has now
+// been asked for. Message says where the approval is waiting.
+type DeleteQueuedError struct{ Message string }
+
+func (e *DeleteQueuedError) Error() string { return e.Message }
 
 // ValidateInput is what a TypeSpec.Validate hook is given.
 type ValidateInput struct {

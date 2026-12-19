@@ -8,3 +8,12 @@ func SetNowForTest(fn func() time.Time) (restore func()) {
 	now = fn
 	return func() { now = old }
 }
+
+// ResetUnstampedCallSites forgets the call sites warned about so far, so a
+// test can see the once-per-site warning fire.
+func ResetUnstampedCallSites() {
+	unstampedSites.Range(func(k, _ any) bool {
+		unstampedSites.Delete(k)
+		return true
+	})
+}

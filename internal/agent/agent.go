@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -215,9 +216,15 @@ func (a *Agent) RunWithResult(ctx context.Context, in RunInput) (RunResult, erro
 	for i := range limit {
 		stop, err := a.step(ctx, in, st, i)
 		if err != nil {
-			if anthropic.IsRateLimit(err) && !in.Session.BotInitiated {
+			if (anthropic.IsRateLimit(err) || anthropic.IsCoolingDown(err)) && !in.Session.BotInitiated {
 				a.sendRateLimitNotice(ctx, st.ec, in)
 				return st.result, nil
+			}
+			var rejected *anthropic.KeyRejectedError
+			if errors.As(err, &rejected) && !in.Session.BotInitiated {
+				// Somebody is waiting on a reply the model can't write.
+				// Tell them why, then still fail the run.
+				a.sendKeyRejectedNotice(ctx, st.ec, in, rejected)
 			}
 			return st.result, err
 		}

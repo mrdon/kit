@@ -23,6 +23,7 @@ import (
 	"github.com/mrdon/kit/internal/anthropic"
 	"github.com/mrdon/kit/internal/apps"
 	"github.com/mrdon/kit/internal/apps/cards"
+	"github.com/mrdon/kit/internal/apps/console"
 	"github.com/mrdon/kit/internal/apps/integrations"
 	"github.com/mrdon/kit/internal/auth"
 	"github.com/mrdon/kit/internal/crypto"
@@ -100,6 +101,7 @@ type world struct {
 	admin  *services.Caller
 	member *services.Caller
 	logs   *bytes.Buffer
+	signer *auth.SessionSigner
 }
 
 // newWorld builds a tenant with an admin and a plain member and wires the
@@ -123,11 +125,18 @@ func newWorld(t *testing.T) *world {
 	llmkeys.Configure(pool, enc)
 	llmkeys.SetAdminNotifier(instance.notifyAdmins)
 	integrations.Configure(enc, "http://kit.test", "test-signing-secret")
-	Configure(w.llm)
+	Configure(w.llm, "http://kit.test")
+	w.signer, err = auth.NewSessionSigner("anthropickey-test-secret-with-plenty-of-entropy")
+	if err != nil {
+		t.Fatalf("session signer: %v", err)
+	}
+	console.Configure(w.signer, enc)
 	t.Cleanup(func() {
-		Configure(nil)
-		anthropic.SetKeyRejectedHook(nil)
+		llmkeys.Wait()
+		Configure(nil, "")
 		llmkeys.Configure(nil, nil)
+		anthropic.SetKeyRejectedHook(nil)
+		anthropic.SetKeyAcceptedHook(nil)
 	})
 
 	teamID := "T_akey_" + uuid.NewString()
@@ -325,9 +334,58 @@ func (w *world) pendingCards() []uuid.UUID {
 	return ids
 }
 
+// consoleDelete presses the console's Disconnect button for an
+// integration row, signed in as caller, through the real route.
+func (w *world) consoleDelete(c *services.Caller, rowID uuid.UUID) *httptest.ResponseRecorder {
+	w.t.Helper()
+	issued := httptest.NewRecorder()
+	if err := w.signer.Issue(w.ctx, issued, w.pool, w.tenant.ID, c.UserID, "/"+w.tenant.Slug+"/"); err != nil {
+		w.t.Fatalf("issuing a session: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodDelete, "/"+w.tenant.Slug+"/api/integrations/"+rowID.String(), nil)
+	req.Header.Set(console.CSRFHeader, "1")
+	for _, ck := range issued.Result().Cookies() {
+		if ck.Name == auth.SessionCookieName && ck.Value != "" {
+			req.AddCookie(ck)
+		}
+	}
+	rec := httptest.NewRecorder()
+	w.mux.ServeHTTP(rec, req)
+	return rec
+}
+
+// cardRoles returns the roles a card is scoped to, and whether it has a
+// tenant-wide scope.
+func (w *world) cardRoles(cardID uuid.UUID) (roles []string, tenantWide bool) {
+	w.t.Helper()
+	rows, err := w.pool.Query(w.ctx, `
+		SELECT (s.role_id IS NULL AND s.user_id IS NULL), COALESCE(r.name, '')
+		FROM app_card_scopes cs
+		JOIN scopes s ON s.id = cs.scope_id AND s.tenant_id = cs.tenant_id
+		LEFT JOIN roles r ON r.id = s.role_id AND r.tenant_id = s.tenant_id
+		WHERE cs.tenant_id = $1 AND cs.card_id = $2`, w.tenant.ID, cardID)
+	if err != nil {
+		w.t.Fatalf("reading card scopes: %v", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var wide bool
+		var role string
+		if err := rows.Scan(&wide, &role); err != nil {
+			w.t.Fatalf("scanning card scope: %v", err)
+		}
+		tenantWide = tenantWide || wide
+		if role != "" {
+			roles = append(roles, role)
+		}
+	}
+	return roles, tenantWide
+}
+
 // noKeyInLogs fails if any of the keys reached the log.
 func (w *world) noKeyInLogs(keys ...string) {
 	w.t.Helper()
+	llmkeys.Wait()
 	for _, k := range keys {
 		if strings.Contains(w.logs.String(), k) {
 			w.t.Errorf("a key was logged (%s…)", k[:14])

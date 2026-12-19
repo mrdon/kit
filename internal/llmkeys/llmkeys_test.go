@@ -1,8 +1,9 @@
 package llmkeys_test
 
 import (
+	"bytes"
 	"context"
-	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -47,8 +48,12 @@ func newFakeAPI(t *testing.T) *fakeAPI {
 		status := f.status[key]
 		f.mu.Unlock()
 		if status != 0 {
+			errType := "authentication_error"
+			if status == http.StatusForbidden {
+				errType = "permission_error"
+			}
 			w.WriteHeader(status)
-			_, _ = w.Write([]byte(`{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}`))
+			_, _ = w.Write([]byte(`{"type":"error","error":{"type":"` + errType + `","message":"refused"}}`))
 			return
 		}
 		if r.URL.Path == "/v1/models" {
@@ -167,7 +172,35 @@ func (f *fixture) keyUsed(tenantID uuid.UUID) string {
 	return f.api.last()
 }
 
-func approved(ctx context.Context) context.Context {
+// approvedClear returns a context carrying the approval of a real
+// clear_anthropic_key card for tenantID, in the state cards.ResolveDecision
+// leaves it in while the approved tool runs. The rows are written directly
+// because the cards service can't be imported from here; the real path is
+// exercised in internal/apps/anthropickey.
+func (f *fixture) approvedClear(tenantID uuid.UUID) context.Context {
+	f.t.Helper()
+	cardID, token := uuid.New(), uuid.New()
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT INTO app_cards (id, tenant_id, kind, title, state) VALUES ($1, $2, 'decision', 'Remove the key?', 'resolving')`,
+			[]any{cardID, tenantID}},
+		{`INSERT INTO app_card_decisions (card_id, tenant_id, is_gate_artifact, resolved_option_id, resolve_token)
+		  VALUES ($1, $2, true, 'approve', $3)`, []any{cardID, tenantID, token}},
+		{`INSERT INTO app_card_decision_options (card_id, tenant_id, option_id, sort_order, label, tool_name)
+		  VALUES ($1, $2, 'approve', 0, 'Remove key', $3)`, []any{cardID, tenantID, llmkeys.ToolClearKey}},
+	} {
+		if _, err := f.pool.Exec(f.ctx, q.sql, q.args...); err != nil {
+			f.t.Fatalf("writing the approved card: %v", err)
+		}
+	}
+	return approval.WithToken(f.ctx, approval.Mint(cardID, token))
+}
+
+// forged is a context carrying an approval token nobody approved: Mint and
+// WithToken are exported, so anything can make one.
+func forged(ctx context.Context) context.Context {
 	return approval.WithToken(ctx, approval.Mint(uuid.New(), uuid.New()))
 }
 
@@ -228,7 +261,7 @@ func TestStamp_CacheServesForAMinuteAndIsDroppedOnInvalidate(t *testing.T) {
 	}
 
 	// Clear invalidates too: the very next call is back on the global key.
-	removed, err := llmkeys.Clear(approved(f.ctx), f.pool, tenant, admin, true)
+	removed, err := llmkeys.Clear(f.approvedClear(tenant), f.pool, tenant, admin, true)
 	if err != nil || !removed {
 		t.Fatalf("Clear = %v, %v", removed, err)
 	}
@@ -284,7 +317,7 @@ func TestStamp_OneTenantsKeyIsNeverReturnedForAnother(t *testing.T) {
 	// Invalidating or clearing one tenant leaves the others exactly as they were.
 	llmkeys.Invalidate(a)
 	check("after invalidating A")
-	if _, err := llmkeys.Clear(approved(f.ctx), f.pool, a, adminA, true); err != nil {
+	if _, err := llmkeys.Clear(f.approvedClear(a), f.pool, a, adminA, true); err != nil {
 		t.Fatalf("clearing A: %v", err)
 	}
 	want[a] = ""
@@ -310,96 +343,41 @@ func TestStamp_AKeyThatCannotBeOpenedFailsTheCallInsteadOfUsingGlobal(t *testing
 	if n := f.api.calls(globalKey); n != 0 {
 		t.Fatalf("the call fell back to the global key (%d requests)", n)
 	}
-}
-
-func TestClear_OnlyWithAnApprovalTokenOnTheContext(t *testing.T) {
-	f := newFixture(t)
-	tenant, admin := f.tenant()
-	f.store(tenant, admin, keyA)
-
-	if _, err := llmkeys.Clear(f.ctx, f.pool, tenant, admin, true); !errors.Is(err, llmkeys.ErrClearNeedsApproval) {
-		t.Fatalf("Clear without approval: err = %v, want ErrClearNeedsApproval", err)
-	}
-	// The delete underneath is guarded too, whoever calls it.
-	integ, err := models.GetIntegration(f.ctx, f.pool, tenant, llmkeys.Provider, llmkeys.AuthType, nil)
-	if err != nil || integ == nil {
-		t.Fatalf("key should still be stored: %v, %v", integ, err)
-	}
-	if err := models.DeleteIntegration(f.ctx, f.pool, tenant, integ.ID, admin, true); !errors.Is(err, llmkeys.ErrClearNeedsApproval) {
-		t.Fatalf("models.DeleteIntegration without approval: err = %v, want ErrClearNeedsApproval", err)
-	}
-	if got := f.keyUsed(tenant); got != keyA {
-		t.Fatalf("key should be untouched, calls used %q", got)
-	}
-
-	removed, err := llmkeys.Clear(approved(f.ctx), f.pool, tenant, admin, true)
-	if err != nil || !removed {
-		t.Fatalf("approved Clear = %v, %v", removed, err)
-	}
-	if st, _ := llmkeys.GetStatus(f.ctx, f.pool, tenant); st.Source != anthropic.KeySourceGlobal {
-		t.Errorf("status after clear = %+v", st)
-	}
-	removed, err = llmkeys.Clear(approved(f.ctx), f.pool, tenant, admin, true)
-	if err != nil || removed {
-		t.Errorf("clearing twice should be a no-op: %v, %v", removed, err)
+	// What a run records must not say "global": no key was usable.
+	if got := f.llm.KeyInfo(ctx); got.Source != anthropic.KeySourceUnavailable || got.Suffix != "" {
+		t.Errorf("KeyInfo for an unreadable key = %+v, want source unavailable", got)
 	}
 }
 
-func TestRejectedKey_FailsTheCall_MarksTheKey_NotifiesAdminsOnce(t *testing.T) {
+// Every request for a tenant whose key can't be read hits the failure, so
+// the error is logged once a minute per tenant, not once per request.
+func TestStamp_UnreadableKeyIsLoggedAtMostOnceAMinutePerTenant(t *testing.T) {
 	f := newFixture(t)
 	tenant, admin := f.tenant()
 	other, otherAdmin := f.tenant()
-	f.store(tenant, admin, keyA)
-	f.store(other, otherAdmin, keyB)
+	f.storeCiphertext(tenant, admin, "not-valid-ciphertext", "zzzz")
+	f.storeCiphertext(other, otherAdmin, "not-valid-ciphertext", "yyyy")
+	clock := time.Now()
+	t.Cleanup(llmkeys.SetNowForTest(func() time.Time { return clock }))
+	var logs bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	logged := func() int { return strings.Count(logs.String(), "looking up the tenant's Anthropic key") }
 
-	llmkeys.Configure(f.pool, f.enc)
-	t.Cleanup(func() { anthropic.SetKeyRejectedHook(nil) })
-	type notice struct {
-		tenant      uuid.UUID
-		title, body string
+	for range 50 {
+		llmkeys.Stamp(f.ctx, f.pool, f.enc, tenant)
 	}
-	var notices []notice
-	llmkeys.SetAdminNotifier(func(_ context.Context, id uuid.UUID, title, body string) {
-		notices = append(notices, notice{id, title, body})
-	})
-
-	f.api.setStatus(keyA, http.StatusUnauthorized)
-	for range 3 {
-		_, err := f.llm.CreateMessage(llmkeys.StampTenant(f.ctx, tenant), &anthropic.Request{Model: "m", MaxTokens: 1})
-		var rej *anthropic.KeyRejectedError
-		if !errors.As(err, &rej) {
-			t.Fatalf("err = %v, want KeyRejectedError", err)
-		}
+	if n := logged(); n != 1 {
+		t.Fatalf("50 failed lookups logged %d times, want 1", n)
 	}
-	if n := f.api.calls(globalKey); n != 0 {
-		t.Fatalf("a rejected tenant key fell back to the global key (%d requests)", n)
+	llmkeys.Stamp(f.ctx, f.pool, f.enc, other)
+	if n := logged(); n != 2 {
+		t.Fatalf("another tenant's failure should be logged too (%d lines)", n)
 	}
-	if len(notices) != 1 || notices[0].tenant != tenant {
-		t.Fatalf("admins should be told once, for this tenant: %+v", notices)
-	}
-	if !strings.Contains(notices[0].body, "1111") || strings.Contains(notices[0].body, keyA) {
-		t.Errorf("the notice should name the suffix and never the key: %q", notices[0].body)
-	}
-	st, err := llmkeys.GetStatus(f.ctx, f.pool, tenant)
-	if err != nil || st.RejectedAt == "" || st.RejectedStatus != http.StatusUnauthorized {
-		t.Errorf("status should record the rejection: %+v, %v", st, err)
-	}
-	// The other tenant is untouched.
-	if got := f.keyUsed(other); got != keyB {
-		t.Errorf("other tenant used %q", got)
-	}
-	if st, _ := llmkeys.GetStatus(f.ctx, f.pool, other); st.RejectedAt != "" {
-		t.Errorf("other tenant was marked rejected: %+v", st)
-	}
-
-	// Saving a working key clears the mark, and a later rejection of the
-	// new key is a new notice.
-	f.store(tenant, admin, keyA2)
-	llmkeys.Invalidate(tenant)
-	if st, _ := llmkeys.GetStatus(f.ctx, f.pool, tenant); st.RejectedAt != "" || st.Suffix != "3333" {
-		t.Errorf("status after replacing the key = %+v", st)
-	}
-	if got := f.keyUsed(tenant); got != keyA2 {
-		t.Errorf("after replacing the key, calls used %q", got)
+	clock = clock.Add(61 * time.Second)
+	llmkeys.Stamp(f.ctx, f.pool, f.enc, tenant)
+	if n := logged(); n != 3 {
+		t.Fatalf("a minute later the failure should be logged again (%d lines)", n)
 	}
 }

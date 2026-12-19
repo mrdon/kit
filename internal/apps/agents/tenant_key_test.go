@@ -5,6 +5,7 @@ package agents
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -18,8 +19,10 @@ import (
 	"github.com/mrdon/kit/internal/anthropic"
 	"github.com/mrdon/kit/internal/crypto"
 	"github.com/mrdon/kit/internal/llmkeys"
+	"github.com/mrdon/kit/internal/llmkeys/llmkeystest"
 	"github.com/mrdon/kit/internal/models"
 	"github.com/mrdon/kit/internal/scheduler"
+	kitslack "github.com/mrdon/kit/internal/slack"
 )
 
 const (
@@ -72,15 +75,17 @@ func (w *world) withKeys() *keyedAPI {
 	}))
 	w.t.Cleanup(k.srv.Close)
 
-	loop := agent.NewAgent(w.pool, anthropic.NewClientAt(testGlobalKey, k.srv.URL), nil, "")
+	loop := agent.NewAgent(w.pool, anthropic.NewClientAt(testGlobalKey, k.srv.URL), nil, "http://kit.test")
 	w.sched = scheduler.New(w.pool, enc, loop)
 	instance.agent = loop
 	instance.enc = enc
 	llmkeys.Configure(w.pool, enc)
 	w.t.Cleanup(func() {
+		llmkeys.Wait()
 		instance.enc = nil
 		llmkeys.Configure(nil, nil)
 		anthropic.SetKeyRejectedHook(nil)
+		anthropic.SetKeyAcceptedHook(nil)
 	})
 
 	// Store the tenant's key the way the setup form does.
@@ -103,7 +108,7 @@ func (w *world) withKeys() *keyedAPI {
 func TestRun_UsesTheTenantsKeyAndRecordsIt(t *testing.T) {
 	w := newWorld(t)
 	api := w.withKeys()
-	anthropic.ResetUnstampedCallSites()
+	noUnstamped := llmkeystest.WatchUnstamped(t)
 	promo := w.agent("Promo Writer", "add_task_comment")
 	tk := w.assign("Write a post for trivia night", promo.UserID)
 
@@ -129,14 +134,12 @@ func TestRun_UsesTheTenantsKeyAndRecordsIt(t *testing.T) {
 			t.Errorf("model call %d used %q, want the tenant's key", i+1, k)
 		}
 	}
-	if sites := anthropic.UnstampedCallSites(); len(sites) != 0 {
-		t.Errorf("the run made unstamped model calls from: %v", sites)
-	}
+	noUnstamped()
 }
 
 func TestRun_TenantWithoutAKeyRunsOnGlobalAndRecordsIt(t *testing.T) {
 	w := newWorld(t)
-	anthropic.ResetUnstampedCallSites()
+	noUnstamped := llmkeystest.WatchUnstamped(t)
 	promo := w.agent("Promo Writer")
 	w.assign("Write a post for trivia night", promo.UserID)
 	w.llm.script(callTool(toolFinishTaskRun, map[string]any{"summary": "Done.", "outcome": OutcomeDone}))
@@ -150,9 +153,7 @@ func TestRun_TenantWithoutAKeyRunsOnGlobalAndRecordsIt(t *testing.T) {
 	if run.KeySource != "global" || run.KeySuffix != "-key" {
 		t.Errorf("run recorded key_source=%q key_suffix=%q, want global/-key", run.KeySource, run.KeySuffix)
 	}
-	if sites := anthropic.UnstampedCallSites(); len(sites) != 0 {
-		t.Errorf("the run made unstamped model calls from: %v", sites)
-	}
+	noUnstamped()
 }
 
 // The key is revoked between the run's first and second model calls. The
@@ -161,13 +162,14 @@ func TestRun_TenantWithoutAKeyRunsOnGlobalAndRecordsIt(t *testing.T) {
 func TestRun_KeyRevokedMidRunFailsTheRunAndTellsAdmins(t *testing.T) {
 	w := newWorld(t)
 	api := w.withKeys()
-	type notice struct {
-		tenant uuid.UUID
-		body   string
-	}
-	var notices []notice
-	llmkeys.SetAdminNotifier(func(_ context.Context, id uuid.UUID, _, body string) {
-		notices = append(notices, notice{id, body})
+	var (
+		mu      sync.Mutex
+		notices []llmkeys.RejectedNotice
+	)
+	llmkeys.SetAdminNotifier(func(_ context.Context, n llmkeys.RejectedNotice) {
+		mu.Lock()
+		defer mu.Unlock()
+		notices = append(notices, n)
 	})
 	t.Cleanup(func() { llmkeys.SetAdminNotifier(nil) })
 
@@ -203,9 +205,12 @@ func TestRun_KeyRevokedMidRunFailsTheRunAndTellsAdmins(t *testing.T) {
 			t.Fatalf("model call %d used %q: a rejected tenant key must never fall back to the global key", i+1, k)
 		}
 	}
-	if len(notices) != 1 || notices[0].tenant != w.tenant.ID || !strings.Contains(notices[0].body, "5151") {
+	llmkeys.Wait()
+	mu.Lock()
+	if len(notices) != 1 || notices[0] != (llmkeys.RejectedNotice{TenantID: w.tenant.ID, KeySuffix: "5151"}) {
 		t.Fatalf("the tenant's admins should be told once: %+v", notices)
 	}
+	mu.Unlock()
 	reloaded, events := w.taskNow(tk.ID)
 	if reloaded.Status != "blocked" {
 		t.Errorf("task status = %s, want blocked", reloaded.Status)
@@ -226,7 +231,7 @@ func TestRun_KeyRevokedMidRunFailsTheRunAndTellsAdmins(t *testing.T) {
 func TestAgentLoop_StampsItsTenantsKeyWhateverContextItIsGiven(t *testing.T) {
 	w := newWorld(t)
 	api := w.withKeys()
-	anthropic.ResetUnstampedCallSites()
+	noUnstamped := llmkeystest.WatchUnstamped(t)
 	user, err := models.GetUserByID(w.ctx, w.pool, w.tenant.ID, w.maya.UserID)
 	if err != nil || user == nil {
 		t.Fatalf("loading user: %v", err)
@@ -255,7 +260,86 @@ func TestAgentLoop_StampsItsTenantsKeyWhateverContextItIsGiven(t *testing.T) {
 			t.Fatalf("%s: the loop's model call used %q, want the tenant's key (calls so far %d)", name, keys[len(keys)-1], len(keys))
 		}
 	}
-	if sites := anthropic.UnstampedCallSites(); len(sites) != 0 {
-		t.Errorf("unstamped model calls from: %v", sites)
+	noUnstamped()
+}
+
+// A person writes to Kit while the workspace's key is rejected. The model
+// can't be called to write a reply, so the loop sends a fixed one: without
+// it they get silence, and an admin trying to fix the key by asking Kit
+// gets nowhere. It says where the fix is and never shows the key.
+func TestAgentLoop_RejectedKeyTellsThePersonWhoWroteWhereToFixIt(t *testing.T) {
+	w := newWorld(t)
+	api := w.withKeys()
+	api.revoke()
+	user, err := models.GetUserByID(w.ctx, w.pool, w.tenant.ID, w.maya.UserID)
+	if err != nil || user == nil {
+		t.Fatalf("loading user: %v", err)
+	}
+	session, err := models.GetOrCreateSession(w.ctx, w.pool, w.tenant.ID, "D_rejected_"+uuid.NewString()[:8], "", user.ID)
+	if err != nil {
+		t.Fatalf("creating session: %v", err)
+	}
+	sentBefore := len(w.slack.Captured)
+
+	err = instance.agent.Run(context.Background(), agent.RunInput{
+		Slack: w.slack, Tenant: w.tenant, User: user, Session: session,
+		Channel: session.SlackChannelID, UserText: "clear the Anthropic key", Model: "claude-test",
+	})
+	var rejected *anthropic.KeyRejectedError
+	if !errors.As(err, &rejected) {
+		t.Fatalf("run err = %v, want the KeyRejectedError (the run still fails)", err)
+	}
+	var sent []kitslack.CapturedMessage
+	for _, m := range w.slack.Captured[sentBefore:] {
+		if m.Text != "_Thinking..._" { // the loop's status line
+			sent = append(sent, m)
+		}
+	}
+	if len(sent) != 1 {
+		t.Fatalf("want exactly one message to the person who wrote, got %d: %+v", len(sent), sent)
+	}
+	msg := sent[0]
+	wantLink := "http://kit.test/" + w.tenant.Slug + "/web/admin/integrations"
+	if msg.Channel != session.SlackChannelID || !strings.Contains(msg.Text, "5151") || !strings.Contains(msg.Text, wantLink) {
+		t.Errorf("the notice should go to their conversation, name the key's suffix and link %s; got %+v", wantLink, msg)
+	}
+	if strings.Contains(msg.Text, testTenantKey) {
+		t.Error("the notice leaked the key")
+	}
+	for i, k := range api.seen() {
+		if k != testTenantKey {
+			t.Fatalf("model call %d used %q: nothing may fall back to the global key", i+1, k)
+		}
+	}
+	if len(api.seen()) != 1 {
+		t.Errorf("the notice must not cost a model call: saw %d calls, want the 1 that was rejected", len(api.seen()))
+	}
+}
+
+// When the tenant's key can't be loaded at all, the run fails and is
+// recorded as having had no usable key, not as a run on Kit's.
+func TestRun_UnreadableKeyIsNotRecordedAsGlobal(t *testing.T) {
+	w := newWorld(t)
+	api := w.withKeys()
+	if _, err := w.pool.Exec(w.ctx,
+		`UPDATE integrations SET primary_token = 'not-valid-ciphertext' WHERE tenant_id = $1 AND provider = $2`,
+		w.tenant.ID, llmkeys.Provider); err != nil {
+		t.Fatalf("corrupting the stored key: %v", err)
+	}
+	llmkeys.Invalidate(w.tenant.ID)
+	promo := w.agent("Promo Writer")
+	w.assign("Write a post for trivia night", promo.UserID)
+	w.llm.script(callTool(toolFinishTaskRun, map[string]any{"summary": "Done.", "outcome": OutcomeDone}))
+	w.runDue()
+
+	run := w.onlyRun()
+	if run.Status != StatusFailed {
+		t.Fatalf("run status = %s, want failed", run.Status)
+	}
+	if run.KeySource != "unavailable" || run.KeySuffix != "" {
+		t.Errorf("run recorded key_source=%q key_suffix=%q, want unavailable and no suffix", run.KeySource, run.KeySuffix)
+	}
+	if n := len(api.seen()); n != 0 {
+		t.Errorf("%d model calls went out with no usable key", n)
 	}
 }

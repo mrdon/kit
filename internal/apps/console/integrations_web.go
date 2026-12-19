@@ -64,7 +64,8 @@ func (a *App) handleIntegrationConnect(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleIntegrationDelete removes an integration the caller owns (admins any
-// in-tenant row).
+// in-tenant row). 204 means removed; 202 means removal needs approval and a
+// card was filed for it.
 func (a *App) handleIntegrationDelete(w http.ResponseWriter, r *http.Request) {
 	caller := auth.CallerFromContext(r.Context())
 	if caller == nil {
@@ -81,10 +82,15 @@ func (a *App) handleIntegrationDelete(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusForbidden, "You can't remove that integration.")
 			return
 		}
+		var queued *integrations.DeleteQueuedError
+		if errors.As(err, &queued) {
+			// Removing this integration is a gated action: nothing was
+			// deleted, an approval card was filed instead.
+			writeJSON(w, http.StatusAccepted, map[string]any{"queued": true, "message": queued.Message})
+			return
+		}
 		if errors.Is(err, llmkeys.ErrClearNeedsApproval) {
-			// Clearing the workspace's Anthropic key is a gated tool; this
-			// button is not a way around the approval card.
-			writeErr(w, http.StatusConflict, "Removing the Anthropic key needs approval. Ask Kit to \"clear the Anthropic key\", then approve the card it files.")
+			writeErr(w, http.StatusConflict, "Removing the Anthropic key needs approval, and the approval card could not be filed. Try again.")
 			return
 		}
 		slog.Error("console: deleting integration", "id", id, "error", err)

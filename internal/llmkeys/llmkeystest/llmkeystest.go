@@ -41,9 +41,27 @@ func Configure(t testing.TB, pool *pgxpool.Pool, enc *crypto.Encryptor) {
 	t.Helper()
 	llmkeys.Configure(pool, enc)
 	t.Cleanup(func() {
+		llmkeys.Wait()
 		llmkeys.Configure(nil, nil)
 		anthropic.SetKeyRejectedHook(nil)
+		anthropic.SetKeyAcceptedHook(nil)
 	})
+}
+
+// WatchUnstamped starts watching for model calls made on a context nobody
+// stamped. Call the function it returns once the entry point under test
+// has run: it fails the test if any such call was made since, naming the
+// call sites this process has seen.
+func WatchUnstamped(t testing.TB) (check func()) {
+	t.Helper()
+	before := anthropic.UnstampedCallCount()
+	return func() {
+		t.Helper()
+		if n := anthropic.UnstampedCallCount() - before; n != 0 {
+			t.Errorf("%d model call(s) went out on an unstamped context; unstamped call sites seen in this process: %v",
+				n, anthropic.UnstampedCallSites())
+		}
+	}
 }
 
 // StoreKey saves key as the tenant's own Anthropic key, the way the setup
@@ -73,19 +91,35 @@ type API struct {
 	mu   sync.Mutex
 	keys []string
 	// Reply, when set, is the text of every Messages reply.
-	Reply string
-	srv   *httptest.Server
+	Reply    string
+	rejected map[string]bool
+	srv      *httptest.Server
+}
+
+// Reject makes the stand-in answer key the way Anthropic answers a revoked
+// one: 401 authentication_error.
+func (a *API) Reject(key string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.rejected[key] = true
 }
 
 // NewAPI starts the stand-in; it stops with the test.
 func NewAPI(t testing.TB) *API {
 	t.Helper()
-	a := &API{Reply: "ok"}
+	a := &API{Reply: "ok", rejected: map[string]bool{}}
 	a.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		key := r.Header.Get("x-api-key")
 		a.mu.Lock()
-		a.keys = append(a.keys, r.Header.Get("x-api-key"))
+		a.keys = append(a.keys, key)
 		reply := a.Reply
+		rejected := a.rejected[key]
 		a.mu.Unlock()
+		if rejected {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}`))
+			return
+		}
 		if r.URL.Path == "/v1/models" {
 			_, _ = w.Write([]byte(`{"data":[]}`))
 			return

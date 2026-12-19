@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -47,32 +48,68 @@ func GetStatus(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID) (Sta
 	return st, nil
 }
 
+// IntegrationsURL is the console page where an admin replaces or removes
+// the workspace's key. It works without any model call, which matters
+// when the reason for going there is a key Anthropic rejects. Empty when
+// the base URL or slug is unknown.
+func IntegrationsURL(baseURL, tenantSlug string) string {
+	if baseURL == "" || tenantSlug == "" {
+		return ""
+	}
+	return strings.TrimRight(baseURL, "/") + "/" + tenantSlug + "/web/admin/integrations"
+}
+
 // ErrClearNeedsApproval is returned when the tenant's key would be deleted
 // outside an approved clear_anthropic_key call.
 var ErrClearNeedsApproval = errors.New(
 	"removing the Anthropic key needs approval: ask Kit to clear the Anthropic key, then approve the card it files")
 
-// requireApproval is the guard on every delete of an anthropic
-// integration row. Only tools.Registry puts an approval token on a
-// context, when it dispatches a gated tool somebody approved, so the
-// clear_anthropic_key handler is the one way to the delete; the console's
-// generic "remove integration" button and any future caller are refused.
-func requireApproval(ctx context.Context) error {
-	if _, _, ok := approval.FromCtx(ctx); !ok {
+// requireApprovedClear is the guard on every delete of an anthropic
+// integration row, whoever calls models.DeleteIntegration. An approval
+// token on the context is not enough (anything can mint one): the token
+// must name a card that is, right now, this tenant's gate card for
+// clear_anthropic_key in the middle of being resolved with that token.
+// Only cards.ResolveDecision puts a card in that state, after an admin
+// approved it, so the approved tool handler is the one way to the delete.
+func requireApprovedClear(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID) error {
+	cardID, resolveToken, ok := approval.FromCtx(ctx)
+	if !ok || pool == nil {
+		return ErrClearNeedsApproval
+	}
+	var approved bool
+	err := pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1
+			FROM app_cards c
+			JOIN app_card_decisions d ON d.card_id = c.id AND d.tenant_id = c.tenant_id
+			JOIN app_card_decision_options o
+			  ON o.card_id = c.id AND o.tenant_id = c.tenant_id AND o.option_id = d.resolved_option_id
+			WHERE c.tenant_id = $1 AND c.id = $2
+			  AND c.state = 'resolving'
+			  AND d.is_gate_artifact
+			  AND d.resolve_token = $3
+			  AND o.tool_name = $4
+		)`, tenantID, cardID, resolveToken, ToolClearKey).Scan(&approved)
+	if err != nil {
+		return fmt.Errorf("checking the approval to clear the Anthropic key: %w", err)
+	}
+	if !approved {
 		return ErrClearNeedsApproval
 	}
 	return nil
 }
 
 func init() {
-	models.GuardIntegrationDelete(Provider, requireApproval)
+	models.GuardIntegrationDelete(Provider, requireApprovedClear)
 }
 
 // Clear deletes the tenant's key so its calls go back to the global key.
-// It reports false when there was no key. ctx must carry the approval
-// token of an approved clear_anthropic_key call.
+// It reports false when there was no key. It is safe to export: the
+// delete it makes goes through the same guard as every other, so it does
+// nothing unless ctx carries the approval of this tenant's own
+// clear_anthropic_key card.
 func Clear(ctx context.Context, pool *pgxpool.Pool, tenantID, callerUserID uuid.UUID, isAdmin bool) (bool, error) {
-	if err := requireApproval(ctx); err != nil {
+	if err := requireApprovedClear(ctx, pool, tenantID); err != nil {
 		return false, err
 	}
 	integ, err := models.GetIntegration(ctx, pool, tenantID, Provider, AuthType, nil)

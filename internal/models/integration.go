@@ -32,15 +32,19 @@ var ErrIntegrationForbidden = errors.New("not allowed to modify this integration
 
 // integrationDeleteGuards holds, per provider, a check DeleteIntegration
 // runs before it removes a row of that provider.
-var integrationDeleteGuards sync.Map // provider -> func(context.Context) error
+var integrationDeleteGuards sync.Map // provider -> IntegrationDeleteGuard
+
+// IntegrationDeleteGuard decides whether a tenant's integration row of
+// some provider may be deleted on this context.
+type IntegrationDeleteGuard func(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID) error
 
 // GuardIntegrationDelete makes every delete of a provider's integration
 // rows pass guard first; a non-nil error from it is returned and nothing
 // is deleted. This is how a delete that needs human approval stays
-// guarded whoever calls DeleteIntegration: the guard checks for the
-// approval marker on ctx (see internal/llmkeys, and
-// .claude/skills/gated-tools-guide.md "self-guarded operation").
-func GuardIntegrationDelete(provider string, guard func(ctx context.Context) error) {
+// guarded whoever calls DeleteIntegration: the guard checks that ctx
+// carries the approval of a real card for this tenant (see
+// internal/llmkeys, and .claude/skills/gated-tools-guide.md).
+func GuardIntegrationDelete(provider string, guard IntegrationDeleteGuard) {
 	integrationDeleteGuards.Store(provider, guard)
 }
 
@@ -335,36 +339,6 @@ func UpdateIntegrationTokens(
 	return nil
 }
 
-// MarkTenantIntegrationConfigOnce merges patch into the non-secret config
-// of a tenant-scoped integration, but only if config has no onceKey yet.
-// It reports whether this call was the one that wrote it, so a caller can
-// do something exactly once across processes (e.g. tell the admins a key
-// was rejected) without a table of its own.
-func MarkTenantIntegrationConfigOnce(
-	ctx context.Context,
-	pool *pgxpool.Pool,
-	tenantID uuid.UUID,
-	provider, authType, onceKey string,
-	patch map[string]any,
-) (bool, error) {
-	patchJSON, err := json.Marshal(patch)
-	if err != nil {
-		return false, fmt.Errorf("marshaling config patch: %w", err)
-	}
-	ct, err := pool.Exec(ctx, `
-		UPDATE integrations
-		SET config = COALESCE(config, '{}'::jsonb) || $4::jsonb
-		WHERE tenant_id = $1 AND provider = $2 AND auth_type = $3
-		  AND user_id IS NULL
-		  AND NOT (COALESCE(config, '{}'::jsonb) ? $5)`,
-		tenantID, provider, authType, patchJSON, onceKey,
-	)
-	if err != nil {
-		return false, fmt.Errorf("marking integration config: %w", err)
-	}
-	return ct.RowsAffected() == 1, nil
-}
-
 // ListIntegrations returns integrations visible to the caller. When
 // includeAll is true (admin caller), every row in the tenant is returned.
 // Otherwise: tenant-scoped rows (user_id IS NULL) plus the caller's own
@@ -447,7 +421,7 @@ func DeleteIntegration(
 		}
 	}
 	if guard, ok := integrationDeleteGuards.Load(provider); ok {
-		if err := guard.(func(context.Context) error)(ctx); err != nil {
+		if err := guard.(IntegrationDeleteGuard)(ctx, pool, tenantID); err != nil {
 			return err
 		}
 	}

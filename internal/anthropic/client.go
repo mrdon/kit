@@ -257,7 +257,7 @@ func (c *Client) CreateMessage(ctx context.Context, req *Request) (*Response, er
 	if err != nil {
 		return nil, err
 	}
-	if err := c.checkCooldown(key); err != nil {
+	if err := c.checkCooldown(key, req.Model); err != nil {
 		return nil, err
 	}
 
@@ -281,13 +281,14 @@ func (c *Client) CreateMessage(ctx context.Context, req *Request) (*Response, er
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, c.keyFailure(ctx, key, resp, &APIError{StatusCode: resp.StatusCode, Body: string(respBody)})
+		return nil, c.keyFailure(ctx, key, req.Model, resp, &APIError{StatusCode: resp.StatusCode, Body: string(respBody)})
 	}
 
 	var result Response
 	if err := json.Unmarshal(respBody, &result); err != nil {
 		return nil, fmt.Errorf("decoding response: %w", err)
 	}
+	keyAccepted(ctx, key)
 
 	return &result, nil
 }

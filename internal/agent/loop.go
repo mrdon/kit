@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/mrdon/kit/internal/anthropic"
+	"github.com/mrdon/kit/internal/llmkeys"
 	"github.com/mrdon/kit/internal/models"
 	"github.com/mrdon/kit/internal/services"
 	"github.com/mrdon/kit/internal/tools"
@@ -432,6 +433,29 @@ func (a *Agent) sendFallback(ctx context.Context, ec *tools.ExecContext, in RunI
 		return
 	}
 	_ = in.Slack.PostMessage(ctx, in.Channel, in.ThreadTS, fallback)
+}
+
+// sendKeyRejectedNotice tells the person who wrote that Kit can't answer
+// because Anthropic rejected the workspace's own API key. It is a fixed
+// message: no model call can be made to write one. Without it the person
+// gets silence, and an admin trying to fix the key by asking Kit gets
+// nowhere, so it says where the fix is.
+func (a *Agent) sendKeyRejectedNotice(ctx context.Context, ec *tools.ExecContext, in RunInput, rejected *anthropic.KeyRejectedError) {
+	notice := fmt.Sprintf("I can't answer right now: Anthropic rejected this workspace's own API key (ending %s). "+
+		"An admin can replace or remove it on the Integrations page in Kit's web console", rejected.Key.Suffix)
+	if u := llmkeys.IntegrationsURL(a.baseURL, in.Tenant.Slug); u != "" {
+		notice += ": " + u
+	} else {
+		notice += "."
+	}
+	notice += " I can't help with that in chat until the key works."
+	if ec != nil && ec.Responder != nil {
+		_ = ec.Responder.Send(ctx, notice)
+		return
+	}
+	if in.Slack != nil {
+		_ = in.Slack.PostMessage(ctx, in.Channel, in.ThreadTS, notice)
+	}
 }
 
 // sendRateLimitNotice replies with a friendly "start a new thread"

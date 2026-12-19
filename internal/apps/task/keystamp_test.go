@@ -31,7 +31,7 @@ func TestDetachedTaskGoroutines_UseTheTenantsKey(t *testing.T) {
 			llmkeystest.StoreKey(t, keyed.pool, enc, keyed.tenant.ID, keyed.admin.ID, tenantKey)
 			api := llmkeystest.NewAPI(t)
 			api.Reply = "none"
-			anthropic.ResetUnstampedCallSites()
+			noUnstamped := llmkeystest.WatchUnstamped(t)
 
 			tc.run(t, keyed, api.Client(), Task{TenantID: keyed.tenant.ID, Title: "Order hops", Description: "For the fall IPA"})
 			tc.run(t, plain, api.Client(), Task{TenantID: plain.tenant.ID, Title: "Order hops", Description: "For the fall IPA"})
@@ -46,9 +46,7 @@ func TestDetachedTaskGoroutines_UseTheTenantsKey(t *testing.T) {
 			if keys[1] != llmkeystest.GlobalKey {
 				t.Errorf("the tenant without a key was called with %q, want the global key", keys[1])
 			}
-			if sites := anthropic.UnstampedCallSites(); len(sites) != 0 {
-				t.Errorf("unstamped model calls from: %v", sites)
-			}
+			noUnstamped()
 		})
 	}
 }

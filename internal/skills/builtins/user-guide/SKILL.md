@@ -102,12 +102,12 @@ By default Kit's AI runs on Kit's Anthropic account. An admin can put the worksp
 
 > "Set our Anthropic key."
 
-Kit replies with a one-time link to a secure form; paste the key there. It never goes through chat. Kit checks the key with Anthropic before saving it, and from then on every AI call for your workspace uses it. The same form is on the console's **Integrations** page.
+Kit replies with a one-time link to a secure form; paste the key there. It never goes through chat. Kit checks the key with Anthropic before saving it. New work for your workspace then uses it; anything already running (an agent partway through a task, say) finishes on the key it started with. The same form is on the console's **Integrations** page, under **Connect**.
 
 - It must be an API key from the Claude Console. A Claude Pro, Max or Team sign-in token (`sk-ant-oat...`) is refused: Anthropic's terms don't allow Kit to run on a subscription.
 - "What Anthropic key are we using?" shows whether you're on your own key or Kit's, and the key's last four characters. Kit never shows the whole key.
-- "Clear our Anthropic key" puts you back on Kit's key, after an admin approves the card. To swap keys, just set a new one.
-- If Anthropic stops accepting your key (it was revoked or disabled), the work that needed it fails and admins get a card saying so. Kit does not quietly switch to its own key.
+- "Clear our Anthropic key", or **Disconnect** on the Integrations page, puts you back on Kit's key once an admin approves the card. To swap keys, just set a new one (**Reconnect**).
+- If Anthropic says your key is invalid or revoked, Kit's AI stops working for your workspace: it does not quietly switch to its own key. Anyone who messages Kit is told why, and admins get a card. Fix it on the console's **Integrations** page (Reconnect or Disconnect), since Kit can't help in chat until the key works. If the key starts working again by itself, Kit notices and carries on.
 
 ## Web console
 

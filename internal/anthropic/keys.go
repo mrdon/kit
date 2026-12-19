@@ -14,6 +14,7 @@ package anthropic
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -32,6 +33,9 @@ type KeySource string
 const (
 	KeySourceTenant KeySource = "tenant"
 	KeySourceGlobal KeySource = "global"
+	// KeySourceUnavailable: the tenant's key could not be loaded, so its
+	// calls fail. Recorded so a failed run isn't put down to the global key.
+	KeySourceUnavailable KeySource = "unavailable"
 )
 
 // KeyInfo identifies a key without holding it: safe to log and to store.
@@ -93,6 +97,9 @@ func StampedKey(ctx context.Context) (info KeyInfo, ok bool) {
 	if !ok {
 		return KeyInfo{}, false
 	}
+	if st.err != nil {
+		return KeyInfo{Source: KeySourceUnavailable, TenantID: st.tenantID}, true
+	}
 	if st.secret == "" {
 		return KeyInfo{Source: KeySourceGlobal}, true
 	}
@@ -108,7 +115,11 @@ type pickedKey struct {
 // KeyInfo reports which key a call made with ctx would use, without
 // logging anything. Callers record it for cost allocation.
 func (c *Client) KeyInfo(ctx context.Context) KeyInfo {
-	if st, ok := ctx.Value(keyCtxKey{}).(*keyStamp); ok && st.secret != "" {
+	st, ok := ctx.Value(keyCtxKey{}).(*keyStamp)
+	switch {
+	case ok && st.err != nil:
+		return KeyInfo{Source: KeySourceUnavailable, TenantID: st.tenantID}
+	case ok && st.secret != "":
 		return KeyInfo{Source: KeySourceTenant, Suffix: KeySuffix(st.secret), TenantID: st.tenantID}
 	}
 	return c.globalInfo()
@@ -137,27 +148,67 @@ func (c *Client) pickKey(ctx context.Context) (pickedKey, error) {
 }
 
 // keyFailure turns a non-200 response into the error the caller sees,
-// after noting what it says about the key: a 429 starts that key's
-// cooldown, and a 401 or 403 on a tenant's key means the key is revoked
-// or invalid.
-func (c *Client) keyFailure(ctx context.Context, k pickedKey, resp *http.Response, apiErr *APIError) error {
+// after noting what it says about the key:
+//
+//   - 429 on a tenant's key starts that key's cooldown for that model;
+//   - 401 authentication_error on a tenant's key means the key is revoked
+//     or invalid: the key is reported rejected and the call fails;
+//   - 403 on a tenant's key (a model or feature the key may not use) fails
+//     this call only. The key still works for other things, so it is not
+//     marked.
+//
+// Nothing here ever retries on the global key.
+func (c *Client) keyFailure(ctx context.Context, k pickedKey, model string, resp *http.Response, apiErr *APIError) error {
+	if k.info.Source != KeySourceTenant {
+		return apiErr
+	}
 	switch resp.StatusCode {
 	case http.StatusTooManyRequests:
-		c.startCooldown(k, resp.Header)
-	case http.StatusUnauthorized, http.StatusForbidden:
-		if k.info.Source == KeySourceTenant {
-			if hook := keyRejectedHook.Load(); hook != nil {
-				(*hook)(context.WithoutCancel(ctx), KeyRejection{Key: k.info, Status: resp.StatusCode})
-			}
-			return &KeyRejectedError{Key: k.info, API: apiErr}
+		c.startCooldown(k, model, resp.Header)
+	case http.StatusUnauthorized:
+		if apiErrorType(apiErr.Body) != "authentication_error" {
+			return apiErr
 		}
+		if hook := keyRejectedHook.Load(); hook != nil {
+			(*hook)(context.WithoutCancel(ctx), KeyRejection{Key: k.info, Status: resp.StatusCode})
+		}
+		return &KeyRejectedError{Key: k.info, API: apiErr}
+	case http.StatusForbidden:
+		return &KeyPermissionError{Key: k.info, Model: model, API: apiErr}
 	}
 	return apiErr
 }
 
-// KeyRejectedError is a 401 or 403 from Anthropic on a tenant's own key.
-// The call is never retried on the global key: that would hide a broken
-// key and bill Kit for the tenant's work.
+// keyAccepted notes that Anthropic took a tenant's key, so a key once
+// marked rejected can be un-marked. The hook must be cheap: it runs on
+// every successful call made on a tenant's key.
+func keyAccepted(ctx context.Context, k pickedKey) {
+	if k.info.Source != KeySourceTenant {
+		return
+	}
+	if hook := keyAcceptedHook.Load(); hook != nil {
+		(*hook)(context.WithoutCancel(ctx), k.info)
+	}
+}
+
+// apiErrorType reads error.type from an Anthropic error body ("" if the
+// body isn't one).
+func apiErrorType(body string) string {
+	var parsed struct {
+		Error struct {
+			Type string `json:"type"`
+		} `json:"error"`
+	}
+	if json.Unmarshal([]byte(body), &parsed) != nil {
+		return ""
+	}
+	return parsed.Error.Type
+}
+
+// KeyRejectedError is a 401 authentication_error from Anthropic on a
+// tenant's own key: the key is revoked, disabled or wrong. The call is
+// never retried, on this key or on the global one: that would hide a
+// broken key and bill Kit for the tenant's work.
 type KeyRejectedError struct {
 	Key KeyInfo
 	API *APIError
@@ -170,24 +221,57 @@ func (e *KeyRejectedError) Error() string {
 
 func (e *KeyRejectedError) Unwrap() error { return e.API }
 
+// KeyPermissionError is a 403 from Anthropic on a tenant's own key: the
+// key is valid but may not do what this call asked (most often, use this
+// model). Only this call fails; the key is not marked rejected.
+type KeyPermissionError struct {
+	Key   KeyInfo
+	Model string
+	API   *APIError
+}
+
+func (e *KeyPermissionError) Error() string {
+	return fmt.Sprintf("Anthropic refused this request on this workspace's API key (ending %s): the key is not allowed to do this "+
+		"(model %q). The key itself still works; check its permissions in the Claude Console. %s",
+		e.Key.Suffix, e.Model, e.API.Error())
+}
+
+func (e *KeyPermissionError) Unwrap() error { return e.API }
+
 // KeyRejection is what the rejected-key hook is told.
 type KeyRejection struct {
 	Key    KeyInfo
 	Status int
 }
 
-var keyRejectedHook atomic.Pointer[func(context.Context, KeyRejection)]
+var (
+	keyRejectedHook atomic.Pointer[func(context.Context, KeyRejection)]
+	keyAcceptedHook atomic.Pointer[func(context.Context, KeyInfo)]
+)
 
-// SetKeyRejectedHook registers the function called, synchronously, each
-// time Anthropic rejects a tenant's key. The ctx it gets is detached from
-// the request's cancellation. internal/llmkeys uses it to tell the
-// tenant's admins; pass nil to remove it.
+// SetKeyRejectedHook registers the function called each time Anthropic
+// rejects a tenant's key. It runs on the failing call's goroutine, so it
+// must return quickly; the ctx it gets is detached from the request's
+// cancellation. internal/llmkeys uses it to tell the tenant's admins;
+// pass nil to remove it.
 func SetKeyRejectedHook(fn func(context.Context, KeyRejection)) {
 	if fn == nil {
 		keyRejectedHook.Store(nil)
 		return
 	}
 	keyRejectedHook.Store(&fn)
+}
+
+// SetKeyAcceptedHook registers the function called after every successful
+// call on a tenant's key. It runs on the calling goroutine and must be
+// cheap. internal/llmkeys uses it to clear a stale "rejected" mark; pass
+// nil to remove it.
+func SetKeyAcceptedHook(fn func(context.Context, KeyInfo)) {
+	if fn == nil {
+		keyAcceptedHook.Store(nil)
+		return
+	}
+	keyAcceptedHook.Store(&fn)
 }
 
 // CheckKey asks Anthropic whether key works, with one cheap GET /v1/models
@@ -199,7 +283,15 @@ func (c *Client) CheckKey(ctx context.Context, key string) error {
 
 // --- unstamped calls ---
 
-var unstampedSites sync.Map // call site -> struct{}
+var (
+	unstampedSites sync.Map // call site -> struct{}
+	unstampedCalls atomic.Uint64
+)
+
+// UnstampedCallCount is how many unstamped calls this process has made.
+// A test reads it before and after driving an entry point and fails if it
+// moved; unlike the per-site warning it counts every call.
+func UnstampedCallCount() uint64 { return unstampedCalls.Load() }
 
 const packagePrefix = "github.com/mrdon/kit/internal/anthropic."
 
@@ -207,6 +299,7 @@ const packagePrefix = "github.com/mrdon/kit/internal/anthropic."
 // per site keeps a hot path from flooding the log while still naming
 // every place that needs fixing.
 func warnUnstamped() {
+	unstampedCalls.Add(1)
 	site := callSite()
 	if _, seen := unstampedSites.LoadOrStore(site, struct{}{}); seen {
 		return
@@ -242,8 +335,8 @@ func shortFile(path string) string {
 }
 
 // UnstampedCallSites lists every call site that has made an unstamped
-// call in this process, sorted. Tests assert it stays empty across an
-// entry point; it is also handy in a debugger.
+// call in this process, sorted: what to print when UnstampedCallCount
+// moved.
 func UnstampedCallSites() []string {
 	var out []string
 	unstampedSites.Range(func(k, _ any) bool {
@@ -252,12 +345,4 @@ func UnstampedCallSites() []string {
 	})
 	sort.Strings(out)
 	return out
-}
-
-// ResetUnstampedCallSites forgets the sites seen so far. Test-only.
-func ResetUnstampedCallSites() {
-	unstampedSites.Range(func(k, _ any) bool {
-		unstampedSites.Delete(k)
-		return true
-	})
 }

@@ -17,6 +17,8 @@ func SetNowForTest(fn func() time.Time) (restore func()) {
 func ResetForTest() {
 	cache.mu.Lock()
 	cache.entries = map[uuid.UUID]cached{}
+	cache.rejected = map[uuid.UUID]string{}
+	cache.errLogged = map[uuid.UUID]time.Time{}
 	cache.mu.Unlock()
 	defaults.mu.Lock()
 	defaults.pool, defaults.enc, defaults.notify = nil, nil, nil
