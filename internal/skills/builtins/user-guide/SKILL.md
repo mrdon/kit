@@ -87,6 +87,14 @@ Kit remembers important facts from conversations. These are short-lived, context
 
 Use `search_memories` to find previously saved facts, or `forget_memory` to remove one.
 
+## Kept files
+
+Agents that run code (see **Sandbox runners** under the web console) work in a sandbox that is thrown away after each run. What they put in its `keep/` folder is saved as **kept files** and is there again next time: a spreadsheet of leads, a script, a running log. Every save is a new version, and old versions stay for 90 days.
+
+A kept file belongs to one of four places: an **agent** (its own working files; admins can see and edit them), an agent's files **about one person** (only that person sees them, and the agent only gets them back when it is working for that person), a **role** (everyone in the role, and agents holding it), or the **tenant** (everyone reads; only admins write, and agents never do).
+
+Tools, in Slack and over MCP: `list_kept_files`, `get_kept_file`, `put_kept_file`, `get_file_history`, `delete_kept_file`. A file is at most 25 MB. Kit refuses to keep anything that looks like a password or key, and points you to the vault instead. If an agent and a person change the same file at once, nothing is overwritten: the agent's copy is saved beside it as `<name>.conflict-<run>` with a comment on the task.
+
 ## Tasks
 
 Kit tracks tasks for your team. Create them from conversation or explicitly:

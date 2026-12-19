@@ -1,8 +1,9 @@
 # Agent sandbox — kit-runner, kept files and library scripts
 
-Status: **proposed**, 2026-12-19. Split out of `docs/agent-swarm.md` so it can be
-built as a **separate track, in parallel**, by its own agent. Nothing here is built
-yet. Code references checked against `main` at `4ddb2f3`.
+Status: **R1 and R2 built** on the `agent-sandbox` branch; R3 and R4 proposed.
+Written 2026-12-19, split out of `docs/agent-swarm.md` so it can be built as a
+**separate track, in parallel**, by its own agent. Code references checked against
+`main` at `4ddb2f3`.
 
 ## How to build this track
 
