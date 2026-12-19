@@ -1,460 +1,440 @@
 # Agent swarm — named, single-job agents that hand work off through Kit tasks
 
-Status: **proposed**, 2026-12-18. Hand-off doc: nothing here is built yet. Written after
-a design session; code references were checked against `main` at `651d554`.
+Status: **proposed**, 2026-12-18; restructured for building 2026-12-19. Nothing here
+is built yet. Code references checked against `main` at `4ddb2f3`. The sandbox, kept
+files and scripts are a separate, parallel track: `docs/agent-sandbox.md`.
 
 ## Why
 
 One agent doing everything gets worse at all of it (context rot). The pattern that
 works is several **named agents with one job each**, passing work through a shared
 queue, with a human approving at the edges. In the off-the-shelf versions (Claude Code
-on a VPS + tmux + a `handoff.md` file + a chat bot per agent), the operator ends up
-restarting sessions by hand, nudging every handoff, and getting no memory and no
-schedules. Kit already has the hard parts: an always-on service, a scheduler, tasks,
-memories, skills, decision cards that pause and resume, and Slack. What's missing is
-the agents themselves and the handoff trigger.
-
-Mapping:
+on a VPS + tmux + a `handoff.md` file + a chat bot per agent), the operator restarts
+sessions by hand, nudges every handoff, and gets no memory and no schedules. Kit
+already has the hard parts: an always-on service, a scheduler, tasks, memories,
+skills, decision cards that pause and resume, and Slack. What's missing is the agents
+themselves and the handoff trigger.
 
 - `handoff.md` → **Kit tasks**: role-owned, with status, comments as the handoff log, and an assignee.
-- Telegram bot per agent → **one Kit Slack bot**, posting as each agent (persona).
-- `CLAUDE.md` per agent → an **agent profile**: name, charter, tools, default model, roles.
-- "Check your own work" → a second agent reviews, and a **decision card** gets the human approval.
-- Remote-controlling a long-running session → a **human-driven Claude Code review** over Kit's MCP (section 9).
+- A chat bot per agent → **one Kit Slack bot**, posting as each agent (persona).
+- `CLAUDE.md` per agent → an **agent profile**: name, charter, tools, model, roles.
+- "Check your own work" → a **decision card** for the human approval at the end.
+- Remote-controlling a long session → a **human-driven Claude Code review** over Kit's MCP (P6).
 
-Example agents for a small brewery: staff scheduler, event manager, marketing manager,
-copywriter, ideator, inventory tracker, inbox triage, compliance/filings clerk, private
-events coordinator, AP clerk. Most map onto apps Kit already has (`events`, `posters`,
-`menu`, `cogs`, `squaresales`, `squareshifts`, `email`, `calendar`). An agent is
-mostly **an app's tools plus a role, a charter and a trigger**.
+An agent is mostly **an app's tools plus a role, a charter and a trigger**. Examples
+for a small brewery: copywriter, inbox triage, inventory clerk, event manager.
 
-## Decisions already made
+## Decisions
 
-- **Agents are Kit users.** Each is a `users` row with `is_agent`, plus an
-  `agent_profiles` row. Role membership (`user_roles`) gives the data scope, so
-  `BuildSystemPrompt`'s role filtering works unchanged and `assignee_user_id` on tasks
-  works unchanged. The agent runs **as itself**, limited to its roles and tool list.
-- **One role list**: the roles an agent is exposed to are both who can use or assign
-  to it and what it can see.
-- **One Slack identity, with personas.** Use the Kit bot plus
-  `chat:write.customize` (username + icon). No Slack account per agent: that raises a
-  terms question, needs an email and token per agent, costs a seat on paid workspaces,
-  and lets agent posts slip past the `bot_id` loop filter.
-- **The gateway is Kit.** Users ask Kit, and a cheap router decides who (section 5).
-  The router picks the **agent**; the agent's **profile picks the model**.
-- **Tasks are the only bus.** Agents are woken by task assignment, never by another
-  agent's Slack message. Slack is where people see the work: a handoff post appears in
-  the role channel, and thread replies become task comments.
-- **No long-lived agent context, no compaction.** Each run is a fresh session that
-  loads charter + role context + task + comment log + memories. Every run ends with a
-  summary comment (done / left / who's next). The comment log *is* the compaction.
-- **Parallel runs.** Each task gets its own session; two copywriter tasks run at the
-  same time. The agent lane gets a capped concurrency (section 3).
-- **Models.** `default_model` is a `provider:model` string. Only Anthropic is
-  implemented, behind a small `Provider` interface so others can plug in later.
-- **Default human touchpoints:** decision cards and Slack messages.
-- **Per-tenant Anthropic API key**, for cost tracking and allocation (section 1b).
+- **Agents are Kit users.** A `users` row with `is_agent`, plus an `agent_profiles`
+  row. Role membership (`user_roles`) is the data scope, so role filtering and
+  `assignee_user_id` work unchanged. The agent runs **as itself**, limited to its roles
+  and its tool list. The same roles say who can assign work to it.
+- **One Slack identity, with personas**: the Kit bot plus `chat:write.customize`
+  (username + icon). No Slack account per agent.
+- **The gateway is Kit.** Kit's own loop hands work to an agent with a `handoff` tool.
+  Kit picks the agent; the agent's profile picks the model.
+- **Tasks are the only bus.** Agents are woken by task assignment or a comment on their
+  task, never by another agent's Slack message.
+- **Every run is fresh, no compaction.** A run loads charter + role context + task +
+  comment log + memory index, and ends with a summary comment (done / left / who's
+  next). The comment log is the memory between runs. A run that needs more stops at
+  its turn limit, says so, and a new run continues.
+- **Runs go in parallel**, with a per-tenant cap.
+- **A run's subject user is optional and explicit.** Most runs (a copywriter) have
+  none. Only a trigger about a person sets one (inbox triage: one run per mailbox, its
+  owner as subject). The subject decides agent + user memory, which personal
+  integrations may be used, and where created tasks land. Asking an agent for
+  something does not make you its subject.
+- **Approvals only at the end, for actions that leave Kit.** Agents run autonomously
+  inside what their roles and tool list allow: reading Kit data, creating tasks,
+  commenting, saving memory, drafting a decision card never ask. Only a tool whose
+  effect leaves Kit (posting to a channel, sending email, a Square write, a social
+  post) files a gate card; approving it runs the call. A tool not in the agent's list
+  doesn't exist for it. That's the whole policy.
+- **Three limits per agent**: turns per run, runs per task, dollars per day.
+- **Models**: `default_model` is a `provider:model` string. Only Anthropic is
+  implemented, behind a small `Provider` interface.
+- **Per-tenant Anthropic key** for cost tracking and allocation (P4).
 
 ## Research conclusions (so they don't get re-litigated)
 
-- **Kit can't run on a Claude subscription.** Anthropic's Claude Code legal docs
-  require API keys for products and the Agent SDK, and forbid routing Pro/Max
-  credentials "on behalf of their users". The 2026 "walk-back" for third-party harnesses
-  added metered API credits, not flat-rate use. Max/Ultra/Team plans do include monthly
-  API credits ($100/$200/up to $500), claimable for a Console org under claude.ai →
-  Settings → Billing.
-  - <https://code.claude.com/docs/en/legal-and-compliance>
-  - <https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers>
-- **Allowed:** a human running unmodified Claude Code on their own subscription
-  against Kit's MCP. That is the basis for section 9.
-- **Hermes / OpenClaw**: neither replaces nor embeds Kit. They are single-operator
-  tools, OpenClaw has a poor security record, and Kit's value is multi-user role
-  scoping, tenant isolation and its domain apps. Ideas worth borrowing: binding
-  channels to agents, a per-agent "soul" file (= our charter), and self-improving
-  skills (here: proposed skill edits approved on a decision card).
-- **Cheaper models**: open-ended agents with many tools will need Sonnet or Opus, so
-  model choice per agent matters. Choosing models is out of scope here: keep the
-  provider pluggable. Reduce cost structurally:
-  - mechanical triggers in code, not LLM runs
-  - per-agent tool lists under ~30 tools
-  - Batch API for cron agents
-  - a dollar budget per agent
-- **Code execution**: a `builder` app (Monty Python subset in WASM, 21 meta-tools)
-  existed from April to September 2026 and was retired in `546c521`. It was 21k lines
-  for one app, and its scheduled runs failed 19 times in a row unnoticed. Lessons:
-  - few tools
-  - a real language or a well-supported one
-  - loud failures
-  - "run a calculation", not an app platform
+- **Kit can't run on a Claude subscription.** Anthropic requires API keys for products
+  and the Agent SDK and forbids routing Pro/Max credentials on behalf of users.
+  Max/Team plans include monthly API credits, claimable for a Console org.
+  <https://code.claude.com/docs/en/legal-and-compliance>,
+  <https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers>
+- **Allowed:** a human running Claude Code on their own subscription against Kit's
+  MCP. That is the basis for P6.
+- **Hermes / OpenClaw** don't replace or embed Kit: single-operator tools, and Kit's
+  value is role scoping, tenant isolation and its apps. Borrowed: channels bound to
+  agents, a per-agent "soul" file (the charter).
+- **Cost, structurally**: mechanical triggers in code, not LLM runs; 3–8 tools per
+  agent (ceiling ~30); a dollar budget per agent; Batch API for cron runs later.
+- **Code execution**: the retired `builder` app (`546c521`, 21k lines, 19 silent
+  scheduled failures) taught: few tools, a real language, loud failures. The sandbox
+  track follows that.
+- **No vendor-managed harness or sandbox**: they tie runs to one model vendor.
+- **Sandboxes run on tenant-owned machines**, never on Kit's server; see
+  `docs/agent-sandbox.md` for what was ruled out.
 
-## Build order
+## How to build this
 
-0 → 1 → 1b → 2 → 3 (create agents over MCP first) → 4 → 5 → 7 → 6 (console) → 8 → 9,
-then the optional email hook. **Demo target:** create a Copywriter agent, then ask Kit
-in Slack for two posts. Two tasks run in parallel, the posts appear as "Copywriter ✍️",
-a decision card asks for approval, and the runs show in the audit log.
+Built by an agent (Fable) with subagents. Rules for whoever builds it:
 
-## 0. Standing instructions (build first; helps all of Kit)
+- Follow CLAUDE.md. One commit per phase, or per section within a phase, with
+  `make prepush` passing. Don't push; Don pushes.
+- **Stop and report** before anything marked "Don's steps", and before changing
+  production config.
+- Re-check each code reference below before relying on it; line numbers drift.
+- **Parallel work**: the sandbox track (`docs/agent-sandbox.md`) runs alongside in its
+  own subagent and worktree. Its only seam with these phases is the `Sandbox`
+  interface defined in P1. Its R2 waits for P1 to merge. Migration numbers are assigned
+  last, before each merge.
+- P3 and P4 don't depend on P2 and can run in parallel after P1.
 
-"Stop doing this" and "when X happens, do Y" must be stored once and applied every
-time.
+| Phase | Scope | Size | Done when | Don's steps |
+|---|---|---|---|---|
+| P1 | Agents run tasks: data model, agent service, run path, finish tool, gate cards, admin tools on both surfaces | ~2.5k | A test creates an agent over MCP, assigns it a task, the run comments and completes it; an external tool call files a role-scoped gate card, approval runs it and the run finishes | none |
+| P2 | The demo: persona posts, status reactions, `handoff` tool, per-tenant lane cap | ~900 | **Demo**: in Slack, "Copywriter, two Instagram posts for Friday's trivia" → two parallel runs, replies as "Copywriter ✍️", a decision card with each draft | Reinstall the Slack app in each workspace; set lane env vars |
+| P3 | Scoped memory as rows; standing instructions | ~500 | Agent + user memory is invisible to other users, agents, and the same agent for another subject; a user can list and edit their own | none |
+| P4 | Per-tenant Anthropic key | ~600 | With a key set, every AI call for that tenant uses it; `sk-ant-oat` keys refused | Enter each tenant's key in prod; check logs for the unstamped-call warning |
+| P5 | First real agents: cron runs with fan-out per subject, code triggers, the promo copywriter, inbox triage | ~1.2k | Both agents run on schedule in a dev workspace end to end | Turn them on per tenant |
+| P6 | Console pages, run history, review digest, config history | ~2k | `get_review_digest` returns rejections and cost per agent; a charter edit shows in history | none |
 
-- **Today:**
-  - `create_rule` is admin-only and its description ("Create a behavioral rule for
-    Kit.") never tells the model to use it for corrections, so corrections become
-    memories.
-  - Only the **5 newest** memories reach the prompt (`internal/services/context.go:56`).
-  - Rules are a flat, unconditional list with no source and no expiry.
-- **Extend `rules` into instructions** (additive columns):
-  - `kind`: always, never, or when-X-do-Y
-  - `applies_to` tags: app, tool, job, agent, or a source such as email
-  - `source_session_id`, `created_by`, `expires_at`, `superseded_by`
-  - counts of how often each instruction was applied and how often it was violated
-- **Capture**: the router detects corrective intent ("stop", "don't", "always",
-  "whenever", "next time"). Kit restates the instruction and asks its scope: me, this
-  role, this agent, or everyone, optionally until a date.
-  - Personal or role scope saves immediately.
-  - Tenant-wide scope goes to a decision card for an admin.
-  - A contradiction with an existing instruction asks whether to replace it.
-  - Relax `AdminOnly` for user and role scope.
-- **Retrieval by tag, not similarity.**
-  - When the prompt is built, include every instruction tagged with the current
-    agent, role, job or app.
-  - Just before a tagged tool is called, add that tool's instructions.
-  - Similarity search is only a backup for untagged instructions.
-- **Compile to code where possible.** A mechanically checkable instruction becomes a
-  filter, a pinned argument (`Policy.PinnedArgs`) or a gate. Kit proposes the
-  conversion.
-- **Check after a run**: a cheap model checks agent output against the instructions
-  that apply, before it is posted or turned into a decision. Violations go to the audit
-  log; repeat offenders are flagged for rewording or conversion to code.
-- **Visibility**: "what are my standing instructions for X?" lists them with their
-  source. A monthly card shows stale instructions and ones that never match.
-- **Memories stay facts.** Retrieve them by relevance (full-text search now, pgvector
-  later), not recency.
-
-### 0a. First compiled case: email ignore rules
-
-- **The problem today:**
-  - Email intake prevents duplicate tasks only per email UID, so every new reminder
-    about something already handled becomes a new task.
-  - Group aliases deliver duplicate copies.
-- **New `suppressions` table** (tenant, role or agent scope):
-  - match: source, sender/domain, subject pattern, thread
-  - action: ignore or digest-only
-  - a reason, an optional expiry, `created_by`, a hit count and the last time it matched
-- **Applied in code before the LLM sees the mail**, along with deduping by Message-ID.
-  The intake briefing reports "N ignored (…)" so nothing vanishes unseen.
-- **Teach it once**: cancelling a task with a reason (cancel needs a reason field;
-  today `TaskService.Cancel` has none, `internal/apps/task/service.go:376`), or "ignore
-  these" in Slack, proposes a rule on a decision card. Scope: thread, sender, or
-  subject, optionally until a date.
-- Default scope is **tenant-wide**, since most noise arrives through shared aliases.
-  *Confirm with Don.*
-- Tools on both surfaces: list, create, update and delete suppressions.
-
-## 1. Data model (additive migration, next free number)
+## 1. Data model (P1; additive migration, next free number)
 
 - `users.is_agent BOOLEAN NOT NULL DEFAULT false`. `users.slack_user_id` is NOT NULL
   (`001_initial_schema.sql:18`), so agents get a synthetic `agent:<uuid>`. Set
-  `display_name`/`timezone` when the agent is created so `hydrateUser`
-  (`internal/models/user.go:55`) never calls Slack for it.
+  `display_name`/`timezone` at creation so `hydrateUser`
+  (`internal/models/user.go:55`) never calls Slack for an agent.
 - `agent_profiles`:
   - `tenant_id`, `user_id` (PK, FK users, ON DELETE CASCADE)
   - `description` (the charter), `default_model` (default `anthropic:sonnet`),
     `icon_emoji`, `enabled`
-  - `daily_budget_usd`, `max_runs_per_task`
+  - limits: `max_turns_per_run` (default 20), `max_runs_per_task` (default 5),
+    `daily_budget_usd`
   - `created_by`, timestamps
   - The name is `users.display_name`, unique among the tenant's agents.
-- `agent_tools(tenant_id, agent_user_id, tool_name, granted_by, created_at)`.
-- `agent_global_tools(tenant_id, tool_name, …)`.
-- `agent_runs` is the audit index:
-  - `tenant_id`, `agent_user_id`, `task_id` (ON DELETE SET NULL), `job_id`,
+- `agent_tools(tenant_id, agent_user_id, tool_name, granted_by, created_at)`. No
+  approval column: approval comes from the tool's effect.
+- `agent_runs`, the audit index:
+  - `tenant_id`, `agent_user_id`, `task_id` (nullable, ON DELETE SET NULL), `job_id`,
     `session_id`
-  - `trigger`, `requested_by`, `model`
-  - `status`: queued, running, waiting_decision, completed, failed,
-    skipped_budget or skipped_hops
-  - tokens (in, out, cache read, cache write) and `cost_usd`
-  - `key_source`, `key_suffix`
+  - `trigger` (task, comment, cron, code), `requested_by`, `on_behalf_of` (nullable
+    subject), `model`
+  - `status`: queued, running, waiting_decision, completed, stopped_limit, failed,
+    skipped_budget, skipped_runs
+  - tokens (in, out, cache read, cache write), `cost_usd`, `key_source`, `key_suffix`
   - `summary`, `error`, timestamps
   - Unique partial index: one live run per task.
-  - The transcript stays in `session_events`. Sessions need no `agent_id`:
-    `sessions.user_id` is the agent user and `actor_kind`/`actor_label` exist
-    (`112_session_actor.sql`).
-- `app_tasks.origin_slack_channel`, `origin_slack_thread_ts`: where the agent replies.
-- `JobTypeAgentTask` in `internal/models/job.go`, excluded from `ListAllJobs` (`:260`)
-  and `ListJobsForContext` (`:238`).
+  - The transcript stays in `session_events`; `sessions.user_id` is the agent user and
+    `actor_kind`/`actor_label` exist (`112_session_actor.sql`).
+- `app_tasks`: `origin_slack_channel`, `origin_slack_thread_ts` (where the agent
+  replies) and `on_behalf_of` (the subject, carried into runs).
+- `JobTypeAgentTask` in `internal/models/job.go`, excluded from `ListAllJobs` and
+  `ListJobsForContext`.
 
-## 1b. Per-tenant Anthropic API key
+## 2. Agent service (P1)
 
-- **Storage**: reuse the integrations framework, which already handles tenant scope,
-  encryption on submit, an admin-only signed setup page and console routes. Register
-  `TypeSpec{Provider:"anthropic", AuthType:"api_key", Scope: ScopeTenant}`
-  (`internal/apps/integrations/types.go:35,85`). Keep `key_suffix` in the non-secret
-  config. No migration. (The vault won't work here: it is end-to-end encrypted, so the
-  server can't read it.)
-- **Validation**: add a `TypeSpec.Validate` hook in `handleSetupPost`
-  (`internal/apps/integrations/web.go:124`).
-  - Require the `sk-ant-api` prefix.
-  - Reject `sk-ant-oat…` (subscription OAuth) with a message citing Anthropic's terms.
-  - Test the key with `GET /v1/models` (`internal/anthropic/latest.go:105`).
-  - Never log the key.
-- **Tools** (both surfaces, admin-only):
-  - `set_anthropic_key` returns a setup URL; the key never passes through chat.
-  - `anthropic_key_status` shows the masked key.
-  - `clear_anthropic_key` is `PolicyGate`.
-- **Client selection**: `anthropic.WithKey(ctx, …)`. `Client.CreateMessage`
-  (`internal/anthropic/client.go:242`) prefers the key on the ctx.
-  - New `internal/llmkeys.Stamp(ctx, pool, enc, tenantID)` with a ~60s cache,
-    invalidated when the integration is upserted or deleted.
-  - Stamp in: `agent.Run`, `Scheduler.dispatchTask`, the MCP caller middleware, the
-    console middleware, `HandleSlackEvent`, and the detached goroutines
-    (`task/resolutions.go:182`, `task/categorize.go:90`).
-  - Audit: posters, menu describe, vision, attachment, gated tools.
-  - An unstamped call uses the global key and logs `slog.Warn`.
-  - The model resolver stays on the global key.
-- **Rate limits per key**: a 429 cools down only that key, and the lane claim skips
-  tenants whose key is cooling down.
-- **Revoked mid-run**: fail and notify the admins; never fall back to the global key
-  silently.
-
-## 2. Agent service; keep agents out of human-only flows
-
-- New app `internal/apps/agents/`: `app.go`, `service.go`, `tools.go`, `agent.go`,
-  `mcp.go`, `runner.go`, `router.go`, `prune.go`, `prompts/`.
-- `AgentService` (writes are admin-only):
-  - Create, Update, Delete (soft), GrantTool, RevokeTool, SetGlobal
-  - SetRoles: through `RoleService`; refuses `admin`
-  - `EffectiveTools`: direct grants + global tools + `models.InfrastructureTools`,
-    each tagged `direct` or `global`
+- New app `internal/apps/agents/`: `app.go`, `service.go`, `tools.go`, `mcp.go`,
+  `run.go`, `finish.go`, `provider.go`, `sandbox.go`, `prune.go`, `prompts/`.
+- `AgentService` (writes admin-only): Create, Update, Delete (soft), GrantTool,
+  RevokeTool, SetRoles (through `RoleService`; refuses `admin`), `EffectiveTools`
+  (grants + `models.InfrastructureTools`).
+- **Tool effect**: add `Effect` to `services.ToolMeta` (`internal/services/services.go:84`):
+  `read`, `internal` (writes that stay in Kit: tasks, comments, memory, briefings,
+  decision cards) or `external` (leaves Kit). Classify the tools agents are likely to
+  get first. The tool picker offers only classified tools, so an unclassified tool
+  can't be granted by accident.
+- **Grants compile to the existing job policy** (`models.Policy`,
+  `internal/models/job_policy.go:21`): `AllowedTools` = effective tools, `ForceGate` =
+  the granted tools whose effect is `external`. No new enforcement path.
+- In agent runs `send_slack_message` is pinned to the origin thread
+  (`Policy.PinnedArgs`), so replying where you were asked is `internal`. Posting
+  anywhere else needs a granted external tool.
 - Every user implicitly has `member` (`internal/models/role.go:248`), so agents see
-  member-scoped data. Document this.
-- The tool picker comes from `tools.NewRegistry(ctx, adminCaller, true).Definitions()`,
-  minus internal and gated-only tools.
-- Exclude or label agents in:
-  - `syncTenantProfiles` (`internal/scheduler/scheduler.go:189`)
-  - the `registryCreator` fallback (`internal/scheduler/registry.go:203`)
-  - the roles matrix (show agents with a badge)
-  - `find_user`: keep agents, tagged `[agent]`, so tasks resolve to them
-  - `dm_user` to an agent: an error telling the caller to assign a task instead
-  - events staff mapping
-  - card push and briefing-ack counts
+  member-scoped data. Document it.
+- `Provider` (`provider.go`): `ParseModelRef("anthropic:sonnet")`; `haiku`, `sonnet`,
+  `opus` map to `anthropic.ModelX()`, literal model IDs pass through, unknown providers
+  are refused when the agent is saved.
+- `Sandbox` (`sandbox.go`): the seam for the parallel track. Open a session, exec with
+  a timeout, read, write, list changed files by hash, close. P1 ships the interface
+  and an in-process fake only.
+- Keep agents out of human-only flows:
+  - `syncTenantProfiles` (`internal/scheduler/scheduler.go:153`): skip agents
+  - `registryCreator` (`internal/scheduler/registry.go:195`): never pick an agent
+  - the roles matrix: show agents with a badge
+  - `find_user`: keep agents, tagged `[agent]`
+  - `dm_user` to an agent: an error saying to assign a task instead
+  - events staff mapping; card push and briefing-ack counts
   - `CardService.ResolveDecision`: agents can't resolve cards
 
-## 3. Trigger and run path
+## 3. Run path (P1)
 
-- **Hook**: `task.OnAssigned`, installed by the agents app (avoids an import cycle).
-  - Called from `TaskService.Create` and `Update` when the assignee becomes an agent,
-    or when a human comments on an agent's task.
-  - The caller must be an admin or in one of the agent's roles, and the task's role
-    must be one of the agent's roles.
-- **Enqueue**, in one transaction:
-  1. Check the agent is enabled.
-  2. Hop guard.
-  3. Budget guard (dollars spent since local midnight).
-  4. Insert the `agent_runs` row.
-  5. Insert a run-once `jobs` row (`job_type='agent_task'`, lane `agent`, created by
-     the agent, Config holding the run id, task id, thread and effective-tools policy).
-  6. Call `scheduler.Kick()`.
-  - A refused run is marked `skipped_*`, gets a task comment, the task is blocked, and a
-    decision card offers "raise budget / run anyway".
-- **Runner**: registered with `scheduler.RegisterJobRunner` and modelled on
-  `executeAgentTask` (`internal/scheduler/agent_runner.go:36`).
-  - Resume path: when `ResumeSessionID` is set, continue the same session.
-  - Otherwise a new session through `CreateAgentSession`, with thread `agentrun-<id>`.
-  - `agent.Run` gets the agent user, the persona Slack client, the origin thread,
-    `SystemSuffix` from `prompts/system_agent_run.tmpl`, `WidgetAllowedTools` = the
-    effective tools, `Job` (so gate cards resume this job), the model, and usage → cost
-    (`anthropic.EstimateCost`).
-- **Finishing a run**: a `finish_task_run{summary, outcome, next_assignee?}` tool on
-  both surfaces, through `AgentService.FinishRun`.
-  - It writes the comment, then completes, blocks or reassigns the task. Reassigning
-    to another agent is the handoff.
+- **Wake hooks**, installed by the agents app through a `task.OnAgentWork` hook (avoids
+  an import cycle):
+  - `TaskService.Create` and `Update` when the assignee becomes an agent. The caller
+    must be an admin or in one of the agent's roles, and the task's role must be one of
+    the agent's roles.
+  - `TaskService.AddComment` (`internal/apps/task/service.go:554`) when someone in the
+    task's role comments on an agent's task.
+  - Code-created tasks (app syncs, P5) use a `system` caller for the app and pass the
+    same role check.
+- **Enqueue**, in one transaction: agent enabled → runs on this task below
+  `max_runs_per_task` → today's spend (since local midnight) below `daily_budget_usd`
+  → insert `agent_runs` → insert a run-once `jobs` row (`job_type='agent_task'`, lane
+  `agent`, created by the agent, Config with run id, task id, thread and the compiled
+  policy) → `scheduler.Kick()`. A refused run is marked `skipped_*`, the task gets a
+  comment and is blocked.
+- **Runner**: `scheduler.RegisterJobRunner`, modelled on `executeAgentTask`
+  (`internal/scheduler/agent_runner.go:36`).
+  - `ResumeSessionID` set → continue that session; otherwise a new session through
+    `CreateAgentSession`, thread `agentrun-<id>`.
+  - `agent.Run` gets the agent user, the persona Slack client (P2; plain client in P1),
+    the origin thread, `SystemSuffix` from `prompts/system_agent_run.tmpl`, the
+    compiled policy, `Job` (so gate cards resume this job) and the model. Usage goes to
+    `cost_usd` via `anthropic.EstimateCost`.
+- **Turn limit**: at `max_turns_per_run` the loop stops with `stopped_limit`, still
+  writes the summary comment (done and left), and blocks the task.
+- **Finishing**: `finish_task_run{summary, outcome, next_assignee?}` on both surfaces,
+  through `AgentService.FinishRun`. Writes the comment, then completes, blocks or
+  reassigns the task (reassigning to another agent is the handoff). Without a task
+  (cron runs, P5) the summary goes on the `agent_runs` row.
   - Add `RunInput.TerminalOnly` so Slack posts don't end agent runs (today `Terminal`
-    does, `internal/tools/registry.go:167,808`).
-  - If the run ends without the tool: a fallback comment, and the task is blocked.
-  - A gated halt sets `waiting_decision`.
-- **Gate cards**: add `ExecContext.GateRoleScopes` from the task's role. Today
-  `CreateGateCard` passes no scopes, which makes the card visible to the whole tenant
-  (`internal/apps/cards/models.go:209`).
-  - In `buildResolveToolExecutor` (`cmd/kit/gated_tools.go:57`), use the agent's
-    persona when the origin job is `agent_task`.
-- **Concurrency**:
-  - `lanePolicies` (`internal/scheduler/lane.go:46`): agent lane at `AGENT_LANE_MAX`
-    (default 6).
-  - Claim with a per-tenant cap of `AGENT_LANE_PER_TENANT` (default 3).
-  - Retry 429/529 in `internal/anthropic/client.go`, honouring `retry-after`, with a
-    cooldown checked before claiming.
-  - Update the lane comment and the "serialized" wording in CLAUDE.md.
-- **Provider**: `agents/provider.go`.
-  - `ParseModelRef("anthropic:sonnet")`.
-  - The `anthropic` provider maps `haiku`/`sonnet`/`opus` to `anthropic.ModelX()` and
-    also accepts literal model IDs.
-  - Unknown providers are rejected when the agent is saved.
-- **Triggers from code**: app syncs can open deduped tasks (`DedupKey`) assigned to
-  agents, e.g. "keg low" or "event in 7 days". Prefer this over LLM cron runs.
-- **Cron agent runs** that aren't time-sensitive should go through the Batch API (50%
-  off). Do this after the prototype.
+    does, `internal/tools/registry.go:171,808`). Split `internal/agent/agent.go` (852
+    lines) in the same change.
+  - A run that ends without the tool: a fallback comment, task blocked.
+- **Approval at the end** (the existing gate path, unchanged): an external tool call
+  files a gate card and halts the run as `waiting_decision`. Approving runs the call as
+  the approver, posted under the agent's persona when the origin job is `agent_task`
+  (`buildResolveToolExecutor`, `cmd/kit/gated_tools.go:57`), then resumes the run so
+  it can finish. A card unanswered for 7 days is cancelled and the task blocked. A task
+  closed while its card is pending cancels the card.
+  - Gate cards get the task's role as scope: add `ExecContext.GateRoleScopes`; today
+    `CreateGateCard` (`internal/apps/cards/service_gate.go:35`) passes none, so the
+    card is visible to the whole tenant.
+- **The demo's approval is a decision card the agent drafts** (`create_decision`,
+  effect `internal`): "here are two posts, approve?". Nothing leaves Kit in the demo.
 
-## 4. Persona posts
+## 4. Slack (P2)
 
-- Add `chat:write.customize` to `internal/slack/oauth.go:20`.
-- `Client.WithPersona(username, iconEmoji)` in `internal/slack/client.go`.
-- Workspaces must reinstall. On `missing_scope`, retry without the persona.
-- Bot posts are already filtered (`internal/slack/handler.go:75`), so there are no
-  loops.
+- Add `chat:write.customize` to `internal/slack/oauth.go:20`;
+  `Client.WithPersona(username, iconEmoji)` in `internal/slack/client.go`. On
+  `missing_scope`, retry without the persona. Bot posts are already filtered
+  (`internal/slack/handler.go:75`), so no loops.
+- **Status reactions** on the origin message: 👀 when a run starts, ✅ when it
+  finishes, ⚠️ when it's blocked.
+- **Where an agent posts**: the task's origin thread; else the first Slack channel
+  scoped to the task's role; else nowhere (task comment only).
+- **Lane concurrency**: `lanePolicies` (`internal/scheduler/lane.go:46`): agent lane at
+  `AGENT_LANE_MAX` (default 6), claimed with a per-tenant cap `AGENT_LANE_PER_TENANT`
+  (default 3). Retry 429/529 in `internal/anthropic/client.go`, honouring
+  `retry-after`. Change the lane comment and CLAUDE.md's "serialized" wording in the
+  same commit.
 
-## 5. Gateway and router
+## 5. Handoff (P2)
 
-- In `internal/app.go`, before `Agent.Run` (and in `internal/chat/chat.go` for console
-  chat), add one Haiku call forced to use a `route` tool (`prompts/system_router.tmpl`).
-  It sees the roster of agents the requester can use and the open agent tasks linked to
-  the thread, and returns one of:
-  - `answer`: fall through to the existing loop. This costs one extra Haiku call per
-    DM; accepted for the prototype.
-  - `handoff{agent, tasks[]}`: one task per deliverable, so "two posts" becomes two
-    parallel runs.
-  - `clarify{question}`
-  - `followup{task_id}`: a reply in an agent thread becomes a comment and starts a new
-    run.
-- A name prefix (`^(\w+)[,:]`) skips the router.
-- The router also detects corrections and passes them to section 0's capture.
+- Kit's existing loop (`internal/app.go`, and `internal/chat/chat.go` for console
+  chat) gets a `handoff{agent, tasks[]}` tool. Its description lists the agents the
+  requester can use (name + one-line charter). One task per deliverable, so "two
+  posts" is two parallel runs. Kit asks its own questions in the thread.
+- A name prefix (`^(\w+)[,:]`) skips straight to that agent.
+- A reply in an agent's thread becomes a task comment and wakes the agent, in code,
+  with no model call.
 - MCP harnesses route themselves with `list_agents` + `create_task`.
 
-## 6. Admin surfaces
+## 6. Scoped memory (P3)
 
-- Tools on both surfaces, admin-only, shared ToolMetas:
-  - `list_agents`, `get_agent` (tools shown as direct or global/inherited)
-  - `create_agent`, `update_agent`, `delete_agent`
-  - `grant_agent_tool`, `revoke_agent_tool`, `set_global_tool`, `set_agent_roles`
-  - `list_agent_runs`, `get_agent_run` (reuse `services.FormatSessionEvents`)
-  - Formatting helpers go in `internal/services/agents_format.go`.
-- Console: `web/console/src/pages/Agents.tsx`, `AgentDetail.tsx` (inherited tools
-  greyed out with a "global" chip) and `AgentRuns.tsx`. Routes use the `AdminJSON`
-  pattern (`internal/apps/console/urls.go:57`).
+Claude Code-style memory: named memories, an index in the prompt, the body read on
+demand, and scopes that keep each memory where it belongs.
 
-## 7. Audit log
+| Scope | Who sees it | Example |
+|---|---|---|
+| tenant | every run and every person | "We close at 9 on Sundays" |
+| role | runs and people in that role | "Marketing never posts prices" |
+| agent | that agent, in any run | "Instagram copy stays under 150 words" |
+| agent + user | that agent, only in runs whose subject is that user; and that user | inbox triage's ignore rules for Don's mailbox |
 
-- Nightly `agents.prune` (`RegisterScheduledTask`):
-  - Delete agent-run `session_events` and finished `agent_task` jobs older than 7
-    days.
-  - Keep compact `agent_runs` rows and feedback signals for 90 days (for section 9).
-  - Keep runs in `waiting_decision`.
-  - Keep session rows: memories and decisions reference them, and `session_events`
-    has no cascade.
+- **Rows, not files, for now.** Extend the existing `memories` table: add
+  `agent_user_id`, `subject_user_id`, `kind` (fact, feedback, reference), `name`,
+  `description`, `expires_at`, `last_read_at`. Tenant and role scope use the existing
+  scopes; a row with `agent_user_id` set is visible only to that agent (and, with
+  `subject_user_id`, only in that subject's runs, and to that user). Isolation is in
+  the query, not the prompt. Memory moves to the sandbox track's file store later, if
+  ever.
+- **Index in the prompt**: name + description of every memory the run may see, about
+  200 lines per scope at most; the agent reads a body with `get_memory`. This replaces
+  the 5-newest limit (`internal/services/context.go:56`) for agent runs, and for
+  people's chats retrieval moves to relevance.
+- **Tools**: extend the existing `save_memory`, `get_memory`, `search_memories`,
+  `forget_memory` (both surfaces) with the scope and `kind`. Agents may write agent,
+  agent + user (their current subject only) and role scope; tenant memory is written by
+  people. A save over the cap fails and tells the agent to merge or prune. The
+  description says: store what Kit's data doesn't hold (preferences, corrections),
+  never copies of menu, event or task data.
+- **Standing instructions are feedback memories.** Kit's loop catches corrective intent
+  ("stop", "don't", "always", "next time"), restates the instruction, asks its scope
+  and optionally an end date, and saves it. A clash with an existing one asks whether to
+  replace it.
+- **A user sees and edits their own** agent + user memories ("what do you remember
+  about me?").
 
-## 8. Code and a script library
+## 7. Per-tenant Anthropic key (P4)
 
-- **Ad-hoc analysis**: Anthropic's `code_execution` tool for agents granted it.
-  - Python + pandas, no network, about 1,550 free hours a month.
-  - Data goes in from Kit's read tools.
-  - Not zero-data-retention: container data is kept up to 30 days, so this needs owner
-    sign-off per tenant.
-- **Library scripts in Starlark** (`go.starlark.net`, in-process):
-  - Sandboxing: `SetMaxExecutionSteps`, ctx cancellation, a memory cap.
-  - Modules: `json`, `math` and `time` from starlark-go, plus `csv`, `decimal` and
-    `re` written for Kit, and a "writing Kit scripts" built-in skill.
-  - Data access: `kit.call(tool, args)` dispatches through `Registry.Execute` with the
-    caller's ctx, read-only by default. Writes and gated tools still create cards.
-- **Tables**:
-  - `scripts`: name, description, language, input/output schema, status
-    (draft, approved, retired), scope
-  - `script_versions`: source, approver, card
-  - `script_runs`
-  - Scope works like everything else (agent, role or tenant), default deny. Built-in
-    shared scripts are embedded in Go. Not skill files: those have no versions,
-    approval or run state.
-- **Four tools only** (both surfaces, `services.ScriptService`):
-  - `save_script` (creates a draft)
-  - `run_script` (approved versions only; args validated against the schema)
-  - `list_scripts`
-  - `approve_script` (`PolicyGate`; the card shows the diff, the schema and a sample
-    run)
-- **Scheduled scripts**: a job with `script_id` + args runs in the `function` lane with
-  no LLM. Output goes to a card, Slack, a task or a memory. **Alert after N consecutive
-  failures.**
-- **Later, only if needed**: a Daytona (or gVisor) workspace tier for bash, files and
-  pandas. Library scripts are copied in when it starts, the DB stays the source of
-  truth, and the same `run_script` works with `language: python`.
+- **Storage**: the integrations framework (tenant scope, encryption, admin-only setup
+  page). Register `TypeSpec{Provider:"anthropic", AuthType:"api_key", Scope:
+  ScopeTenant}` (`internal/apps/integrations/types.go`). Keep `key_suffix` in the
+  non-secret config. No migration.
+- **Validation**: a `TypeSpec.Validate` hook in `handleSetupPost`
+  (`internal/apps/integrations/web.go:124`): require `sk-ant-api`, refuse `sk-ant-oat…`
+  (subscription OAuth) citing Anthropic's terms, test with `GET /v1/models`. Never log
+  the key.
+- **Tools** (both surfaces, admin-only): `set_anthropic_key` returns the setup URL (the
+  key never passes through chat), `anthropic_key_status` (masked), `clear_anthropic_key`
+  (`PolicyGate`).
+- **Selection**: `anthropic.WithKey(ctx, …)`; `Client.CreateMessage`
+  (`internal/anthropic/client.go:242`) prefers the key on the ctx.
+  `internal/llmkeys.Stamp(ctx, pool, enc, tenantID)` with a ~60 s cache, invalidated on
+  upsert or delete. Stamp in `agent.Run`, `Scheduler.dispatchTask`, the MCP and console
+  middleware, `HandleSlackEvent`, and the detached goroutines
+  (`task/resolutions.go:182`, `task/categorize.go:90`).
+- **Every AI call for a tenant** uses its key once one is set. Tenants without a key
+  stay on the global key. An unstamped call uses the global key and logs `slog.Warn`
+  (a bug to fix). The model resolver stays on the global key.
+- A 429 cools down only that key. A revoked key mid-run fails the run and notifies the
+  admins; never silently falls back.
 
-## 9. Human-driven improvement reviews (Claude Code on a subscription)
+## 8. First real agents (P5)
 
-Running expensive models in a loop inside Kit would cost too much. Instead, a human
-periodically runs Claude Code (Opus, on their own subscription) against the tenant's
-Kit MCP to review how things went and improve them. Kit's job is to be **discoverable**
-for that.
+- **Code triggers**: app syncs open deduped tasks (`DedupKey`) assigned to an agent.
+  `DedupKey` matches across every status, so recurring conditions put a period in the
+  key (`keg-low:<beer>:<yyyy-ww>`).
+- **Cron runs**: a `jobs` row owned by an agent runs through the agent runner (charter,
+  budget, persona, `agent_runs` row, finish tool). A schedule may name a subject set
+  (users with email intake on): one run row per subject, so the per-tenant cap applies
+  and one user's run can't block the rest. Random delay of a few minutes; no catch-up
+  for missed fires.
+- **Personal integrations**: a tool using one person's integration (their mailbox)
+  works only in runs whose subject is that person. Tasks created in such a run go in
+  the subject's role, assigned to them.
 
-- **Feedback signals recorded as they happen:**
-  - decisions approved, rejected or edited (keep the reason, and the diff between the
-    draft and what was approved)
-  - tasks reassigned, reopened, or cancelled with a reason
-  - router corrections
-  - instruction violations, suppression hits, script failures, cost per run
-- **Retention**: transcripts are kept 7 days; summaries and signals 90 days.
-- **Versioned config**: charters, tool lists, instructions and scripts keep their
-  history, for before/after comparison and rollback.
-- **MCP tools** (both surfaces):
-  - `get_review_digest(since)`: anomalies, worst agents by rejection rate and cost,
-    repeat violations, misroutes
-  - `list_agent_runs` filtered by signal
-  - `get_agent_run`
-  - `get_config_history`
-- **The review loop**:
-  - a `last_reviewed_at` marker, so each review picks up where the last stopped
-  - edits made during a review are tagged with that review session, so their effect
-    can be measured next time
-- **Skills**:
-  - a built-in `kit-review` skill (loadable over MCP): procedure, data model, levers
-  - `.claude/skills/kit-review.md` in the repo for fixes that need code changes
+Most scheduled work stays as code: the Square menu check, the Square, shifts, events
+and calendar syncs, shift notices, task categorize and resolutions, maintenance.
+Mechanical work in code, agents for judgement.
 
-## Optional: new mail opens a task for an agent
+### Events promo copywriter (first)
 
-Email intake already runs as `task.email_intake`
-(`internal/apps/task/email_intake.go:79`) and `CreateInput.DedupKey` makes task
-creation idempotent. Add a nullable `agent_user_id` to the intake settings. When it is
-set, intake creates one deduped task per new email, assigned to that agent, which
-triggers it. This is the slot for an inbox-triage agent. Still polled; a push trigger
-can come later.
+The events promo list (`internal/apps/events/promo.go`) computes due items that people
+do today. Code opens a deduped task per due item (`promo:<event>:<channel>:<step>`)
+assigned to the Copywriter. Tools: `get_event`, the poster tools, `create_decision`,
+`finish_task_run`. Memory: channel voice (agent), "never post prices" (role). Output:
+a draft on a decision card; approving marks the item done.
+
+### Inbox triage (rewrite of email intake, second)
+
+Email intake (`internal/apps/task/email_intake.go`) is already an agent loop run as the
+mailbox owner with all their tools, for up to 25 users in one job. As an agent:
+
+- **Trigger**: cron with fan-out per subject, one batch of new mail per run.
+- **Code first**: dedupe by Message-ID across the tenant (replaces
+  `email:<user>:<uid>`, `internal/apps/task/agent.go:81`); strip hidden text (HTML
+  comments, zero-width characters) before the model sees mail; fix the watermark
+  (today more than 40 new emails between scans drops the older ones,
+  `internal/apps/email/client.go:118`). The intake bug is fixed here, not before.
+- **Tools** (Haiku): `search_emails`, `read_email`, `read_attachment`,
+  `find_similar_tasks` (replaces the 500-task `list_tasks` dump), `create_task`,
+  `create_briefing`, the memory tools, `finish_task_run`. Nothing external, so it never
+  asks.
+- **Memory**: agent + user for ignore rules and "this bill is on autopay"; agent for
+  general heuristics.
+- **Teach it**: cancelling a task with a reason (`TaskService.Cancel`,
+  `internal/apps/task/service.go:376`, needs a reason field) offers "ignore similar
+  ones?", saved to the subject's agent + user memory. MCP `create_task` also needs
+  `source_email_uid` (a parity gap today).
+
+## 9. Admin, audit and review (P1 tools, P6 the rest)
+
+- **Tools** (P1, both surfaces, admin-only, shared ToolMetas, formatting helpers in
+  `internal/services/agents_format.go`): `list_agents`, `get_agent`, `create_agent`,
+  `update_agent`, `delete_agent`, `grant_agent_tool`, `revoke_agent_tool`,
+  `set_agent_roles`, `list_agent_runs`, `get_agent_run` (reuse
+  `services.FormatSessionEvents`).
+- **Console** (P6): `web/console/src/pages/Agents.tsx`, `AgentDetail.tsx`,
+  `AgentRuns.tsx`, using the `AdminJSON` pattern (`internal/apps/console/urls.go:57`).
+- **Prune** (P1): nightly `agents.prune` (`RegisterScheduledTask`) deletes agent-run
+  `session_events` and finished `agent_task` jobs after 7 days, keeps `agent_runs` and
+  signals 90 days, keeps runs in `waiting_decision` until their card expires, and keeps
+  session rows (memories and decisions reference them).
+- **Review loop** (P6): a human runs Claude Code on their own subscription against
+  Kit's MCP and tunes agents. Kit makes that easy:
+  - `agent_signals(tenant_id, agent_user_id, run_id, kind, detail, created_at)`:
+    decision approved, rejected or edited (with the diff), task reassigned, reopened or
+    cancelled with a reason, run stopped at a limit.
+  - `agent_config_versions(tenant_id, agent_user_id, charter, tools, changed_by,
+    created_at)`, written on every update, for before/after and rollback.
+  - Tools: `get_review_digest(since)` (rejection rate and cost per agent, repeat
+    corrections, stale memories) and `get_config_history`.
+  - A built-in `kit-review` skill: the procedure and the levers.
+
+## Later (cut from the first build)
+
+- Sandbox, kept files and scripts: their own track, `docs/agent-sandbox.md`.
+- A cheap model checking output against feedback memories before it's posted.
+- Compiling mechanical instructions into code (skip a sender before the LLM).
+- `preview_agent_change`: dry-run a charter edit against recent tasks.
+- Agent templates; tools granted to every agent; per-run dollar cap; tasks-per-day cap.
+- Batch API for cron runs; card reminders before expiry.
+- Merging people's memories and rules into the agent memory model.
 
 ## Tests
 
-- Tenant isolation on every new table.
-- `EffectiveTools` merge.
-- Non-admins refused; agents can't be given `admin`.
-- `OnAssigned`: role check, hop and budget guards, the one-live-run index.
-- Lane: per-tenant cap; parallel runs of the same agent (extend `lane_test.go`).
-- Runner: finish → comment + reassign; no finish → fallback; gate → `waiting_decision`
-  → role-scoped card → resume in the same session.
-- Persona payload.
-- Router parsing; the name-prefix shortcut.
-- Pruner keeps waiting runs.
-- Anthropic client 429 retry (`httptest`).
-- Key validator (rejects `sk-ant-oat`); ctx key overrides global; `Stamp` isolation and
+- Tenant isolation on every new table and column.
+- `EffectiveTools`; grants compile to `AllowedTools` + `ForceGate`; unclassified tools
+  can't be granted.
+- Non-admins refused; agents can't get `admin`.
+- Wake hooks: role checks on assign and comment; runs-per-task and budget guards; the
+  one-live-run index.
+- Lane: per-tenant cap; parallel runs of one agent (extend `lane_test.go`).
+- Runner: finish → comment + reassign; no finish → fallback; turn limit →
+  `stopped_limit` with a summary; external call → `waiting_decision` → role-scoped
+  card → approval runs it under the persona → resume in the same session; 7-day expiry.
+- Read and internal tools never file a card.
+- Persona payload; `handoff` one task per deliverable; name prefix; thread reply →
+  comment → run with no model call.
+- Memory: index and reads only from the run's scopes; agent + user memory invisible to
+  others; a user lists and edits their own; agents can't write tenant scope.
+- Subject: personal integrations only in that subject's runs; cron fan-out gives one
+  run per subject.
+- Anthropic 429 retry (`httptest`); key validator; ctx key overrides global; `Stamp`
   cache invalidation.
-- Instructions: tag-based inclusion; suppressions applied before the LLM.
-- Starlark sandbox limits; `run_script` refuses drafts.
+- Pruner keeps waiting runs.
 
 ## Docs to update when building
 
-- CLAUDE.md: Architecture (agent lane concurrency, agents app, per-tenant keys) and the
+- CLAUDE.md: Architecture (agents app, agent lane concurrency, per-tenant keys) and
   Data Model.
 - `docs/agents.md`: user-facing.
-- User guide (`internal/skills/builtins/user-guide/SKILL.md`): Agents, standing
-  instructions, your own Anthropic key.
-- Landing page: one line.
-- `.claude/skills/gated-tools-guide.md`: agent-run gate scope and the persona on
-  resolve.
+- User guide (`internal/skills/builtins/user-guide/SKILL.md`): agents, standing
+  instructions, your own Anthropic key. Landing page: one line.
+- `.claude/skills/gated-tools-guide.md`: gate scope and persona on resolve.
 
-## Open questions (proposed answer in brackets)
+## Answered questions (2026-12-19)
 
-1. Every DM costs an extra router call. [Accept for the prototype.]
-2. The implicit `member` role widens every agent's scope. [Leave it; document it.]
-3. An approved gate runs as the approver; the agent's policy is re-checked. [Accept.]
-4. Does the daily budget count all spend or only global-key spend? [All spend.]
-5. Should tenants with their own key get a higher concurrency cap? [Later.]
-6. A task is closed while its decision is pending. [Cancel the card.]
-7. `internal/agent/agent.go` is already over 500 lines. [Split it alongside the
-   `TerminalOnly` change.]
-8. Suppression and instruction default scope. [Tenant-wide for suppressions; ask for
-   instructions.]
-9. Anthropic `code_execution` isn't zero-data-retention. [Opt-in per tenant.]
+1. Every DM costs an extra router call. **Moot**: the router is a `handoff` tool in
+   Kit's own loop.
+2. The implicit `member` role widens every agent's scope. **Leave it; document it.**
+3. An approved gate runs as the approver. **Accepted**, posted under the persona.
+4. Budget: all spend or only global-key spend? **Moot**: with its own key, all a
+   tenant's AI is on that key.
+5. Higher concurrency for tenants with their own key? **Not yet.**
+6. A task closed while its decision is pending. **Cancel the card.**
+7. `internal/agent/agent.go` is 852 lines. **Split it** with the `TerminalOnly` change.
+8. Ignore rules and instructions: **scoped memory** (section 6); ignore rules live in
+   inbox triage's agent + user scope.
+9. Tenant files on the tenant's own runner machines. **Fine**; wiped per session.
+10. Role-scope kept files save immediately, with version history. **Yes.**
+11. Users can see and edit what an agent remembers about them. **Yes.**
+12. Not every run has a user. **The subject is optional and explicit.**
+13. Which actions need approval? **Only ones that leave Kit, at the end.** Agents
+    don't ask to read or write inside Kit within their roles.
