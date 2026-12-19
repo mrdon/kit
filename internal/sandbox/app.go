@@ -2,9 +2,13 @@ package sandbox
 
 import (
 	"context"
+	"errors"
+	"log/slog"
 	"os"
 	"sync"
+	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 	"github.com/redis/go-redis/v9"
@@ -44,10 +48,10 @@ func (a *App) Init(pool *pgxpool.Pool) {
 	a.pool = pool
 	scheduler.RegisterScheduledTask(scheduler.ScheduledTask{
 		Key:         "sandbox.prune",
-		Description: "Prune sandbox runners and sessions",
+		Description: "Prune sandbox runners, sessions and old kept-file versions",
 		DefaultCron: "17 4 * * *",
 		Run: func(ctx context.Context, job models.Job) error {
-			return Prune(ctx, pool, job.TenantID)
+			return errors.Join(Prune(ctx, pool, job.TenantID), pruneKeptFiles(ctx, pool, job.TenantID))
 		},
 	})
 }
@@ -170,4 +174,15 @@ func (a *App) RegisterRoutes(mux apps.Mux) {
 	if a.signer != nil {
 		registerConsoleRoutes(mux, a)
 	}
+}
+
+// pruneKeptFiles drops a tenant's kept-file versions older than 90 days
+// (never a file's current one), files deleted that long ago, and blobs no
+// version references (docs/agent-sandbox.md, section 7).
+func pruneKeptFiles(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID) error {
+	res, err := services.NewFileService(pool).Prune(ctx, tenantID, time.Now())
+	if err == nil && res.Any() {
+		slog.Info("pruned kept files", "tenant_id", tenantID, "versions", res.Versions, "files", res.Files, "blobs", res.Blobs)
+	}
+	return err
 }

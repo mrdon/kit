@@ -81,10 +81,13 @@ const (
 	runnerUnseenRetention = 30 * 24 * time.Hour
 	pendingRetention      = 24 * time.Hour
 	sessionRowRetention   = 30 * 24 * time.Hour
+	// endedRunGrace keeps Prune off a session whose run is just starting
+	// or just ending.
+	endedRunGrace = 5 * time.Minute
 )
 
 // Prune is one tenant's housekeeping: sessions past their expiry are
-// marked expired, runners unseen for 30 days are deleted, as are pending
+// marked expired, sessions whose agent run is no longer running are closed, runners unseen for 30 days are deleted, as are pending
 // runners whose token lapsed a day ago, and finished session rows older
 // than 30 days.
 func Prune(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID) error {
@@ -95,6 +98,15 @@ func Prune(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID) error {
 		{"expiring sessions", `
 			UPDATE sandbox_sessions SET status = 'expired', closed_at = now(), updated_at = now()
 			WHERE tenant_id = $1 AND status = 'open' AND expires_at < now() - $2::interval`, time.Minute},
+		// A run that is not running holds no sandbox: it ended, or it is
+		// parked on an approval card and will open a new one. A row still
+		// open for it was left by a Kit process that died mid-run.
+		{"closing sessions whose run ended", `
+			UPDATE sandbox_sessions s SET status = 'closed', closed_at = now(), updated_at = now()
+			WHERE s.tenant_id = $1 AND s.status = 'open' AND s.run_id IS NOT NULL
+			  AND s.created_at < now() - $2::interval
+			  AND NOT EXISTS (SELECT 1 FROM agent_runs r
+			                  WHERE r.tenant_id = s.tenant_id AND r.id = s.run_id AND r.status = 'running')`, endedRunGrace},
 		{"deleting old sessions", `
 			DELETE FROM sandbox_sessions
 			WHERE tenant_id = $1 AND status <> 'open' AND updated_at < now() - $2::interval`, sessionRowRetention},
