@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { frogSVG } from './art/frog.js';
 import { fxPop, fxPuff } from './art/fx.js';
 import { HOP } from './consts.js';
@@ -59,6 +59,8 @@ export function Flick({ frame, color, hat, msLeft, lastPower, onFlick }: Props) 
   const fill = useRef<HTMLDivElement>(null);
   const spot = frame.flickSpot ?? 0.62;
   const band = frame.flickBand || HOP.flickBand;
+  // Once per look: a fresh frogSVG string restarts its animations (shakes).
+  const frogHTML = useMemo(() => frogSVG(color, hat, { mood: 'wow' }), [color, hat]);
 
   // The live meter while the thumb is down: its speed right now, so a
   // resting thumb drains it.
@@ -123,7 +125,7 @@ export function Flick({ frame, color, hat, msLeft, lastPower, onFlick }: Props) 
       <h1>
         {[...'FLICK!'].map((c, i) => <span key={i} style={{ animationDelay: `${-i * 0.15}s` }}>{c}</span>)}
       </h1>
-      <div className={`face ${landed ? 'away' : ''}`} dangerouslySetInnerHTML={{ __html: frogSVG(color, hat, { mood: 'wow' }) }} />
+      <div className={`face ${landed ? 'away' : ''}`} dangerouslySetInnerHTML={{ __html: frogHTML }} />
       <div className={`meter${landed ? ' done' : ''}${landed?.hit ? ' hit' : ''}`}>
         <div className="zone" style={{ left: `${(spot - band / 2) * 100}%`, width: `${band * 100}%` }} />
         <div className="fill" ref={fill} style={landed ? { width: `${landed.power * 100}%` } : undefined} />

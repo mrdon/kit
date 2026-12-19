@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useMemo, type ReactNode } from 'react';
 import { frogSVG } from './art/frog.js';
 import { HOP } from './consts.js';
 import type { Frame, WireHeat, WirePlayer, WireResult } from './api';
@@ -13,7 +13,10 @@ export const pts = (n: number) => `${n} ${n === 1 ? 'pt' : 'pts'}`;
 
 export function Frog({ p, mood }: { p: Pick<WirePlayer, 'color' | 'hat'> & { wins?: number; bot?: boolean }; mood?: 'wow' }) {
   const badge = !p.bot && (p.wins ?? 0) > 0;
-  return <span className="frogart" dangerouslySetInnerHTML={{ __html: frogSVG(p.color, p.hat, { mood, badge }) }} />;
+  // frogSVG rolls random animation delays, so it is built once per look: a
+  // fresh string on every frame restarts the idle loops and the frog shakes.
+  const html = useMemo(() => frogSVG(p.color, p.hat, { mood, badge }), [p.color, p.hat, mood, badge]);
+  return <span className="frogart" dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
 // Hero is the one big card. It pops when what it says changes, not on every

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { COLORS, HATS, frogSVG, hatSVG } from './art/frog.js';
 import { fxPuff, randomFrogName } from './art/fx.js';
 import type { Frame, FrogDraft } from './api';
@@ -70,6 +70,9 @@ export function Maker({ frame, me, initial, busy, onDone, onReclaim }: Props) {
   const preview = useRef<HTMLDivElement>(null);
   const hats = useRef<HTMLDivElement>(null);
   const taken = takenColours(frame, me);
+  // Built once per look: frogSVG rolls random animation delays, and a fresh
+  // string on every frame or keystroke restarts the idle loops (the shakes).
+  const frogHTML = useMemo(() => frogSVG(draft.color, draft.hat), [draft.color, draft.hat]);
 
   const update = (f: Partial<FrogDraft>, kind: Reaction) => {
     setDraft((d) => ({ ...d, ...f }));
@@ -112,8 +115,13 @@ export function Maker({ frame, me, initial, busy, onDone, onReclaim }: Props) {
         <div
           className="preview"
           ref={preview}
-          onAnimationEnd={(e) => e.target === preview.current && e.animationName === 'mkjump' && preview.current?.classList.remove('hop')}
-          dangerouslySetInnerHTML={{ __html: frogSVG(draft.color, draft.hat) }}
+          onAnimationEnd={(e) => {
+            // Clear each reaction once it has played: a 'pop' left on would
+            // replay on any re-drawn frog and read as shaking.
+            if (e.animationName === 'mkjump' && e.target === preview.current) preview.current?.classList.remove('hop');
+            if (e.animationName === 'mpop') preview.current?.classList.remove('pop');
+          }}
+          dangerouslySetInnerHTML={{ __html: frogHTML }}
         />
       </div>
       <div className="namebox">

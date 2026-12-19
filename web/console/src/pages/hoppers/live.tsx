@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { api, API_BASE, type HoppersHostFrame } from '../../api';
 import { useSetChatContext } from '../../chatContext';
@@ -134,7 +134,7 @@ function Players({ frame, gameId }: { frame: HoppersHostFrame; gameId: string })
           .sort((a, b) => (points.get(b.id) ?? 0) - (points.get(a.id) ?? 0))
           .map((p) => (
             <li key={p.id} className={p.connected ? '' : 'is-away'}>
-              <span className="hop-frog" dangerouslySetInnerHTML={{ __html: frogSVG(p.color, p.hat) }} />
+              <HopFrog color={p.color} hat={p.hat} />
               <span className="hop-name">{p.name}{p.connected ? '' : ' · away'}</span>
               <span className="hop-pts">{points.get(p.id) ?? 0}</span>
               {codes[p.id] ? (
@@ -147,4 +147,11 @@ function Players({ frame, gameId }: { frame: HoppersHostFrame; gameId: string })
       </ul>
     </section>
   );
+}
+
+// Once per look: frogSVG rolls random animation delays, so a fresh string on
+// every frame restarts the frog's idle loops and it shakes.
+function HopFrog({ color, hat }: { color: string; hat: string }) {
+  const html = useMemo(() => frogSVG(color, hat), [color, hat]);
+  return <span className="hop-frog" dangerouslySetInnerHTML={{ __html: html }} />;
 }
