@@ -126,6 +126,7 @@ var agentTools = []services.ToolMeta{
 				"description": "done closes the task; blocked leaves it for a person and needs you to say what you need; reassign hands it on.",
 			},
 			"next_assignee": services.Field("string", "Who gets the task when outcome is reassign: a display name or UUID."),
+			"files":         fileNotesSchema,
 			"run_id":        services.Field("string", "The run to finish. Only needed outside an agent's own run (an admin ending a stuck run)."),
 		}, "summary", "outcome"),
 		Effect: services.EffectInternal,

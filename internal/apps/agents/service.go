@@ -47,6 +47,8 @@ type AgentService struct {
 	// drive the scheduler by hand, and until Configure runs at startup:
 	// the run is then picked up on the scheduler's next poll.
 	kicker Kicker
+	// work holds the sandbox workspaces of the runs in flight (workspace.go).
+	work *workspaces
 }
 
 // Kicker is the part of the scheduler the wake path needs.
@@ -54,7 +56,7 @@ type Kicker interface{ Kick() }
 
 // NewService builds an AgentService on a pool.
 func NewService(pool *pgxpool.Pool) *AgentService {
-	return &AgentService{pool: pool, roles: services.NewRoleService(pool)}
+	return &AgentService{pool: pool, roles: services.NewRoleService(pool), work: newWorkspaces(pool)}
 }
 
 // AgentDetail is an agent with what it may see and do.

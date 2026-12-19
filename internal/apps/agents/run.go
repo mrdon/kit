@@ -91,6 +91,10 @@ func (a *AgentsApp) execute(ctx context.Context, job *models.Job) error {
 	if err != nil || !started {
 		return err // not started: another scheduler has this run
 	}
+	// The run's sandbox workspace: opened only if a workspace tool is
+	// called, and saved and closed by endWork however the stretch ends.
+	workCtx, endWork := a.svc.beginWork(ctx, rc.run)
+	defer endWork(false)
 	in, err := a.buildRunInput(ctx, rc, modelID)
 	if err != nil {
 		return a.failRun(ctx, rc, err.Error())
@@ -98,11 +102,12 @@ func (a *AgentsApp) execute(ctx context.Context, job *models.Job) error {
 	var used usageDelta
 	in.OnUsage = func(model string, u anthropic.Usage) { used.add(rc.run.ID, model, u) }
 
-	res, runErr := a.agent.RunWithResult(ctx, in)
+	res, runErr := a.agent.RunWithResult(workCtx, in)
 	// What happened is recorded even if ctx was cancelled under the run
 	// (Kit shutting down): a run left 'running' holds its task's live
 	// slot until the stuck-run sweep finds it.
 	interrupted := ctx.Err() != nil
+	endWork(res.Halted)
 	sctx, cancel := detached(ctx)
 	defer cancel()
 	if err := addRunUsage(sctx, a.pool, rc.tenant.ID, rc.run.ID, used); err != nil {

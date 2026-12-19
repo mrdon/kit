@@ -37,6 +37,8 @@ type FinishInput struct {
 	Summary      string
 	Outcome      string
 	NextAssignee string
+	// Files are notes for kept files the run made or changed.
+	Files []FileNote
 }
 
 // FinishResult is what happened, for the tool's reply.
@@ -78,6 +80,10 @@ func (s *AgentService) FinishRun(ctx context.Context, c *services.Caller, in Fin
 	if err != nil {
 		return nil, err
 	}
+
+	// Save the workspace's kept files while the run is still live, and
+	// say in the summary which new ones were left without a note.
+	in.Summary += s.keepFilesAtFinish(ctx, run, in.Files)
 
 	// End the run before touching the task. Closing the task and handing
 	// it to another agent both look at this task's live runs, and this

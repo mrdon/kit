@@ -353,6 +353,10 @@ func main() {
 	// Named agents: their runs are agent_task jobs this scheduler claims,
 	// so the app needs the loop and the scheduler before the first claim.
 	agents.Configure(app.Agent, enc, sched)
+	// An agent's workspace tools open their sandbox on the tenant's own
+	// runners, never on this machine. With no runner online the call
+	// fails and the task is blocked.
+	agents.SetSandbox(sandbox.Default())
 
 	sched.Start(ctx)
 	// Let ResolveDecision wake the scheduler immediately on resume so

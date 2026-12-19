@@ -235,7 +235,7 @@ func (s *AgentService) toolGetRun(ctx context.Context, c *services.Caller, args 
 		return "", err
 	}
 	view := s.runView(ctx, run, map[uuid.UUID]string{})
-	return services.FormatAgentRunDetail(view, services.FormatSessionEvents(events)), nil
+	return services.FormatAgentRunDetail(view, services.FormatSessionEvents(events)) + s.sandboxNote(ctx, run), nil
 }
 
 func (s *AgentService) toolFinish(ctx context.Context, c *services.Caller, args toolArgs, jobID *uuid.UUID) (string, error) {
@@ -244,6 +244,7 @@ func (s *AgentService) toolFinish(ctx context.Context, c *services.Caller, args 
 		Summary:      args.str("summary"),
 		Outcome:      args.str("outcome"),
 		NextAssignee: args.str("next_assignee"),
+		Files:        fileNotes(args),
 	}
 	if ref := args.str("run_id"); ref != "" {
 		id, err := uuid.Parse(ref)

@@ -24,6 +24,7 @@ func (a *AgentsApp) runSystemSuffix(ctx context.Context, rc *runCtx, hasThread b
 		"Charter":   rc.agent.Description,
 		"Roles":     strings.Join(names, ", "),
 		"HasThread": hasThread,
+		"Files":     a.svc.filesPrompt(ctx, rc.run),
 	})
 }
 
