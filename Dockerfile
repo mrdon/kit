@@ -1,6 +1,12 @@
 # syntax=docker/dockerfile:1.6
 # ^^ enables RUN --mount=type=cache for Go/npm caches.
 
+# The Go version the sandbox runner is built with: go.mod's `go` line,
+# which is where the version is decided. A test fails if the two differ
+# (cmd/kit-runner: TestGoVersionHasOneSource). The runner stage below uses
+# exactly this image so its Go IS that version and nothing is downloaded.
+ARG RUNNER_GO_VERSION=1.25.1
+
 # Frontend build stage — one npm workspace (web/) builds both the cards PWA
 # (web/app/dist) and the console (web/console/dist), which the Go binary
 # embeds via //go:embed. The shared chat widget lives in web/shared and is
@@ -40,6 +46,38 @@ RUN cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
 RUN curl -sSL -o /ggml-base.en.bin \
     https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin
 
+# Sandbox runner stage: the kit-runner binaries (linux amd64 + arm64) that
+# Kit serves at /runner/kit-runner, so every deploy offers the runner built
+# from its own commit.
+#
+#   - The toolchain is this image's Go and only that: GOTOOLCHAIN=local
+#     means the build never fetches another one. If go.mod asks for a
+#     newer Go than RUNNER_GO_VERSION the stage FAILS, and so does the
+#     deploy: an image is never built without runner binaries.
+#   - cmd/kit-runner/release.pub, once the owner commits it, is compiled
+#     in as the self-update key, and the signatures published for
+#     cmd/kit-runner/VERSION are fetched and kept only if they verify
+#     against the binaries built here (the build is reproducible, so the
+#     signing key never comes near a deploy). If they are missing or do
+#     not match, the binaries ship as an unsigned dev build, loudly: they
+#     install and run, and no runner self-updates to them.
+#     RUNNER_RELEASE_URL overrides where the signatures come from; "none"
+#     fetches nothing.
+FROM golang:${RUNNER_GO_VERSION}-alpine AS runner
+ENV GOTOOLCHAIN=local
+WORKDIR /app
+COPY go.mod go.sum ./
+RUN --mount=type=cache,target=/root/.cache/go-build \
+    --mount=type=cache,target=/go/pkg/mod \
+    go mod download
+COPY . .
+ARG RUNNER_RELEASE_URL=
+RUN --mount=type=cache,target=/root/.cache/go-build \
+    --mount=type=cache,target=/go/pkg/mod \
+    KIT_RUNNER_RELEASE_URL="$RUNNER_RELEASE_URL" ./scripts/build-runner-dist.sh /runner-dist \
+    && test -s /runner-dist/kit-runner-linux-amd64 && test -s /runner-dist/kit-runner-linux-arm64 \
+    && test -s /runner-dist/SHA256SUMS && test -s /runner-dist/VERSION
+
 # Build stage. GOCACHE/GOMODCACHE are cache-mounted so incremental Go
 # builds don't re-download modules or recompile unchanged stdlib.
 FROM golang:1.25-alpine AS builder
@@ -72,20 +110,6 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
     -ldflags "-s -w -X github.com/mrdon/kit/internal/buildinfo.Version=$VERSION -X github.com/mrdon/kit/internal/buildinfo.Commit=$COMMIT -X github.com/mrdon/kit/internal/buildinfo.Date=$DATE" \
     -o /kit ./cmd/kit
 
-# Sandbox runner binaries (linux amd64 + arm64), served by Kit at
-# /runner/kit-runner so every deploy offers the runner built from the same
-# commit. The release signing key never comes near this build: if
-# RUNNER_RELEASE_URL is given (a GitHub release's download URL, e.g.
-# https://github.com/<owner>/kit/releases/download/runner-v0.1.0), the
-# signatures published there are fetched and kept only if they verify
-# against the binaries built here (the build is reproducible). Otherwise
-# the binaries ship unsigned: they install and run, but runners will not
-# self-update to them.
-ARG RUNNER_RELEASE_URL=
-RUN --mount=type=cache,target=/root/.cache/go-build \
-    --mount=type=cache,target=/go/pkg/mod \
-    KIT_RUNNER_RELEASE_URL="$RUNNER_RELEASE_URL" ./scripts/build-runner-dist.sh /runner-dist
-
 # Runtime stage. node:22-alpine rather than bare alpine because kit runs the
 # poster renderer as a Node child process; same Node ABI as the renderer
 # stage, so its compiled modules load.
@@ -96,7 +120,7 @@ FROM node:22-alpine
 RUN apk add --no-cache ca-certificates tzdata poppler-utils ffmpeg libstdc++
 
 COPY --from=builder /kit /usr/local/bin/kit
-COPY --from=builder /runner-dist /usr/local/share/kit-runner
+COPY --from=runner /runner-dist /usr/local/share/kit-runner
 COPY --from=whisper /src/build/bin/whisper-cli /usr/local/bin/whisper-cli
 COPY --from=whisper /ggml-base.en.bin /models/ggml-base.en.bin
 COPY --from=renderer /renderer/dist /renderer/dist
