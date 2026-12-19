@@ -35,6 +35,7 @@ import PostersSettings from './pages/posters/PostersSettings';
 import Roles from './pages/Roles';
 import Admin from './pages/Admin';
 import Devices from './pages/Devices';
+import Runners from './pages/Runners';
 import DeviceHappyHour from './pages/device/DeviceHappyHour';
 import DeviceGlutenReduced from './pages/device/DeviceGlutenReduced';
 import DeviceEightySix from './pages/device/DeviceEightySix';
@@ -125,6 +126,7 @@ createRoot(document.getElementById('root')!).render(
           <Route path="/admin" element={<Admin />} />
           <Route path="/admin/apps" element={<AppsSettings />} />
           <Route path="/admin/devices" element={<Devices />} />
+          <Route path="/admin/runners" element={<Runners />} />
           {/* Taproom device screens: big targets, one job each. The same
               APIs as the admin pages, gated by the device's capabilities. */}
           <Route path="/device/happy-hour" element={<DeviceHappyHour />} />

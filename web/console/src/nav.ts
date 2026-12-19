@@ -118,6 +118,12 @@ export const SECTIONS: Section[] = [
     admin: true,
   },
   {
+    to: '/admin/runners',
+    label: 'Sandbox runners',
+    blurb: 'Machines of yours that run agent code in a sandbox. Add one, see which are online, cut one off.',
+    admin: true,
+  },
+  {
     to: '/admin/events',
     label: 'Events calendar & feed',
     blurb: 'Pick the calendar events sync to, and the feed your website builds from.',
