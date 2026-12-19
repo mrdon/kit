@@ -7,23 +7,14 @@ import (
 
 // Whether happy hour is on right now.
 //
-// There are two ways it changes. The schedule is a series of moments -- each
-// scheduled day's start turns it on, each end turns it off -- and Start now /
-// End now are moments too, set by hand. Whichever happened most recently
-// wins. So End now at 3:30 ends today's happy hour early and it comes back at
-// tomorrow's start; Start now at 7pm runs it until the next scheduled end, or
-// until somebody presses End now.
+// The schedule is the only thing that switches it: each scheduled day's start
+// turns it on and each end turns it off. There is no switch by hand. Square
+// carries the same schedule (see happy_hour_square.go), so the wall and the
+// register cannot disagree about whether it is on.
 //
 // Nothing has to fire at 3pm for this to work. The state is worked out from
-// the clock whenever anyone asks -- the board on every poll, the Square sync
-// every minute -- so a server that was down at 3:00 still shows the right
-// thing at 3:05.
-
-// HappyLive is the last Start now / End now: what it set, and when.
-type HappyLive struct {
-	On bool      `json:"on"`
-	At time.Time `json:"at"`
-}
+// the clock whenever anyone asks -- the board on every poll -- so a server
+// that was down at 3:00 still shows the right thing at 3:05.
 
 // hhMoment is one point where the schedule switches happy hour.
 type hhMoment struct {
@@ -79,21 +70,16 @@ func (h HappyHour) nextEnd(now time.Time) (time.Time, bool) {
 }
 
 // OnAt reports whether happy hour is on at now, read in loc.
-func (h HappyHour) OnAt(live *HappyLive, now time.Time, loc *time.Location) bool {
+func (h HappyHour) OnAt(now time.Time, loc *time.Location) bool {
 	if len(h.Beers) == 0 {
 		return false
 	}
-	now = now.In(loc)
-	m, scheduled := h.lastMoment(now)
-	pressed := live != nil && !live.At.IsZero() && !live.At.After(now)
-	if pressed && (!scheduled || live.At.After(m.At)) {
-		return live.On
-	}
+	m, scheduled := h.lastMoment(now.In(loc))
 	return scheduled && m.On
 }
 
-// Until is when a happy hour that is on now will end, written for the wall:
-// "5pm" today, "Tue 5pm" on another day, "" when only End now will end it.
+// Until is when the next scheduled end is, written for the wall: "5pm"
+// today, "Tue 5pm" on another day, "" with no schedule.
 func (h HappyHour) Until(now time.Time, loc *time.Location) string {
 	now = now.In(loc)
 	end, ok := h.nextEnd(now)
@@ -107,19 +93,6 @@ func (h HappyHour) Until(now time.Time, loc *time.Location) string {
 	return label
 }
 
-// bannerUntil is the end time the wall's banner states: today's only. A
-// happy hour started by hand after today's window runs to the next scheduled
-// end, but nobody needs "till Mon 5pm" on the wall at 8pm on a Friday, so the
-// banner just gives the deal until the day it ends.
-func (h HappyHour) bannerUntil(now time.Time, loc *time.Location) string {
-	now = now.In(loc)
-	end, ok := h.nextEnd(now)
-	if !ok || end.Format(time.DateOnly) != now.Format(time.DateOnly) {
-		return ""
-	}
-	return clockLabel(end.Format("15:04"))
-}
-
 // happyStamp is the happy hour's share of the board's version stamp: whether
 // it is on right now, and which setting. Without it the wall would only flip
 // when a beer changed, which is to say not at 3pm.
@@ -128,7 +101,7 @@ func happyStamp(state *HappyHourState, now time.Time, loc *time.Location) string
 		return ""
 	}
 	on := "0"
-	if state.Config.OnAt(state.Live, now, loc) {
+	if state.Config.OnAt(now, loc) {
 		on = "1"
 	}
 	return "hh" + on + state.Config.Hash()[:6]

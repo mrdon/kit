@@ -186,8 +186,7 @@ func (h HappyHour) Summary() string {
 
 // applyHappyHour marks the taps on happy hour and returns the banner's deal
 // line, "$5 pints · till 5pm", for a happy hour that is on; the board prints
-// "Happy hour" beside it. until is when it ends, "" when nothing will end it
-// but somebody pressing End now.
+// "Happy hour" beside it. until is when it ends, "" to leave the time off.
 //
 // Only a tap poured at the happy hour size is marked. A beer on the list that
 // the board offers in a 10oz pour is not $5, and the wall must not say so.

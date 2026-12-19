@@ -5,11 +5,10 @@ import { useSetChatContext } from '../chatContext';
 
 // Happy hour settings.
 //
-// Happy hour is on or off right now, and that is what the top of the page
-// shows and controls. The schedule switches it at each start and end time;
-// Start now / End now switch it by hand and hold until the next scheduled
-// start or end. The board and Square both follow the state by themselves --
-// Square within a minute, or at once after Start now / End now.
+// Happy hour runs on its weekly schedule, and the top of the page shows
+// whether it is on right now. There is no switch by hand. The board follows
+// the schedule by itself, and Square carries the same schedule, so the
+// register switches the discount on and off without Kit pushing anything.
 //
 // The log of the last Square push is always on the page, Square's own error
 // text included: the most likely failure is a token without catalog
@@ -37,7 +36,7 @@ export default function MenuHappyHour() {
   const [err, setErr] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
-  const [syncing, setSyncing] = useState<'preview' | 'apply' | 'now' | null>(null);
+  const [syncing, setSyncing] = useState<'preview' | 'apply' | null>(null);
   const [log, setLog] = useState<{ text: string; ok: boolean; applied: boolean } | null>(null);
 
   function load(d: HappyHour) {
@@ -81,20 +80,6 @@ export default function MenuHappyHour() {
       setErr(e instanceof Error ? e.message : String(e));
     } finally {
       setSaving(false);
-    }
-  }
-
-  async function startStop(on: boolean) {
-    setSyncing('now');
-    setErr(null);
-    try {
-      const res = await api.happyHourNow(on);
-      load(res.state);
-      setLog({ text: res.log, ok: res.ok, applied: true });
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e));
-    } finally {
-      setSyncing(null);
     }
   }
 
@@ -158,27 +143,10 @@ export default function MenuHappyHour() {
                 : 'Happy hour is off'}
             </h2>
             <p className="card-desc">
-              On the menu board and in Square. Start now and End now hold until
-              the next scheduled start or end
-              {data.on_now && !data.until ? ', or until you end it' : ''}.
+              On the menu board and in Square, on the schedule below.
             </p>
-            <div className="drawer-actions">
-              {data.on_now ? (
-                <button className="btn" onClick={() => startStop(false)} disabled={syncing !== null}>
-                  {syncing === 'now' ? 'Ending…' : 'End now'}
-                </button>
-              ) : (
-                <button
-                  className="btn"
-                  onClick={() => startStop(true)}
-                  disabled={syncing !== null || !data.configured || cfg.beers.length === 0}
-                >
-                  {syncing === 'now' ? 'Starting…' : 'Start now'}
-                </button>
-              )}
-            </div>
             {!data.configured && (
-              <p className="field-note">Pick the beers and save before starting it.</p>
+              <p className="field-note">Pick the beers and save to set it up.</p>
             )}
           </section>
 
@@ -195,7 +163,7 @@ export default function MenuHappyHour() {
               <span>
                 {cfg.enabled
                   ? 'Runs on a schedule: on at the start time, off at the end'
-                  : 'No schedule: only Start now turns it on'}
+                  : 'No schedule: happy hour is off'}
               </span>
             </label>
             {err && <p className="banner banner-error">{err}</p>}
@@ -292,9 +260,10 @@ export default function MenuHappyHour() {
           <section className="panel">
             <h2 className="panel-title">Square</h2>
             <p className="card-desc">
-              While happy hour is on, Square applies an automatic discount to
-              each beer&rsquo;s pour, sized to land on the happy hour price.
-              Kit keeps it in step by itself. Preview shows what Square rings;
+              Square applies an automatic discount to each beer&rsquo;s pour
+              during the scheduled hours, sized to land on the happy hour
+              price. Square switches it on and off itself; Kit keeps it in
+              step with this setting. Preview shows what Square rings;
               Push now updates Square straight away and shows what it said.
             </p>
             <p className="card-desc">{squareStatus}</p>

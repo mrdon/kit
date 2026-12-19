@@ -20,22 +20,22 @@ import (
 // percent-off, and the beers on a happy hour rarely share a regular price.
 // So the beers are grouped by how much comes off each one -- $1.50 off a
 // $6.50 pint, $3 off an $8 one -- and each group gets a fixed-amount
-// discount, a product set naming those beers' pour variations, and a pricing
-// rule tying the two together. Rules created through the API apply
-// automatically: the bartender rings a pint as usual and the register takes
-// the discount off.
+// discount, a product set naming those beers' pours, and a pricing rule tying
+// the two together. Rules created through the API apply automatically: the
+// bartender rings a pint as usual and the register takes the discount off.
 //
-// The rules carry no time period. Square's own schedule could only ever say
-// what the timetable says, and happy hour here can be started and ended by
-// hand, so Square mirrors the on/off state instead: while happy hour is on
-// the rules exist, and while it is off they do not. Kit checks every minute
-// (see happy_hour_schedule.go) and right after Start now / End now, and it
-// only calls Square when the state Square should be in has changed.
+// Square runs the schedule. Every rule points at time periods -- one per
+// happy hour day, 3pm for two hours, weekly -- so the register switches the
+// discount on and off by itself and Kit pushes nothing at 3pm or 5pm. The
+// objects stand all week and are updated in place, never deleted (see
+// happy_hour_square_objects.go). Deleting them at the end of happy hour made
+// the register drop the discount from pints already rung on open tabs: on
+// 2026-12-18 every tab opened before 5pm and touched after it went back to
+// full price.
 //
-// The objects are rebuilt whole rather than patched. Replacements are created
-// first and the previous set deleted after, so a failure halfway leaves the
-// last good set in place, and a price change in Square flows through on the
-// next change without anyone editing this.
+// Kit pushes when the setting changes, retries a failed push every ten
+// minutes, and re-pushes once a day outside the window so a price changed in
+// Square flows into the discount (see happy_hour_schedule.go).
 
 // hhBeer is one beer resolved to the Square variation the price applies to.
 type hhBeer struct {
@@ -160,42 +160,6 @@ func nearest(name string, items []square.CatalogItem) string {
 	return " (closest: " + strings.Join(hits, ", ") + ")"
 }
 
-// hhObjects is the catalog batch for a plan, with "#temp" ids that refer to
-// each other inside the one request.
-func hhObjects(plan hhPlan) []map[string]any {
-	var objs []map[string]any
-	for i, g := range plan.Groups {
-		ids := make([]string, len(g.Beers))
-		names := make([]string, len(g.Beers))
-		for j, b := range g.Beers {
-			ids[j], names[j] = b.VariationID, b.ItemName
-		}
-		currency := g.Beers[0].Currency
-		if currency == "" {
-			currency = "USD"
-		}
-		disc, set, rule := fmt.Sprintf("#hh-discount-%d", i), fmt.Sprintf("#hh-set-%d", i), fmt.Sprintf("#hh-rule-%d", i)
-		objs = append(objs,
-			map[string]any{"type": "DISCOUNT", "id": disc, "discount_data": map[string]any{
-				"name":             "Happy Hour",
-				"discount_type":    "FIXED_AMOUNT",
-				"amount_money":     map[string]any{"amount": g.OffCents, "currency": currency},
-				"modify_tax_basis": "MODIFY_TAX_BASIS",
-			}},
-			map[string]any{"type": "PRODUCT_SET", "id": set, "product_set_data": map[string]any{
-				"name":            "Happy Hour: " + strings.Join(names, ", "),
-				"product_ids_any": ids,
-			}},
-			map[string]any{"type": "PRICING_RULE", "id": rule, "pricing_rule_data": map[string]any{
-				"name":              "Happy Hour",
-				"discount_id":       disc,
-				"match_products_id": set,
-			}},
-		)
-	}
-	return objs
-}
-
 // describePlan writes what Square rings while happy hour is on, beer by beer.
 func describePlan(h HappyHour, plan hhPlan, b *strings.Builder) {
 	for _, g := range plan.Groups {
@@ -212,18 +176,17 @@ func describePlan(h HappyHour, plan hhPlan, b *strings.Builder) {
 	}
 }
 
-// hhOutcome is what a push leaves to record. ids is what Square holds for
-// happy hour afterwards: the new objects on success, and on failure whatever
-// is still standing, so the next attempt cleans it up.
+// hhOutcome is what a push leaves to record. ids is every standing object
+// Square holds for happy hour afterwards, so the next push updates them.
 type hhOutcome struct {
 	ok     bool
 	record bool
 	ids    []string
 }
 
-// SyncHappyHour makes Square match the happy hour as it is right now, or with
-// apply false only reports what Square would ring. The log is the whole
-// story, Square's own error text included, because the settings page shows it
+// SyncHappyHour makes Square match the happy hour setting, or with apply
+// false only reports what Square would ring. The log is the whole story,
+// Square's own error text included, because the settings page shows it
 // verbatim.
 func (a *App) SyncHappyHour(ctx context.Context, tenantID uuid.UUID, apply bool) (string, bool) {
 	state, err := LoadHappyHour(ctx, a.pool, tenantID)
@@ -233,28 +196,29 @@ func (a *App) SyncHappyHour(ctx context.Context, tenantID uuid.UUID, apply bool)
 	return a.pushHappyHour(ctx, tenantID, state, !apply)
 }
 
-// reconcileHappyHour is the every-minute check: push only when the state
-// Square should be in has changed. A push that failed is retried after
-// retryFailedPush rather than every minute, so a token without permission
-// produces one log entry every few minutes, not sixty an hour. While it waits
-// it still reports the failure, so the job reads as failing throughout rather
-// than flickering clean between retries -- the scheduler alerts on the change.
+// reconcileHappyHour is the every-minute check: push when the setting has
+// changed since the last push, and once a day to pick up price changes. A
+// push that failed is retried after retryFailedPush rather than every minute,
+// so a token without permission produces one log entry every few minutes, not
+// sixty an hour. While it waits it still reports the failure, so the job
+// reads as failing throughout rather than flickering clean between retries --
+// the scheduler alerts on the change.
 func (a *App) reconcileHappyHour(ctx context.Context, tenantID uuid.UUID) error {
 	state, err := LoadHappyHour(ctx, a.pool, tenantID)
 	if err != nil || !state.Configured {
 		return err
 	}
-	key := state.squareKey(timeNow(), a.tenantLocation(ctx, tenantID))
+	key := state.squareKey()
 	if state.SyncedHash == key {
-		if state.SyncOK {
-			return nil
-		}
-		if state.SyncedAt != nil && timeNow().Sub(*state.SyncedAt) < retryFailedPush {
+		if !state.SyncOK && state.SyncedAt != nil && timeNow().Sub(*state.SyncedAt) < retryFailedPush {
 			return errors.New(state.SyncLog)
+		}
+		if state.SyncOK && !a.dueForRefresh(ctx, tenantID, state) {
+			return nil
 		}
 	}
 	if state.SyncedAt == nil && key == "off" && len(state.SquareIDs) == 0 {
-		return nil // never pushed and nothing to remove: Square is already right
+		return nil // never pushed and nothing to expire: Square is already right
 	}
 	log, ok := a.pushHappyHour(ctx, tenantID, state, false)
 	if !ok {
@@ -263,16 +227,28 @@ func (a *App) reconcileHappyHour(ctx context.Context, tenantID uuid.UUID) error 
 	return nil
 }
 
-// retryFailedPush is how long a failed push waits before the minute check
-// tries it again. Start now, End now and the Sync button do not wait.
-const retryFailedPush = 10 * time.Minute
+// dueForRefresh is the daily re-push. The setting is unchanged, but a beer's
+// price in Square may not be, and the discount is sized from it. It waits
+// until happy hour is over, so the rules are not rewritten under the bar.
+func (a *App) dueForRefresh(ctx context.Context, tenantID uuid.UUID, state *HappyHourState) bool {
+	if state.squareKey() == "off" || state.SyncedAt == nil || timeNow().Sub(*state.SyncedAt) < refreshAfter {
+		return false
+	}
+	return !state.OnAt(timeNow(), a.tenantLocation(ctx, tenantID))
+}
 
-// pushHappyHour brings Square to the state wanted now, and records the result.
+const (
+	// retryFailedPush is how long a failed push waits before the minute
+	// check tries it again. The Sync button does not wait.
+	retryFailedPush = 10 * time.Minute
+	// refreshAfter is how stale a good push gets before it is redone.
+	refreshAfter = 20 * time.Hour
+)
+
+// pushHappyHour brings Square to the setting, and records the result.
 func (a *App) pushHappyHour(ctx context.Context, tenantID uuid.UUID, state *HappyHourState, preview bool) (string, bool) {
 	var log strings.Builder
-	loc := a.tenantLocation(ctx, tenantID)
-	key := state.squareKey(timeNow(), loc)
-	out, err := a.push(ctx, tenantID, state, key == "off", preview, &log)
+	out, err := a.push(ctx, tenantID, state, preview, &log)
 	if err != nil {
 		fmt.Fprintf(&log, "\nFAILED: %v\n", err)
 		if errors.Is(err, square.ErrMissingScope) {
@@ -284,7 +260,7 @@ func (a *App) pushHappyHour(ctx context.Context, tenantID uuid.UUID, state *Happ
 	}
 	text := strings.TrimRight(log.String(), "\n")
 	if !preview && out.record {
-		if rerr := RecordHappyHourSync(ctx, a.pool, tenantID, out.ids, key, text, out.ok); rerr != nil {
+		if rerr := RecordHappyHourSync(ctx, a.pool, tenantID, out.ids, state.squareKey(), text, out.ok); rerr != nil {
 			text += "\n\nCould not record this sync: " + rerr.Error()
 			out.ok = false
 		}
@@ -292,81 +268,86 @@ func (a *App) pushHappyHour(ctx context.Context, tenantID uuid.UUID, state *Happ
 	return text, out.ok
 }
 
-func (a *App) push(ctx context.Context, tenantID uuid.UUID, state *HappyHourState, off, preview bool, log *strings.Builder) (hhOutcome, error) {
+func (a *App) push(ctx context.Context, tenantID uuid.UUID, state *HappyHourState, preview bool, log *strings.Builder) (hhOutcome, error) {
 	if !state.Configured {
 		log.WriteString("No happy hour is set up yet, so there is nothing to send to Square.\n")
 		return hhOutcome{}, nil
 	}
-	h := state.Config
 	fail := hhOutcome{record: true, ids: state.SquareIDs}
-	if off {
-		log.WriteString("Happy hour is off right now, so Square should have no happy hour discount.\n")
-	} else {
-		log.WriteString("Happy hour is on right now.\n")
-	}
-
 	client, err := square.Instance().LoadClient(ctx, tenantID)
 	if err != nil {
 		return fail, fmt.Errorf("connecting to Square: %w", err)
 	}
-	if off && !preview {
-		left := removeOld(ctx, client, state.SquareIDs, log)
-		return hhOutcome{ok: len(left) == 0, record: true, ids: left}, nil
+	var groups []hhGroup
+	if state.squareKey() == "off" {
+		log.WriteString("Happy hour has no schedule to run (switched off, or no beers), so Square's " +
+			"happy hour rules are set to expired.\n")
+	} else {
+		plan, err := a.planFromCatalog(ctx, client, state.Config, log)
+		if err != nil || len(plan.Problems) > 0 {
+			return fail, err
+		}
+		groups = plan.Groups
 	}
+	standing, err := loadStanding(ctx, client, state.SquareIDs)
+	if err != nil {
+		return fail, err
+	}
+	today := timeNow().In(a.tenantLocation(ctx, tenantID))
+	objs := standingObjects(state.Config, groups, standing, today)
+	switch {
+	case preview:
+		fmt.Fprintf(log, "\nPreview only; nothing was sent to Square (a sync would write %d objects).\n", len(objs))
+		return hhOutcome{ok: true}, nil
+	case len(objs) == 0:
+		log.WriteString("Square already has nothing to change.\n")
+		return hhOutcome{ok: true, record: true, ids: standing.ids()}, nil
+	}
+	return upsertStanding(ctx, client, objs, standing, log)
+}
 
+// planFromCatalog reads the catalog and logs what Square rings. A plan with
+// problems is logged and sent nowhere; the rules Square has keep running.
+func (a *App) planFromCatalog(ctx context.Context, client *square.Client, h HappyHour, log *strings.Builder) (hhPlan, error) {
+	fmt.Fprintf(log, "Square runs happy hour by itself: %s %s–%s.\n",
+		describeDays(h.Days), clockLabel(h.Start), clockLabel(h.End))
 	log.WriteString("Reading the Square catalog… ")
 	items, err := client.ListCatalogItems(ctx)
 	if err != nil {
 		log.WriteString("failed.\n")
-		return fail, fmt.Errorf("reading the catalog: %w", err)
+		return hhPlan{}, fmt.Errorf("reading the catalog: %w", err)
 	}
-	fmt.Fprintf(log, "%d items.\n\nWhile happy hour is on, Square rings:\n", len(items))
+	fmt.Fprintf(log, "%d items.\n\nDuring happy hour, Square rings:\n", len(items))
 	plan := planHappyHour(h, items)
 	describePlan(h, plan, log)
-
 	switch {
 	case len(plan.Problems) > 0:
 		log.WriteString("\nNothing was sent to Square. Fix the beer names above (in the happy hour " +
-			"setting, or in Square) and sync again.\n")
-		return fail, nil
+			"setting, or in Square) and sync again. Square keeps ringing the last good happy hour.\n")
 	case len(plan.Groups) == 0:
-		log.WriteString("\nEvery beer is already at or under the happy hour price; nothing to discount.\n")
-		return fail, nil
-	case preview:
-		log.WriteString("\nPreview only; nothing was sent to Square.\n")
-		return hhOutcome{ok: true}, nil
+		log.WriteString("\nEvery beer is already at or under the happy hour price; Square's happy " +
+			"hour rules are set to expired.\n")
 	}
-
-	log.WriteString("\nCreating the discount in Square… ")
-	mapping, err := client.BatchUpsertCatalog(ctx, uuid.NewString(), hhObjects(plan))
-	if err != nil {
-		log.WriteString("failed. The previous happy hour, if any, is untouched.\n")
-		return fail, err
-	}
-	created := make([]string, 0, len(mapping))
-	for _, id := range mapping {
-		created = append(created, id)
-	}
-	sort.Strings(created)
-	fmt.Fprintf(log, "done, %d objects.\n", len(created))
-	leftover := removeOld(ctx, client, state.SquareIDs, log)
-	return hhOutcome{ok: true, record: true, ids: append(created, leftover...)}, nil
+	return plan, nil
 }
 
-// removeOld deletes the previous push's objects and returns any it could not,
-// so they are kept on record and retried next time rather than forgotten.
-func removeOld(ctx context.Context, client *square.Client, ids []string, log *strings.Builder) []string {
-	if len(ids) == 0 {
-		log.WriteString("Square has no happy hour discount from Kit to remove.\n")
-		return nil
+// upsertStanding writes the batch and returns every object now standing.
+func upsertStanding(ctx context.Context, client *square.Client, objs []map[string]any,
+	standing hhStanding, log *strings.Builder,
+) (hhOutcome, error) {
+	fmt.Fprintf(log, "\nUpdating happy hour in Square… ")
+	mapping, err := client.BatchUpsertCatalog(ctx, uuid.NewString(), objs)
+	if err != nil {
+		log.WriteString("failed. Square still has the previous happy hour.\n")
+		return hhOutcome{record: true, ids: standing.ids()}, err
 	}
-	log.WriteString("Removing the previous happy hour discount from Square… ")
-	if _, err := client.BatchDeleteCatalog(ctx, ids); err != nil {
-		fmt.Fprintf(log, "failed: %v\nThey will be retried.\n", err)
-		return ids
+	ids := standing.ids()
+	for _, id := range mapping {
+		ids = append(ids, id)
 	}
-	fmt.Fprintf(log, "done, %d objects.\n", len(ids))
-	return nil
+	sort.Strings(ids)
+	fmt.Fprintf(log, "done, %d objects written, %d created.\n", len(objs), len(mapping))
+	return hhOutcome{ok: true, record: true, ids: ids}, nil
 }
 
 // tenantLocation is the workspace's timezone, which the wall's window and

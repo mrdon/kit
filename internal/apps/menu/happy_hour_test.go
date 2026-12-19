@@ -44,66 +44,31 @@ func TestScheduleSwitchesOnAndOff(t *testing.T) {
 		{"2026-10-16 15:30", true},  // Friday
 	}
 	for _, c := range cases {
-		if got := h.OnAt(nil, at(c.when), denver); got != c.want {
+		if got := h.OnAt(at(c.when), denver); got != c.want {
 			t.Errorf("OnAt(%s) = %v, want %v", c.when, got, c.want)
 		}
 	}
 	// Read in the workspace's zone, not the server's: 21:30 UTC is 15:30 in Denver.
-	if !h.OnAt(nil, time.Date(2026, 10, 12, 21, 30, 0, 0, time.UTC), denver) {
+	if !h.OnAt(time.Date(2026, 10, 12, 21, 30, 0, 0, time.UTC), denver) {
 		t.Error("the schedule should be read in the workspace timezone")
 	}
 	h.Enabled = false
-	if h.OnAt(nil, at("2026-10-12 15:30"), denver) {
-		t.Error("with the schedule off, only Start now turns it on")
+	if h.OnAt(at("2026-10-12 15:30"), denver) {
+		t.Error("with the schedule off, happy hour is never on")
 	}
 }
 
-func TestStartAndEndNowHoldUntilTheNextMoment(t *testing.T) {
+func TestUntilNamesTheNextEnd(t *testing.T) {
 	h := weekdayHH()
-
-	// Start now on Monday evening: on through the night, off at Tuesday's end.
-	start := &HappyLive{On: true, At: at("2026-10-12 19:00")}
-	for when, want := range map[string]bool{
-		"2026-10-12 18:59": false, // before the press
-		"2026-10-12 19:00": true,
-		"2026-10-13 10:00": true, // Tuesday's start at 3pm does not change it
-		"2026-10-13 16:00": true,
-		"2026-10-13 17:00": false, // Tuesday's end does
-	} {
-		if got := h.OnAt(start, at(when), denver); got != want {
-			t.Errorf("after Start now, OnAt(%s) = %v, want %v", when, got, want)
-		}
+	if u := h.Until(at("2026-10-12 15:30"), denver); u != "5pm" {
+		t.Errorf("Until during Monday's happy hour = %q, want 5pm", u)
 	}
 	if u := h.Until(at("2026-10-12 19:00"), denver); u != "Tue 5pm" {
-		t.Errorf("Until = %q, want Tue 5pm", u)
+		t.Errorf("Until on Monday evening = %q, want Tue 5pm", u)
 	}
-	if u := h.bannerUntil(at("2026-10-12 19:00"), denver); u != "" {
-		t.Errorf("the wall banner should not name another day, got %q", u)
-	}
-	if u := h.bannerUntil(at("2026-10-13 15:30"), denver); u != "5pm" {
-		t.Errorf("bannerUntil on the day = %q, want 5pm", u)
-	}
-
-	// End now in the middle of happy hour: off until Tuesday's start.
-	end := &HappyLive{On: false, At: at("2026-10-12 15:30")}
-	for when, want := range map[string]bool{
-		"2026-10-12 15:29": true,
-		"2026-10-12 15:30": false,
-		"2026-10-13 14:59": false,
-		"2026-10-13 15:00": true,
-	} {
-		if got := h.OnAt(end, at(when), denver); got != want {
-			t.Errorf("after End now, OnAt(%s) = %v, want %v", when, got, want)
-		}
-	}
-
-	// With no schedule, Start now holds until End now.
 	h.Enabled = false
-	if !h.OnAt(start, at("2026-10-20 12:00"), denver) {
-		t.Error("with the schedule off, Start now should hold")
-	}
-	if h.Until(at("2026-10-20 12:00"), denver) != "" {
-		t.Error("with the schedule off, nothing ends it but End now")
+	if u := h.Until(at("2026-10-12 15:30"), denver); u != "" {
+		t.Errorf("with the schedule off, Until = %q, want empty", u)
 	}
 }
 
@@ -168,18 +133,6 @@ func TestPlanGroupsByDiscount(t *testing.T) {
 	}
 	if g := plan.Groups[1]; g.OffCents != 300 || g.Beers[0].VariationID != "V_Wicked Nebula_16oz" {
 		t.Errorf("second group = %+v, want $3 off Wicked Nebula's pint", g)
-	}
-
-	objs := hhObjects(plan)
-	if len(objs) != 3*2 {
-		t.Fatalf("objects = %d, want three per group", len(objs))
-	}
-	rule := objs[2]["pricing_rule_data"].(map[string]any)
-	if _, scheduled := rule["time_period_ids"]; scheduled {
-		t.Error("rules mirror the live state, so they must not carry Square's own schedule")
-	}
-	if rule["discount_id"] != "#hh-discount-0" || rule["match_products_id"] != "#hh-set-0" {
-		t.Errorf("rule does not tie its own discount and set: %v", rule)
 	}
 }
 
@@ -256,16 +209,16 @@ func TestHappyStampFlipsWithTheClock(t *testing.T) {
 }
 
 func TestParseHappyHourArgs(t *testing.T) {
-	args, err := parseHappyHourArgs([]byte(`{"now": "Start", "price": 5, "beers": "Mars Water, Wicked Nebula", "days": ["MON","Tue"]}`))
+	if _, err := parseHappyHourArgs([]byte(`{"now": "start"}`)); err == nil {
+		t.Error("now= is gone: happy hour runs on its schedule only, and saying so beats ignoring it")
+	}
+	args, err := parseHappyHourArgs([]byte(`{"price": 5, "beers": "Mars Water, Wicked Nebula", "days": ["MON","Tue"]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	h, err := args.merge(weekdayHH())
 	if err != nil {
 		t.Fatal(err)
-	}
-	if args.Now != "start" {
-		t.Errorf("now = %q", args.Now)
 	}
 	if h.PriceCents != 500 || len(h.Beers) != 2 || h.Days[0] != "mon" || h.Start != "15:00" {
 		t.Errorf("merged = %+v", h)

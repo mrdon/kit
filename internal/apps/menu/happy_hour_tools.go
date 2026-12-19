@@ -16,12 +16,11 @@ import (
 
 // happyHourToolMetas are the two happy hour tools, shared by both surfaces.
 //
-// Happy hour is on or off right now, and three things move it: the schedule
-// (on at each start, off at each end), and Start now / End now by hand. The
-// most recent wins. The board and Square both follow that state by
-// themselves -- Square within a minute -- so set_menu_happy_hour is the only
-// tool needed day to day. sync_menu_happy_hour exists to preview what Square
-// will ring, and to push straight away and read the log when it fails.
+// Happy hour runs on its weekly schedule and nothing else. The board follows
+// it by itself and Square carries the same schedule, so set_menu_happy_hour
+// is the only tool needed day to day. sync_menu_happy_hour exists to preview
+// what Square will ring, and to push straight away and read the log when it
+// fails.
 func happyHourToolMetas() []services.ToolMeta {
 	strList := func(desc string) map[string]any {
 		return map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": desc}
@@ -29,19 +28,16 @@ func happyHourToolMetas() []services.ToolMeta {
 	return []services.ToolMeta{
 		{
 			Name: "set_menu_happy_hour",
-			Description: "Set or run the taproom's happy hour: a fixed price on a few beers. It is " +
-				"on or off right now; the schedule turns it on at each start time and off at each " +
-				"end, and now='start' / now='end' does the same by hand, holding until the next " +
-				"scheduled start or end. While it is on, the menu board shows a banner and each " +
-				"beer's happy hour price, and Square applies a discount that lands on that price " +
-				"(Kit updates Square within a minute of any change, including a change to the " +
-				"beers or price while it is on). Only the fields you pass change; `beers` replaces " +
+			Description: "Set the taproom's happy hour: a fixed price on a few beers, on a weekly " +
+				"schedule. It is on from each scheduled start time to the end, and there is no " +
+				"way to start or end it by hand. While it is on, the menu board shows a banner and " +
+				"each beer's happy hour price, and Square applies a discount that lands on that " +
+				"price; Square carries the schedule itself, and Kit updates it within a minute of " +
+				"any change to the setting. Only the fields you pass change; `beers` replaces " +
 				"the whole list. Beer names are as the menu board shows them, and must match a " +
 				"Square item's name or kitchen name exactly (case and spacing aside).",
 			AdminOnly: true,
 			Schema: services.Props(map[string]any{
-				"now": services.Field("string", "'start' to start happy hour now, 'end' to end it now. "+
-					"Either holds until the next scheduled start or end."),
 				"enabled":   services.Field("boolean", "Run on the schedule: true and it turns itself on and off at the times below."),
 				"days":      strList("Scheduled days: any of mon, tue, wed, thu, fri, sat, sun."),
 				"start":     services.Field("string", "Scheduled start, 24-hour local, e.g. '15:00'."),
@@ -56,8 +52,8 @@ func happyHourToolMetas() []services.ToolMeta {
 			Name: "sync_menu_happy_hour",
 			Description: "Check Square against happy hour. Without apply it previews, beer by beer, " +
 				"what Square rings while happy hour is on, and changes nothing. With apply=true it " +
-				"pushes Square to the state happy hour is in right now (discount present while on, " +
-				"removed while off) and returns the full log, Square's own error text included. " +
+				"pushes the setting to Square (the discount rules and their weekly schedule) and " +
+				"returns the full log, Square's own error text included. " +
 				"Kit does this by itself every minute, so apply is for debugging a failure.",
 			AdminOnly: true,
 			Schema: services.Props(map[string]any{
@@ -70,7 +66,6 @@ func happyHourToolMetas() []services.ToolMeta {
 // setHappyHourArgs is the shared input. Pointers and nil slices mean "leave
 // as it is", so changing one beer does not require restating the schedule.
 type setHappyHourArgs struct {
-	Now      string // "start", "end" or ""
 	Enabled  *bool
 	Days     []string
 	Start    *string
@@ -99,13 +94,8 @@ func parseHappyHourArgs(raw []byte) (setHappyHourArgs, error) {
 		}
 		args.Enabled = &b
 	}
-	if v, ok := m["now"]; ok {
-		if s, err := scalarString(v); err == nil {
-			args.Now = strings.ToLower(s)
-		}
-		if args.Now != "" && args.Now != "start" && args.Now != "end" {
-			return args, fmt.Errorf("%w: now must be 'start' or 'end'", ErrPayloadInvalid)
-		}
+	if _, ok := m["now"]; ok {
+		return args, fmt.Errorf("%w: happy hour runs on its schedule only; there is no start or end now", ErrPayloadInvalid)
 	}
 	for key, dst := range map[string]**string{
 		"start": &args.Start, "end": &args.End, "starts_on": &args.StartsOn,
@@ -242,15 +232,6 @@ func setHappyHour(ctx context.Context, pool *pgxpool.Pool, a *App, tenantID uuid
 		fmt.Fprintf(&b, "Not on the menu board right now, so the wall will not mark them: %s.\n",
 			strings.Join(missing, ", "))
 	}
-	if args.Now != "" {
-		log, ok, err := a.setHappyLive(ctx, tenantID, args.Now == "start")
-		if err != nil {
-			return "", err
-		}
-		if !ok {
-			fmt.Fprintf(&b, "The board has changed, but Square did not:\n%s\n\n", log)
-		}
-	}
 	return b.String() + describeHappyHour(ctx, a, tenantID), nil
 }
 
@@ -310,18 +291,14 @@ func describeHappyHour(ctx context.Context, a *App, tenantID uuid.UUID) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "\n%s.\n", state.Config.Summary())
 	if state.OnAt(now, loc) {
-		if until := state.Config.Until(now, loc); until != "" {
-			fmt.Fprintf(&b, "  ON NOW, until %s\n", until)
-		} else {
-			b.WriteString("  ON NOW, until someone ends it\n")
-		}
+		fmt.Fprintf(&b, "  ON NOW, until %s\n", state.Config.Until(now, loc))
 	} else {
 		b.WriteString("  off right now\n")
 	}
 	switch {
 	case state.SyncedAt == nil:
 		b.WriteString("  Square: nothing pushed yet\n")
-	case state.InSync(now, loc):
+	case state.InSync():
 		fmt.Fprintf(&b, "  Square: in step, synced %s\n", state.SyncedAt.Format("2 Jan 2006 15:04 MST"))
 	case !state.SyncOK:
 		fmt.Fprintf(&b, "  Square: LAST SYNC FAILED %s — see sync_menu_happy_hour output\n",

@@ -4,24 +4,19 @@ import { api, type HappyHour } from '../../api';
 import { useSetChatContext } from '../../chatContext';
 import { usePolled } from '../../usePolled';
 
-// Happy hour, from the bar iPad: is it on, and one big button to flip it.
-// Same Start now / End now the admin page has, without the schedule and
-// price editing -- those are decisions, this is a switch somebody reaches
-// for between pours. Square is pushed in the same request and its answer
-// is shown, so a pint rung at the wrong price is caught here, not at the
-// till.
+// Happy hour, from the bar iPad: is it on, and which beers are on it. It
+// runs on the schedule an admin sets; there is no switch here. The schedule
+// and price are decisions made on the admin page, the beer list is
+// something the bar changes as kegs come and go.
 
 export default function DeviceHappyHour() {
   useSetChatContext('the happy hour switch on a taproom device');
   const [data, setData] = useState<HappyHour | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [note, setNote] = useState<{ text: string; ok: boolean } | null>(null);
   const [saving, setSaving] = useState(false);
 
-  // Polled: happy hour is ended from Slack, the schedule, or the other
-  // iPad as often as from here, and a Start button over an already-on
-  // happy hour is the lie this page exists to avoid.
+  // Polled, so the heading turns over at the start and end of happy hour
+  // and a beer ticked on the other iPad shows up here.
   usePolled(() =>
     api
       .happyHour()
@@ -29,28 +24,10 @@ export default function DeviceHappyHour() {
       .catch((e) => setErr(e instanceof Error ? e.message : String(e))),
   );
 
-  async function flip(on: boolean) {
-    setBusy(true);
-    setErr(null);
-    setNote(null);
-    try {
-      const res = await api.happyHourNow(on);
-      setData(res.state);
-      setNote({
-        text: res.ok ? 'Square has the new prices.' : 'Square did not take the change. The board changed; tell a manager.',
-        ok: res.ok,
-      });
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-
   // Which beers are on happy hour. Each tick saves the whole setting back
   // with the beers changed, the same call the admin page makes, so the
-  // schedule and price it was given stay as they were. While happy hour is
-  // on, Square follows within a minute.
+  // schedule and price it was given stay as they were. Square follows within
+  // a minute.
   async function toggleBeer(name: string) {
     if (!data || saving) return;
     const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
@@ -67,7 +44,6 @@ export default function DeviceHappyHour() {
     }
   }
 
-  const canStart = !!data && data.configured && data.config.beers.length > 0;
   const tapNames = data?.taps.map((t) => t.name) ?? [];
   const offBoard = (data?.config.beers ?? []).filter(
     (b) => !tapNames.some((n) => n.trim().toLowerCase() === b.trim().toLowerCase()),
@@ -85,30 +61,12 @@ export default function DeviceHappyHour() {
         </nav>
         <h1>{data ? (data.on_now ? `Happy hour is on${data.until ? ` until ${data.until}` : ''}` : 'Happy hour is off') : 'Happy hour'}</h1>
         <p className="page-sub">
-          Start now and End now hold until the next scheduled start or end. The board and Square follow at once.
+          {data?.configured
+            ? 'It runs on the schedule an admin set. The board and Square follow it by themselves.'
+            : 'Nothing set up yet: an admin needs to set the price and the hours first.'}
         </p>
       </div>
       {err && <p className="banner banner-error">{err}</p>}
-      {note && <p className={note.ok ? 'banner banner-ok' : 'banner banner-error'}>{note.text}</p>}
-      {data && (
-        <section className="device-actions">
-          {data.on_now ? (
-            <button className="btn device-btn device-btn-stop" onClick={() => void flip(false)} disabled={busy}>
-              {busy ? 'Ending…' : 'End happy hour'}
-            </button>
-          ) : (
-            <button className="btn device-btn" onClick={() => void flip(true)} disabled={busy || !canStart}>
-              {busy ? 'Starting…' : 'Start happy hour'}
-            </button>
-          )}
-          {!data.configured && (
-            <p className="page-sub">Nothing to start yet: an admin needs to set the price and the hours first.</p>
-          )}
-          {data.configured && data.config.beers.length === 0 && (
-            <p className="page-sub">Tick the beers below before starting it.</p>
-          )}
-        </section>
-      )}
       {data && (
         <section className="panel device-checklist">
           <h2 className="panel-title">

@@ -177,7 +177,7 @@ export interface HappyHour {
   configured: boolean;
   /** Whether happy hour is on this minute, on the wall and in Square. */
   on_now: boolean;
-  /** When it ends ("5pm", "Tue 5pm"); empty when only End now will end it. */
+  /** When it ends, e.g. "5pm"; empty when off. */
   until: string;
   timezone: string;
   /** What is on the board, offered as checkboxes. */
@@ -350,8 +350,6 @@ export const menuApi = {
     apiPut<HappyHour>('/menu/happy-hour', body),
   syncHappyHour: (apply: boolean) =>
     apiPost<HappyHourSyncResult>('/menu/happy-hour/sync', { apply }),
-  happyHourNow: (on: boolean) =>
-    apiPost<HappyHourSyncResult>('/menu/happy-hour/now', { on }),
 
   kioskBoards: () =>
     apiGet<{ boards: KioskBoard[]; destinations: KioskDestination[] }>('/kiosk/boards'),

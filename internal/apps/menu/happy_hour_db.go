@@ -21,10 +21,9 @@ type HappyHourState struct {
 	// in which case Config is DefaultHappyHour and nothing is shown anywhere.
 	Configured bool
 
-	// Live is the last Start now / End now, nil when none was ever pressed.
-	Live *HappyLive
-
-	// SquareIDs are the catalog objects Square holds for happy hour now.
+	// SquareIDs are the standing catalog objects Kit keeps in Square for
+	// happy hour. They are updated in place and never deleted; see
+	// happy_hour_square.go.
 	SquareIDs []string
 	// SyncedHash is the Square state the last sync aimed for (squareKey),
 	// recorded whether or not it got there, so a failing sync is retried on a
@@ -38,33 +37,37 @@ type HappyHourState struct {
 
 // OnAt reports whether happy hour is on at now.
 func (s *HappyHourState) OnAt(now time.Time, loc *time.Location) bool {
-	return s.Configured && s.Config.OnAt(s.Live, now, loc)
+	return s.Configured && s.Config.OnAt(now, loc)
 }
 
-// squareKey is the Square state wanted at now: "off", or "on:" plus the
-// setting's hash, so changing the beers while it is on is a change too.
-func (s *HappyHourState) squareKey(now time.Time, loc *time.Location) string {
-	if !s.OnAt(now, loc) {
+// squareKey is the Square state wanted: "off" when there is no schedule to
+// run, or "on:" plus the setting's hash. It does not depend on the time of
+// day -- Square runs the schedule itself -- so it only changes when somebody
+// changes the setting.
+func (s *HappyHourState) squareKey() string {
+	if !s.Config.Enabled || len(s.Config.Beers) == 0 {
 		return "off"
 	}
 	return "on:" + s.Config.Hash()
 }
 
-// InSync reports whether Square holds what it should at now.
-func (s *HappyHourState) InSync(now time.Time, loc *time.Location) bool {
-	return s.SyncOK && s.SyncedHash == s.squareKey(now, loc)
+// InSync reports whether Square holds what the setting says.
+func (s *HappyHourState) InSync() bool {
+	return s.SyncOK && s.SyncedHash == s.squareKey()
 }
 
 // LoadHappyHour reads the workspace's happy hour. A workspace with none gets
 // the default setting, switched off, rather than an error.
 func LoadHappyHour(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID) (*HappyHourState, error) {
-	const q = `SELECT config, live, square_ids, synced_hash, synced_at, sync_log, sync_ok, updated_at
+	// The live column held Start now / End now, which no longer exist. It is
+	// left in the table (migrations are additive) and not read.
+	const q = `SELECT config, square_ids, synced_hash, synced_at, sync_log, sync_ok, updated_at
 	           FROM app_menu_happy_hour WHERE tenant_id = $1`
 	var (
-		s                    HappyHourState
-		cfgRaw, liveRaw, ids []byte
+		s           HappyHourState
+		cfgRaw, ids []byte
 	)
-	err := pool.QueryRow(ctx, q, tenantID).Scan(&cfgRaw, &liveRaw, &ids, &s.SyncedHash,
+	err := pool.QueryRow(ctx, q, tenantID).Scan(&cfgRaw, &ids, &s.SyncedHash,
 		&s.SyncedAt, &s.SyncLog, &s.SyncOK, &s.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return &HappyHourState{Config: DefaultHappyHour(), SquareIDs: []string{}}, nil
@@ -75,12 +78,6 @@ func LoadHappyHour(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID) 
 	s.Config = DefaultHappyHour()
 	if err := json.Unmarshal(cfgRaw, &s.Config); err != nil {
 		return nil, fmt.Errorf("decoding happy hour: %w", err)
-	}
-	if len(liveRaw) > 0 {
-		s.Live = &HappyLive{}
-		if err := json.Unmarshal(liveRaw, s.Live); err != nil {
-			return nil, fmt.Errorf("decoding happy hour live state: %w", err)
-		}
 	}
 	if err := json.Unmarshal(ids, &s.SquareIDs); err != nil {
 		return nil, fmt.Errorf("decoding happy hour square ids: %w", err)
@@ -106,27 +103,9 @@ func SaveHappyHour(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID, 
 	return nil
 }
 
-// SaveHappyLive records a Start now or End now. The row must already exist:
-// there is nothing to start before a happy hour has been set up.
-func SaveHappyLive(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID, live HappyLive) error {
-	raw, err := json.Marshal(live)
-	if err != nil {
-		return fmt.Errorf("encoding happy hour live state: %w", err)
-	}
-	const q = `UPDATE app_menu_happy_hour SET live = $2, updated_at = NOW() WHERE tenant_id = $1`
-	tag, err := pool.Exec(ctx, q, tenantID, raw)
-	if err != nil {
-		return fmt.Errorf("saving happy hour live state: %w", err)
-	}
-	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("%w: set up a happy hour first", ErrPayloadInvalid)
-	}
-	return nil
-}
-
-// RecordHappyHourSync stores the outcome of a Square sync. ids is what Square
-// now holds for happy hour: the new objects on success, and on failure
-// whatever the sync left standing, so the next attempt cleans it up.
+// RecordHappyHourSync stores the outcome of a Square sync. ids is every
+// standing object Kit keeps in Square for happy hour, so the next sync
+// updates them rather than making more.
 func RecordHappyHourSync(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID,
 	ids []string, hash, log string, ok bool,
 ) error {
