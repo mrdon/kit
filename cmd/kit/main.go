@@ -50,6 +50,7 @@ import (
 	kitmcp "github.com/mrdon/kit/internal/mcp"
 	"github.com/mrdon/kit/internal/models"
 	"github.com/mrdon/kit/internal/posterrender"
+	"github.com/mrdon/kit/internal/sandbox"
 	"github.com/mrdon/kit/internal/scheduler"
 	"github.com/mrdon/kit/internal/services"
 	kitslack "github.com/mrdon/kit/internal/slack"
@@ -300,6 +301,13 @@ func main() {
 	hoppers.StartLive(ctx)
 
 	console.Configure(sessionSigner, enc)
+
+	// Sandbox runners (docs/agent-sandbox.md): the /runner/ endpoints, the
+	// admin tools and the console's Runners page. Runner presence lives in
+	// Redis; with no Redis there are no runners, except in dev, where it is
+	// kept in memory. sandbox.Default() is the agents.Sandbox for agent runs.
+	sandbox.Configure(sandbox.Config{Redis: rdb, BaseURL: cfg.BaseURL, Dev: cfg.Env == "dev", Signer: sessionSigner})
+	defer sandbox.Shutdown()
 
 	// Wire the urgent-card push surface so cards created with
 	// Urgent=true (today: vault's failed-unlock alarm) trigger an
