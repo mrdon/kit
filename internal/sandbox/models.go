@@ -37,6 +37,8 @@ const (
 	statusOpen   = "open"
 	statusClosed = "closed"
 	statusLost   = "lost"
+	// statusExpired: Kit's own timer found the session past expires_at.
+	statusExpired = "expired"
 )
 
 const runnerCols = `r.id, r.tenant_id, r.name, r.hostname, r.public_key, r.labels, r.max_sessions,

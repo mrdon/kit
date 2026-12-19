@@ -3,7 +3,8 @@ package sandbox
 import (
 	"context"
 	"crypto/ed25519"
-	"encoding/json"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -104,17 +105,29 @@ func (s *Service) handleStream(w http.ResponseWriter, r *http.Request) {
 		authFail(w, err)
 		return
 	}
+	// The token got the socket open and nothing more. It is a bearer
+	// credential, valid for minutes, so a captured copy would otherwise
+	// be enough to take the real runner's place. The peer must sign this
+	// nonce in hello before it is attached or displaces anything.
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		http.Error(w, "no randomness", http.StatusInternalServerError)
+		return
+	}
+	nonce := hex.EncodeToString(raw)
 	// gorilla clears the server's read and write deadlines on hijack, so
 	// the socket outlives http.Server's WriteTimeout.
-	ws, err := upgrader.Upgrade(w, r, nil)
+	ws, err := upgrader.Upgrade(w, r, http.Header{proto.NonceHeader: {nonce}})
 	if err != nil {
 		return // Upgrade has already answered
 	}
-	s.serve(runner, ws)
+	s.serve(runner, ws, nonce)
 }
 
-// serve runs one runner connection to its end.
-func (s *Service) serve(runner *Runner, ws *websocket.Conn) {
+// serve runs one runner connection to its end. The connection is not in
+// the hub, and so gets no sessions and replaces no other connection, until
+// its hello proves possession of the runner's key (kitHandler.hello).
+func (s *Service) serve(runner *Runner, ws *websocket.Conn, nonce string) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var once sync.Once
@@ -123,15 +136,12 @@ func (s *Service) serve(runner *Runner, ws *websocket.Conn) {
 		sessions:  map[uuid.UUID]*session{},
 		closeConn: func() { once.Do(func() { _ = ws.Close() }) },
 	}
-	h := &kitHandler{svc: s, lr: lr}
-	conn := jsonrpc2.NewConn(ctx, proto.NewStream(ws),
-		jsonrpc2.AsyncHandler(jsonrpc2.HandlerWithError(h.handle).SuppressErrClosed()),
-		jsonrpc2.SetLogger(quietLogger{}))
-	if old := s.hub.attach(lr); old != nil {
-		old.closeConn()
-	}
+	h := &kitHandler{svc: s, lr: lr, key: ed25519.PublicKey(runner.PublicKey), nonce: nonce, calls: newBucket(10, time.Second)}
+	// The handler is called inline from the read loop: one message at a
+	// time, no goroutine per message for a runner to pile up.
+	heard := func() { lr.lastHeard.Store(time.Now().UnixNano()) }
+	conn := jsonrpc2.NewConn(ctx, proto.NewLimitedStream(ws, lr.readLimit, heard), h, jsonrpc2.SetLogger(quietLogger{}))
 	defer s.disconnect(lr, conn)
-	slog.Info("sandbox runner connected", "runner", lr.name, "tenant_id", lr.tenantID)
 
 	helloBy := time.NewTimer(s.opts.HelloTimeout)
 	defer helloBy.Stop()
@@ -160,8 +170,15 @@ func (s *Service) heartbeat(ctx context.Context, lr *liveRunner, conn *jsonrpc2.
 	pctx, cancel := context.WithTimeout(ctx, s.opts.PingInterval)
 	defer cancel()
 	if err := conn.Call(pctx, proto.MethodPing, struct{}{}, nil); err != nil {
-		slog.Warn("sandbox runner did not answer ping", "runner", lr.name, "error", err)
-		return false
+		// A ping's answer queues behind whatever the runner is already
+		// sending, a large file for one. Bytes arriving are as good a
+		// sign of life as a pong; a stalled transfer is caught by the
+		// stream's own silence timeout.
+		quiet := time.Since(time.Unix(0, lr.lastHeard.Load()))
+		if ctx.Err() != nil || quiet > s.opts.PingInterval {
+			slog.Warn("sandbox runner did not answer ping", "runner", lr.name, "error", err)
+			return false
+		}
 	}
 	revoked, err := touchRunner(ctx, s.pool, lr.tenantID, lr.id)
 	if err != nil {
@@ -190,7 +207,9 @@ func (s *Service) disconnect(lr *liveRunner, conn *jsonrpc2.Conn) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if !current {
-		return // a newer connection took over; it owns presence now
+		// Never attached (no valid hello), or a newer connection took
+		// over and owns presence now.
+		return
 	}
 	if err := loseRunnerSessions(ctx, s.pool, lr.tenantID, lr.id); err != nil {
 		slog.Error("sandbox runner disconnect", "error", err)
@@ -213,68 +232,6 @@ func (s *Service) cut(runnerID uuid.UUID) {
 type quietLogger struct{}
 
 func (quietLogger) Printf(string, ...any) {}
-
-// kitHandler answers the calls a runner makes on Kit.
-type kitHandler struct {
-	svc *Service
-	lr  *liveRunner
-}
-
-func (h *kitHandler) handle(ctx context.Context, conn *jsonrpc2.Conn, req *jsonrpc2.Request) (any, error) {
-	switch req.Method {
-	case proto.MethodHello:
-		return h.hello(ctx, conn, req)
-	case proto.MethodPing:
-		if err := h.svc.presence.Beat(ctx, h.lr.tenantID, h.lr.id); err != nil {
-			slog.Warn("runner presence", "error", err)
-		}
-		return struct{}{}, nil
-	case proto.MethodExecOutput:
-		// Live output is not consumed yet; the exec result carries it all.
-		return nil, nil //nolint:nilnil // a notification has no reply
-	default:
-		return nil, &jsonrpc2.Error{Code: jsonrpc2.CodeMethodNotFound, Message: "unknown method " + req.Method}
-	}
-}
-
-func (h *kitHandler) hello(ctx context.Context, conn *jsonrpc2.Conn, req *jsonrpc2.Request) (any, error) {
-	var p proto.HelloParams
-	if req.Params == nil || json.Unmarshal(*req.Params, &p) != nil {
-		return nil, &jsonrpc2.Error{Code: jsonrpc2.CodeInvalidParams, Message: "bad hello"}
-	}
-	s, lr := h.svc, h.lr
-	if tooOld(p.Version, s.opts.MinVersion) {
-		defer lr.closeConn()
-		return nil, &jsonrpc2.Error{Code: jsonrpc2.CodeInvalidRequest,
-			Message: "runner " + p.Version + " is older than the minimum " + s.opts.MinVersion + "; update kit-runner"}
-	}
-	if err := noteRunnerHello(ctx, s.pool, lr.tenantID, lr.id, p.Hostname, p.Version); err != nil {
-		return nil, err
-	}
-	// Sessions recorded as open on this runner belong to a connection
-	// that is gone (this process restarted, or the socket dropped).
-	if err := loseRunnerSessions(ctx, s.pool, lr.tenantID, lr.id); err != nil {
-		return nil, err
-	}
-	if err := s.presence.Beat(ctx, lr.tenantID, lr.id); err != nil {
-		slog.Warn("runner presence", "error", err)
-	}
-	s.hub.markReady(lr, conn, p.RootMode, p.Limits)
-	go closeOrphans(conn, p.Sessions)
-	return proto.HelloResult{
-		Name: lr.name, MaxSessions: lr.max, LatestVersion: s.dist.version(),
-	}, nil
-}
-
-// closeOrphans tells the runner to destroy sessions it still holds that no
-// Kit process is driving any more.
-func closeOrphans(conn *jsonrpc2.Conn, ids []string) {
-	for _, id := range ids {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		_ = conn.Call(ctx, proto.MethodSessionClose, proto.SessionParams{SessionID: id}, nil)
-		cancel()
-	}
-}
 
 // tooOld reports whether version is a parseable release older than min.
 func tooOld(version, minVersion string) bool {

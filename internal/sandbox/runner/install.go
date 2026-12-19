@@ -12,11 +12,16 @@ import (
 )
 
 const (
-	serviceName  = "kit-runner"
-	systemUser   = "kit-runner"
-	systemHome   = "/var/lib/kit-runner"
-	systemBinary = "/usr/local/bin/kit-runner"
-	systemUnit   = "/etc/systemd/system/kit-runner.service"
+	serviceName = "kit-runner"
+	systemUser  = "kit-runner"
+	systemHome  = "/var/lib/kit-runner"
+	// systemBinary is owned by the service user, in a directory it owns,
+	// because the runner replaces its own binary when it self-updates.
+	// Nothing else runs it: root never executes this file.
+	systemBinary = systemHome + "/bin/kit-runner"
+	// systemLink is a convenience for people at a shell.
+	systemLink = "/usr/local/bin/kit-runner"
+	systemUnit = "/etc/systemd/system/kit-runner.service"
 	// ExitRevoked is the exit status for a revoked runner; the unit tells
 	// systemd not to restart on it.
 	ExitRevoked = 77
@@ -32,6 +37,8 @@ type InstallOptions struct {
 	UserMode bool
 	// HostRoot is passed through to the service (development only).
 	HostRoot bool
+	// AllowInsecure is passed through as --insecure-dev (development only).
+	AllowInsecure bool
 	// DryRun prints every step and changes nothing.
 	DryRun bool
 	// Root is prepended to every file path written (tests).
@@ -95,6 +102,8 @@ func runCommand(env []string, name string, args ...string) error {
 // layout is where one install mode puts things.
 type layout struct {
 	binary, stateDir, unit string
+	// link, if set, is a symlink to the binary on the usual PATH.
+	link string
 	// asUser prefixes a command so it runs as the service user.
 	asUser []string
 	// systemctl is "systemctl" plus "--user" in user mode.
@@ -112,6 +121,7 @@ func (o *InstallOptions) layout() layout {
 	}
 	return layout{
 		binary:    systemBinary,
+		link:      systemLink,
 		stateDir:  filepath.Join(systemHome, "state"),
 		unit:      systemUnit,
 		asUser:    []string{"runuser", "-u", systemUser, "--"},
@@ -152,7 +162,10 @@ func Install(o InstallOptions) error {
 		return err
 	}
 	if o.URL == "" || o.Token == "" {
-		return errors.New("install needs --url and --token (create a token in Kit: Runners, or the create_runner_registration_token tool)")
+		return errors.New("install needs --url and a registration token on --token-file (\"-\" reads it from standard input); make one in Kit's console under Admin, Sandbox runners")
+	}
+	if err := CheckKitURL(o.URL, o.AllowInsecure); err != nil {
+		return err
 	}
 	if !o.UserMode && !o.DryRun && o.Root == "" && o.Euid() != 0 {
 		return errors.New("a system install needs root: run with sudo, or use --user to install for your own account")
@@ -167,7 +180,7 @@ func Install(o InstallOptions) error {
 	if err != nil {
 		return err
 	}
-	if err := o.write(l.binary, bin, 0o755); err != nil {
+	if err := o.placeBinary(l, bin); err != nil {
 		return err
 	}
 	// Fails with the fix spelled out if sandboxes do not work here.
@@ -177,10 +190,13 @@ func Install(o InstallOptions) error {
 	// The token goes in the environment, not on the command line, where
 	// any local user could read it from the process list.
 	reg := append(l.asUser, l.binary, "register", "--url", o.URL, "--state-dir", l.stateDir)
+	if o.AllowInsecure {
+		reg = append(reg, "--insecure-dev")
+	}
 	if err := o.step([]string{"KIT_RUNNER_TOKEN=" + o.Token}, reg...); err != nil {
 		return fmt.Errorf("registering with Kit: %w", err)
 	}
-	if err := o.write(l.unit, []byte(unitFile(o.UserMode, l, uid, o.HostRoot)), 0o644); err != nil {
+	if err := o.write(l.unit, []byte(unitFile(o, l, uid)), 0o644); err != nil {
 		return err
 	}
 	for _, args := range [][]string{{"daemon-reload"}, {"enable", "--now", serviceName}} {
@@ -189,6 +205,34 @@ func Install(o InstallOptions) error {
 		}
 	}
 	fmt.Fprintln(o.Out, "Done. The runner will appear in Kit's runner list within a few seconds.")
+	return nil
+}
+
+// placeBinary installs the binary where the service user can replace it
+// (self-update), and links it onto the PATH.
+func (o *InstallOptions) placeBinary(l layout, bin []byte) error {
+	if err := o.write(l.binary, bin, 0o755); err != nil {
+		return err
+	}
+	if o.UserMode {
+		return nil
+	}
+	dir := filepath.Dir(l.binary)
+	if err := o.step(nil, "chown", "-R", systemUser+":", filepath.Join(o.Root, dir)); err != nil {
+		return err
+	}
+	fmt.Fprintf(o.Out, "  link %s -> %s\n", l.link, l.binary)
+	if o.DryRun {
+		return nil
+	}
+	full := filepath.Join(o.Root, l.link)
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		return fmt.Errorf("creating %s: %w", filepath.Dir(l.link), err)
+	}
+	_ = os.Remove(full)
+	if err := os.Symlink(l.binary, full); err != nil {
+		return fmt.Errorf("linking %s: %w", l.link, err)
+	}
 	return nil
 }
 
@@ -222,10 +266,18 @@ func (o *InstallOptions) prepareAccount(l layout) (string, error) {
 // unitFile renders the systemd unit. The system unit points the service at
 // its user's systemd manager (XDG_RUNTIME_DIR), which is what lets an
 // unprivileged process put each sandbox in a scope with limits.
-func unitFile(userMode bool, l layout, uid string, hostRoot bool) string {
-	run := l.binary + " run --state-dir " + l.stateDir
-	if hostRoot {
+//
+// The service always runs with --limits require: an installed runner that
+// cannot cap a session's memory, CPU and process count refuses to start
+// rather than run sessions unbounded.
+func unitFile(o InstallOptions, l layout, uid string) string {
+	userMode := o.UserMode
+	run := l.binary + " run --limits require --state-dir " + l.stateDir
+	if o.HostRoot {
 		run += " --host-root"
+	}
+	if o.AllowInsecure {
+		run += " --insecure-dev"
 	}
 	var b strings.Builder
 	b.WriteString("[Unit]\nDescription=Kit sandbox runner\nAfter=network-online.target\nWants=network-online.target\n")
@@ -268,6 +320,9 @@ func Uninstall(o InstallOptions) error {
 	o.remove(l.unit)
 	soft(append(l.systemctl, "daemon-reload")...)
 	o.remove(l.binary)
+	if l.link != "" {
+		o.remove(l.link)
+	}
 	if o.UserMode {
 		o.remove(l.stateDir)
 	} else {

@@ -12,8 +12,10 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/mrdon/kit/internal/sandbox/proto"
 )
@@ -106,6 +108,19 @@ func (r *Runner) maybeUpdate(ctx context.Context, latest string) bool {
 	if len(r.cfg.UpdateKey) == 0 || !newer(latest, r.cfg.Version) || len(r.mgr.ids()) > 0 {
 		return false
 	}
+	// A failed update is not retried on every reconnect: the binary is
+	// megabytes, and a runner that cannot install it (a read-only path,
+	// a release that is not signed yet) would fetch it again each time.
+	retry := r.cfg.UpdateRetry
+	if retry <= 0 {
+		retry = 6 * time.Hour
+	}
+	r.mu.Lock()
+	wait := !r.updateFailed.IsZero() && time.Since(r.updateFailed) < retry
+	r.mu.Unlock()
+	if wait {
+		return false
+	}
 	exe := r.cfg.ExePath
 	if exe == "" {
 		var err error
@@ -115,7 +130,10 @@ func (r *Runner) maybeUpdate(ctx context.Context, latest string) bool {
 		}
 	}
 	if err := r.update(ctx, exe); err != nil {
-		r.log.Warn("self-update failed; staying on this version", "latest", latest, "error", err)
+		r.mu.Lock()
+		r.updateFailed = time.Now()
+		r.mu.Unlock()
+		r.log.Warn("self-update failed; staying on this version", "latest", latest, "retry_in", retry, "error", err)
 		return false
 	}
 	r.log.Info("self-update installed; restarting", "version", latest)
@@ -138,6 +156,12 @@ func (r *Runner) update(ctx context.Context, dest string) error {
 	if m.Arch != arch || !newer(m.Version, r.cfg.Version) {
 		return fmt.Errorf("manifest offers %s/%s, which is not an upgrade", m.Version, m.Arch)
 	}
+	if strings.TrimSpace(m.Signature) == "" {
+		return errors.New("the release Kit serves is not signed") // before downloading it
+	}
+	if err := writable(dest); err != nil {
+		return err
+	}
 	res, err = r.get(ctx, proto.PathBinary+"?arch="+arch)
 	if err != nil {
 		return fmt.Errorf("fetching binary: %w", err)
@@ -153,16 +177,48 @@ func (r *Runner) update(ctx context.Context, dest string) error {
 	return replaceFile(dest, bin)
 }
 
-// replaceFile swaps dest for data atomically, so a crash never leaves a
-// half-written binary where systemd will start it.
+// writable reports, before anything is downloaded, whether the binary can
+// be replaced: its directory must be writable by this process.
+func writable(dest string) error {
+	probe, err := os.CreateTemp(filepath.Dir(dest), ".kit-runner-update-")
+	if err != nil {
+		return fmt.Errorf("this runner cannot replace its own binary at %s (reinstall it with a current kit-runner): %w", dest, err)
+	}
+	probe.Close()
+	return os.Remove(probe.Name())
+}
+
+// replaceFile swaps dest for data atomically and durably: the new binary
+// is written beside it, flushed to disk, renamed over it, and the
+// directory flushed, so neither a crash nor a power cut leaves a
+// half-written or empty binary where systemd will start it.
 func replaceFile(dest string, data []byte) error {
 	tmp := dest + ".new"
-	if err := os.WriteFile(tmp, data, 0o755); err != nil { //nolint:gosec // an executable
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o755) //nolint:gosec // an executable
+	if err != nil {
+		return fmt.Errorf("writing new binary: %w", err)
+	}
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Chmod(tmp, 0o755) //nolint:gosec // an executable
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
 		return fmt.Errorf("writing new binary: %w", err)
 	}
 	if err := os.Rename(tmp, dest); err != nil {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("installing new binary: %w", err)
+	}
+	if dir, err := os.Open(filepath.Dir(dest)); err == nil {
+		_ = dir.Sync()
+		dir.Close()
 	}
 	return nil
 }

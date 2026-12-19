@@ -45,9 +45,11 @@ func (c *imageCache) root(ctx context.Context, version, sum string) (string, err
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	base := filepath.Join(c.dir, version+"-"+sum[:16])
+	// The cache key is the whole digest: a prefix would let an image
+	// that merely shares its first bytes stand in for the one Kit named.
+	base := filepath.Join(c.dir, version+"-"+sum)
 	rootfs := filepath.Join(base, "rootfs")
-	if _, err := os.Stat(filepath.Join(base, ".complete")); err == nil {
+	if done, err := os.ReadFile(filepath.Join(base, ".complete")); err == nil && strings.TrimSpace(string(done)) == sum {
 		return rootfs, nil
 	}
 	if c.fetch == nil {

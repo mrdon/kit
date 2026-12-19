@@ -22,8 +22,8 @@ func registerAgentTools(r *tools.Registry, s *Service) {
 func agentHandler(name string, s *Service) tools.HandlerFunc {
 	return func(ec *tools.ExecContext, raw json.RawMessage) (string, error) {
 		switch name {
-		case "create_runner_registration_token":
-			return s.toolCreateToken(ec.Ctx, ec.Caller(), raw)
+		case "add_runner":
+			return s.toolAddRunner(ec.Ctx, ec.Caller())
 		case "list_runners":
 			return s.toolList(ec.Ctx, ec.Caller())
 		case "revoke_runner":

@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -71,7 +72,11 @@ func testPresence(t *testing.T) Presence {
 // requireBwrap skips when this machine cannot start a bubblewrap sandbox.
 func requireBwrap(t *testing.T) {
 	t.Helper()
-	if _, err := runner.Check(""); err != nil {
+	_, err := runner.Check("")
+	if errors.Is(err, runner.ErrNotIsolated) {
+		t.Fatalf("the sandbox leaks: %v", err) // never a reason to skip
+	}
+	if err != nil {
 		t.Skipf("skipping: no working bubblewrap sandbox here: %v", strings.SplitN(err.Error(), "\n", 2)[0])
 	}
 }

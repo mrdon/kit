@@ -26,11 +26,18 @@ Most likely unprivileged user namespaces are blocked. To fix:
   - if it is installed and still fails on Ubuntu:
       sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
   - on other kernels: sudo sysctl -w kernel.unprivileged_userns_clone=1
+  - bubblewrap must be 0.8 or newer (bwrap --version): the runner relies on --disable-userns
 Then run "kit-runner check" again.`
+
+// ErrNotIsolated is Check finding that a sandbox starts here but leaks:
+// not "this machine cannot run sandboxes", but "these sandboxes are not
+// safe". Nothing may run in them.
+var ErrNotIsolated = errors.New("the sandbox started but is not isolated as expected")
 
 // Check proves a sandbox can start here and that it is actually isolated:
 // it runs a command under bubblewrap, and confirms the command saw no
-// network device but loopback, no /home, and a read-only root. It uses the
+// network device but loopback, no /home, a read-only root, and nothing of
+// the runner's environment. It uses the
 // host root (no image is needed to test namespaces) and changes nothing.
 func Check(bwrapPath string) (*CheckResult, error) {
 	bw, err := newBwrapper(bwrapPath, LimitsOff)
@@ -49,18 +56,23 @@ func Check(bwrapPath string) (*CheckResult, error) {
 		`[ "$(grep -c : /proc/net/dev)" = 1 ] && echo net-ok; ` +
 		`[ ! -e /home ] && echo home-ok; ` +
 		`touch /kit-probe 2>/dev/null || echo ro-ok; ` +
+		`[ -z "$(tr -d '\0' < /proc/1/environ)" ] && echo env-ok; ` +
 		`echo x > /workspace/tmp/probe && echo ws-ok`
 	ctx := context.Background()
-	res, err := runSandboxed(ctx, bw.command("", proto.Limits{}, bw.args(RootHost, "", dir, script)), 30*time.Second, nil)
+	cmd, err := bw.command("", proto.Limits{}, bw.options(RootHost, "", dir), script)
+	if err != nil {
+		return nil, err
+	}
+	res, err := runSandboxed(ctx, cmd, 30*time.Second, diskWatch{}, nil)
 	if err != nil {
 		return nil, fmt.Errorf("%w\n\n%s", err, userNSHelp)
 	}
 	if res.ExitCode != 0 || !strings.Contains(res.Stdout, "started") {
 		return nil, fmt.Errorf("%s\n\nbwrap said: %s", userNSHelp, strings.TrimSpace(res.Stderr))
 	}
-	for _, want := range []string{"net-ok", "home-ok", "ro-ok", "ws-ok"} {
+	for _, want := range []string{"net-ok", "home-ok", "ro-ok", "env-ok", "ws-ok"} {
 		if !strings.Contains(res.Stdout, want) {
-			return nil, errors.New("the sandbox started but is not isolated as expected (failed check: " + want + ")")
+			return nil, fmt.Errorf("%w (failed check: %s)", ErrNotIsolated, want)
 		}
 	}
 	out := &CheckResult{Bwrap: bw.bwrap, Limits: true}

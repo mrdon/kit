@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -70,6 +71,32 @@ func (d *distStore) version() string {
 		return ""
 	}
 	return strings.TrimSpace(string(raw))
+}
+
+// report says at startup what this Kit can hand to runners, and says it
+// loudly when runner self-update cannot work: until the owner creates the
+// release key and a signed release exists, every deploy serves unsigned
+// binaries and runners stay on the version they were installed with.
+func (d *distStore) report() {
+	version, arches := d.version(), d.arches()
+	if version == "" || len(arches) == 0 {
+		slog.Warn("sandbox runners: this Kit carries no kit-runner binaries, so the install command will not work (build them with: make runner-dist)")
+		return
+	}
+	var unsigned []string
+	for _, a := range arches {
+		if m, err := d.manifest(a); err != nil || m.Signature == "" {
+			unsigned = append(unsigned, a)
+		}
+	}
+	if len(unsigned) == 0 {
+		slog.Info("sandbox runners: serving signed kit-runner release", "version", version, "arches", arches)
+		return
+	}
+	slog.Warn("SANDBOX RUNNER SELF-UPDATE IS INERT: the kit-runner binaries this Kit serves are not signed, so no runner will update itself to them. "+
+		"They install and run normally. To turn self-update on, create the release key (kit-runner release-keygen), commit cmd/kit-runner/release.pub, "+
+		"and publish a signed release (docs/agent-sandbox-operations.md).",
+		"version", version, "unsigned", unsigned)
 }
 
 // arches lists the architectures a binary exists for.

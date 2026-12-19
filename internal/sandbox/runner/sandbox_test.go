@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
@@ -19,7 +20,11 @@ import (
 // sandbox (bwrap missing, or user namespaces blocked).
 func requireBwrap(t *testing.T) {
 	t.Helper()
-	if _, err := Check(""); err != nil {
+	_, err := Check("")
+	if errors.Is(err, ErrNotIsolated) {
+		t.Fatalf("the sandbox leaks: %v", err) // never a reason to skip
+	}
+	if err != nil {
 		t.Skipf("skipping: no working bubblewrap sandbox here: %v", strings.SplitN(err.Error(), "\n", 2)[0])
 	}
 }

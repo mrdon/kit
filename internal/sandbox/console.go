@@ -120,6 +120,14 @@ func (a *App) handleConsoleList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, out)
 }
 
+// createTokenArgs is the body of the console's "add a runner" request.
+// The console is the only place a registration token is minted.
+type createTokenArgs struct {
+	Name        string   `json:"name"`
+	MaxSessions int      `json:"max_sessions"`
+	Labels      []string `json:"labels"`
+}
+
 func (a *App) handleConsoleCreateToken(w http.ResponseWriter, r *http.Request) {
 	var args createTokenArgs
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&args); err != nil {

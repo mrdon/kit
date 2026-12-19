@@ -7,17 +7,15 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/mark3labs/mcp-go/mcp"
 
 	"github.com/mrdon/kit/internal/auth"
+	"github.com/mrdon/kit/internal/models"
 	"github.com/mrdon/kit/internal/services"
 )
-
-var tokenRE = regexp.MustCompile(`kitreg_[0-9a-f]{64}`)
 
 func TestRunnerTools(t *testing.T) {
 	k := newKit(t, Options{})
@@ -27,23 +25,36 @@ func TestRunnerTools(t *testing.T) {
 	if text, err := k.svc.toolList(ctx, c); err != nil || !strings.Contains(text, "No sandbox runners yet") {
 		t.Fatalf("empty list: %q, %v", text, err)
 	}
-	text, err := k.svc.toolCreateToken(ctx, c, json.RawMessage(`{"name":"office-1","max_sessions":3,"labels":["gpu"]}`))
+	// add_runner hands out the console page, never a token.
+	tenant, err := models.GetTenantByID(ctx, k.pool, c.TenantID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	token := tokenRE.FindString(text)
-	wantCmd := `curl -fsSL -o kit-runner "` + k.url + `/runner/kit-runner?arch=$(uname -m)" && chmod +x kit-runner && sudo ./kit-runner install --url ` + k.url + ` --token ` + token
-	if token == "" || !strings.Contains(text, wantCmd) || !strings.Contains(text, "expires in one hour") {
-		t.Fatalf("create token text:\n%s", text)
+	text, err := k.svc.toolAddRunner(ctx, c)
+	if err != nil || !strings.Contains(text, k.url+"/"+tenant.Slug+"/web/admin/runners") {
+		t.Fatalf("add_runner: %q, %v", text, err)
 	}
-	if err := tryRegister(k, token); err != nil {
-		t.Fatalf("the token from the tool did not register a runner: %v", err)
+	if strings.Contains(text, "kitreg_") {
+		t.Fatalf("add_runner put a token in a tool result:\n%s", text)
 	}
-	if text, _ := k.svc.toolCreateToken(ctx, c, json.RawMessage(`{"name":"office-1"}`)); !strings.Contains(text, "already exists") {
-		t.Errorf("duplicate name: %q", text)
+	if rows, _ := k.svc.List(ctx, c); len(rows) != 0 {
+		t.Fatalf("add_runner created %d runner(s); it must mint nothing", len(rows))
 	}
-	if text, _ := k.svc.toolCreateToken(ctx, c, nil); tokenRE.FindString(text) == "" {
-		t.Errorf("no arguments should generate a name: %q", text)
+	// The console is where tokens come from.
+	reg, err := k.svc.CreateRegistrationToken(ctx, c, NewRunner{Name: "office-1", MaxSessions: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCmd := `curl -fsSL -o kit-runner "` + k.url + `/runner/kit-runner?arch=$(uname -m)" && chmod +x kit-runner && printf %s '` +
+		reg.Token + `' | sudo ./kit-runner install --url ` + k.url + ` --token-file -`
+	if got := InstallCommand(k.url, reg.Token); got != wantCmd {
+		t.Fatalf("install command:\n%s\nwant:\n%s", got, wantCmd)
+	}
+	if err := tryRegister(k, reg.Token); err != nil {
+		t.Fatalf("the console's token did not register a runner: %v", err)
+	}
+	if _, err := k.svc.CreateRegistrationToken(ctx, c, NewRunner{}); err != nil {
+		t.Fatalf("no name should generate one: %v", err)
 	}
 
 	text, _ = k.svc.toolList(ctx, c)
@@ -72,8 +83,8 @@ func TestRunnerTools(t *testing.T) {
 	}
 
 	member := &services.Caller{TenantID: c.TenantID, UserID: c.UserID}
-	if _, err := k.svc.toolCreateToken(ctx, member, nil); !errors.Is(err, services.ErrForbidden) {
-		t.Errorf("member created a token: %v", err)
+	if _, err := k.svc.toolAddRunner(ctx, member); !errors.Is(err, services.ErrForbidden) {
+		t.Errorf("member used add_runner: %v", err)
 	}
 	if _, err := k.svc.toolList(ctx, member); !errors.Is(err, services.ErrForbidden) {
 		t.Errorf("member listed runners: %v", err)
@@ -117,9 +128,20 @@ func TestRunnerToolsOnBothSurfaces(t *testing.T) {
 			t.Errorf("%s has no agent handler", meta.Name)
 		}
 	}
-	created := call("create_runner_registration_token", map[string]any{"name": "via-mcp", "max_sessions": float64(4)})
-	if tokenRE.FindString(created) == "" || !strings.Contains(created, "'via-mcp' (up to 4 sessions)") {
-		t.Fatalf("MCP create:\n%s", created)
+	// No tool on either surface can mint or reveal a registration token:
+	// a tool result is stored in the transcript and session_events.
+	for _, meta := range runnerTools {
+		if strings.Contains(meta.Name, "token") {
+			t.Errorf("tool %s deals in tokens", meta.Name)
+		}
+	}
+	added := call("add_runner", nil)
+	viaAgentAdd, _ := k.svc.toolAddRunner(context.Background(), c)
+	if added != viaAgentAdd || !strings.Contains(added, "/web/admin/runners") || strings.Contains(added, "kitreg_") {
+		t.Fatalf("MCP add_runner:\n%s\nagent:\n%s", added, viaAgentAdd)
+	}
+	if _, err := k.svc.CreateRegistrationToken(context.Background(), c, NewRunner{Name: "via-mcp", MaxSessions: 4}); err != nil {
+		t.Fatal(err)
 	}
 	viaMCP := call("list_runners", nil)
 	viaAgent, _ := k.svc.toolList(context.Background(), c)

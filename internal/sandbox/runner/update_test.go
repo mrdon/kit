@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mrdon/kit/internal/sandbox/proto"
 )
@@ -179,5 +180,91 @@ func TestMaybeUpdateIsOffWithoutKeyOrOnDevBuilds(t *testing.T) {
 	}
 	if mk("v2.0.0", pub).maybeUpdate(context.Background(), "v1.0.0") {
 		t.Error("downgraded")
+	}
+}
+
+// A runner that cannot update must not download the binary again on every
+// reconnect: it checks what is cheap first (is the release signed, can
+// the binary be replaced at all), and after a failure it waits.
+func TestFailedUpdateBacksOff(t *testing.T) {
+	pub, priv := testKeys(t)
+	newBin := []byte("#!/bin/sh\necho new\n")
+	serve := func(m proto.Manifest) (url string, manifests, binaries *int) {
+		manifests, binaries = new(int), new(int)
+		mux := http.NewServeMux()
+		mux.HandleFunc("GET "+proto.PathManifest, func(w http.ResponseWriter, _ *http.Request) {
+			*manifests++
+			_ = json.NewEncoder(w).Encode(m)
+		})
+		mux.HandleFunc("GET "+proto.PathBinary, func(w http.ResponseWriter, _ *http.Request) {
+			*binaries++
+			_, _ = w.Write(newBin)
+		})
+		srv := httptest.NewServer(mux)
+		t.Cleanup(srv.Close)
+		return srv.URL, manifests, binaries
+	}
+	mk := func(url, exe string) *Runner {
+		r := updatingRunner(t, url, "v1.0.0", pub)
+		r.cfg.ExePath = exe
+		var err error
+		if r.mgr, err = newManager(t.TempDir(), &bwrapper{}, &imageCache{}, true, quietLog()); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	exe := filepath.Join(t.TempDir(), "kit-runner")
+	if err := os.WriteFile(exe, []byte("old"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Unsigned release (the state until the owner creates the key): the
+	// binary is never fetched, and the manifest is asked for once.
+	unsigned := signedManifest(priv, "v1.1.0", newBin)
+	unsigned.Signature = ""
+	url, manifests, binaries := serve(unsigned)
+	r := mk(url, exe)
+	for range 5 {
+		if r.maybeUpdate(context.Background(), "v1.1.0") {
+			t.Fatal("an unsigned release was installed")
+		}
+	}
+	if *binaries != 0 || *manifests != 1 {
+		t.Fatalf("5 reconnects made %d manifest and %d binary downloads; want 1 and 0", *manifests, *binaries)
+	}
+
+	// A binary this process cannot replace (the old root-owned install):
+	// found out before downloading, and not retried each reconnect.
+	if os.Geteuid() != 0 {
+		locked := t.TempDir()
+		stuck := filepath.Join(locked, "kit-runner")
+		_ = os.WriteFile(stuck, []byte("old"), 0o755)
+		_ = os.Chmod(locked, 0o555)
+		t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+		url, manifests, binaries = serve(signedManifest(priv, "v1.1.0", newBin))
+		r = mk(url, stuck)
+		for range 5 {
+			if r.maybeUpdate(context.Background(), "v1.1.0") {
+				t.Fatal("updated a binary in a read-only directory")
+			}
+		}
+		if *binaries != 0 || *manifests != 1 {
+			t.Fatalf("read-only install: %d manifest and %d binary downloads; want 1 and 0", *manifests, *binaries)
+		}
+	}
+
+	// After the wait it tries again, and a good release goes in.
+	url, _, binaries = serve(signedManifest(priv, "v1.1.0", newBin))
+	r = mk(url, exe)
+	r.cfg.UpdateRetry = time.Hour
+	r.updateFailed = time.Now().Add(-2 * time.Hour)
+	if !r.maybeUpdate(context.Background(), "v1.1.0") || *binaries != 1 {
+		t.Fatalf("a signed release was not installed after the back-off (binary downloads: %d)", *binaries)
+	}
+	if got, _ := os.ReadFile(exe); string(got) != string(newBin) {
+		t.Fatalf("binary = %q", got)
+	}
+	if left, _ := filepath.Glob(exe + ".*"); len(left) != 0 {
+		t.Fatalf("update left temporary files: %v", left)
 	}
 }

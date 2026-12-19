@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"crypto/ed25519"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -47,7 +48,13 @@ type Config struct {
 	// ExePath is the binary a self-update replaces; os.Executable() when
 	// empty.
 	ExePath string
-	Logger  *slog.Logger
+	// AllowInsecure permits a plain-http Kit that is not on this machine
+	// (--insecure-dev).
+	AllowInsecure bool
+	// UpdateRetry is how long to leave self-update alone after a failed
+	// attempt (6 h when zero).
+	UpdateRetry time.Duration
+	Logger      *slog.Logger
 	// BackoffMin and BackoffMax bound the reconnect delay (1 s and 60 s
 	// when zero).
 	BackoffMin, BackoffMax time.Duration
@@ -64,7 +71,9 @@ type Runner struct {
 	http *http.Client
 
 	mu      sync.Mutex
-	cancels map[string]context.CancelFunc // running execs by request id
+	cancels map[string]context.CancelFunc // running requests by id
+	// updateFailed is when self-update last failed; see maybeUpdate.
+	updateFailed time.Time
 }
 
 // New loads the identity and checks the sandbox can be built.
@@ -81,6 +90,9 @@ func New(cfg Config) (*Runner, error) {
 	}
 	key, err := id.Key()
 	if err != nil {
+		return nil, err
+	}
+	if err := CheckKitURL(id.URL, cfg.AllowInsecure); err != nil {
 		return nil, err
 	}
 	bw, err := newBwrapper(cfg.BwrapPath, cfg.Limits)
@@ -176,14 +188,16 @@ func (r *Runner) Run(ctx context.Context) error {
 	}
 }
 
-func (r *Runner) dial(ctx context.Context) (*websocket.Conn, error) {
+// dial opens the socket. nonce is Kit's challenge for this connection,
+// which hello must answer with a signature.
+func (r *Runner) dial(ctx context.Context) (ws *websocket.Conn, nonce string, err error) {
 	tok, err := r.token()
 	if err != nil {
-		return nil, fmt.Errorf("signing connect token: %w", err)
+		return nil, "", fmt.Errorf("signing connect token: %w", err)
 	}
 	u, err := url.Parse(r.id.URL + proto.PathStream)
 	if err != nil {
-		return nil, fmt.Errorf("parsing Kit URL: %w", err)
+		return nil, "", fmt.Errorf("parsing Kit URL: %w", err)
 	}
 	u.Scheme = strings.Replace(u.Scheme, "http", "ws", 1)
 	dialer := websocket.Dialer{HandshakeTimeout: 20 * time.Second, Proxy: http.ProxyFromEnvironment}
@@ -193,19 +207,19 @@ func (r *Runner) dial(ctx context.Context) (*websocket.Conn, error) {
 			body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 			resp.Body.Close()
 			if resp.StatusCode == http.StatusForbidden {
-				return nil, fmt.Errorf("%w: %s", ErrRevoked, strings.TrimSpace(string(body)))
+				return nil, "", fmt.Errorf("%w: %s", ErrRevoked, strings.TrimSpace(string(body)))
 			}
-			return nil, fmt.Errorf("connection refused by Kit (%d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
+			return nil, "", fmt.Errorf("connection refused by Kit (%d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
 		}
-		return nil, fmt.Errorf("dialing Kit: %w", err)
+		return nil, "", fmt.Errorf("dialing Kit: %w", err)
 	}
-	return ws, nil
+	return ws, resp.Header.Get(proto.NonceHeader), nil
 }
 
 // connectOnce holds one connection until it drops. connected reports
 // whether the hello went through, which resets the backoff.
 func (r *Runner) connectOnce(ctx context.Context) (connected bool, err error) {
-	ws, err := r.dial(ctx)
+	ws, nonce, err := r.dial(ctx)
 	if err != nil {
 		return false, err
 	}
@@ -214,7 +228,7 @@ func (r *Runner) connectOnce(ctx context.Context) (connected bool, err error) {
 	conn := jsonrpc2.NewConn(connCtx, proto.NewStream(ws), jsonrpc2.AsyncHandler(jsonrpc2.HandlerWithError(r.handle)))
 	defer conn.Close()
 
-	hello, err := r.hello(connCtx, conn)
+	hello, err := r.hello(connCtx, conn, nonce)
 	if err != nil {
 		return false, fmt.Errorf("hello: %w", err)
 	}
@@ -244,7 +258,7 @@ func (r *Runner) connectOnce(ctx context.Context) (connected bool, err error) {
 	}
 }
 
-func (r *Runner) hello(ctx context.Context, conn *jsonrpc2.Conn) (*proto.HelloResult, error) {
+func (r *Runner) hello(ctx context.Context, conn *jsonrpc2.Conn, nonce string) (*proto.HelloResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	host, _ := hostname()
@@ -256,6 +270,7 @@ func (r *Runner) hello(ctx context.Context, conn *jsonrpc2.Conn) (*proto.HelloRe
 		RootMode: string(r.rootMode()),
 		Limits:   r.limitsLabel(),
 		Sessions: r.mgr.ids(),
+		Proof:    base64.StdEncoding.EncodeToString(ed25519.Sign(r.key, proto.HelloProofMessage(r.id.RunnerID, nonce))),
 	}, &res)
 	if err != nil {
 		return nil, err

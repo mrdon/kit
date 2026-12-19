@@ -227,13 +227,14 @@ func TestImageModeThroughKit(t *testing.T) {
 		t.Fatalf("anonymous image download: %d", code)
 	}
 
+	// An image-mode runner is only given sessions if it enforces limits.
 	state, id := k.register(c, NewRunner{})
 	r, err := runner.New(runner.Config{
-		StateDir: state, Version: "v0.0.0-test", Limits: runner.LimitsOff, Logger: quietLog(),
+		StateDir: state, Version: "v0.0.0-test", Limits: runner.LimitsRequire, Logger: quietLog(),
 		BackoffMin: 20 * time.Millisecond, BackoffMax: 50 * time.Millisecond,
 	})
 	if err != nil {
-		t.Fatal(err)
+		t.Skipf("skipping: image mode needs per-session limits, and this machine has no systemd user manager: %v", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -325,13 +326,14 @@ func TestRealSandboxImage(t *testing.T) {
 	version := strings.TrimSuffix(filepath.Base(path), ".tar.gz")
 	k := newKit(t, Options{ImageDir: filepath.Dir(path), DefaultImage: version})
 	c := k.tenant()
+	// An image-mode runner is only given sessions if it enforces limits.
 	state, id := k.register(c, NewRunner{})
 	r, err := runner.New(runner.Config{
-		StateDir: state, Version: "v0.0.0-test", Limits: runner.LimitsOff, Logger: quietLog(),
+		StateDir: state, Version: "v0.0.0-test", Limits: runner.LimitsRequire, Logger: quietLog(),
 		BackoffMin: 20 * time.Millisecond, BackoffMax: 50 * time.Millisecond,
 	})
 	if err != nil {
-		t.Fatal(err)
+		t.Skipf("skipping: image mode needs per-session limits, and this machine has no systemd user manager: %v", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})

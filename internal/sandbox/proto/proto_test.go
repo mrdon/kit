@@ -42,3 +42,31 @@ func TestParseVersion(t *testing.T) {
 		}
 	}
 }
+
+func TestValidListedPath(t *testing.T) {
+	for _, ok := range []string{"keep/a", "keep/a b/c.txt", "keep/..hidden", "keep/é.txt"} {
+		if !ValidListedPath("keep", ok) {
+			t.Errorf("%q refused", ok)
+		}
+	}
+	for _, bad := range []string{
+		"keep", "keep/", "keep/../x", "/keep/a", "tmp/a", "keepsake/a", "keep//a", "./keep/a", "keep/a\xff", "", "keep/a\x00b",
+		"keep/" + string(make([]byte, MaxPathBytes)),
+	} {
+		if ValidListedPath("keep", bad) {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}
+
+func TestCanonicalUUID(t *testing.T) {
+	const id = "3f2b8c1e-6d4a-4b7e-9c1d-2a5e8f0b7c64"
+	if !CanonicalUUID(id) {
+		t.Fatal("a canonical UUID was refused")
+	}
+	for _, bad := range []string{"3F2B8C1E-6D4A-4B7E-9C1D-2A5E8F0B7C64", "urn:uuid:" + id, "{" + id + "}", "3f2b8c1e6d4a4b7e9c1d2a5e8f0b7c64", id + "/", ""} {
+		if CanonicalUUID(bad) {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}

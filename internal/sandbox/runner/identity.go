@@ -15,7 +15,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -91,13 +93,49 @@ type RegisterOptions struct {
 	Token    string // single-use registration token
 	Version  string
 	Client   *http.Client
+	// AllowInsecure permits a plain-http Kit that is not on this machine
+	// (--insecure-dev). Never for a real install.
+	AllowInsecure bool
+}
+
+// CheckKitURL refuses a Kit address that would send the registration
+// token, and later every command and file, over the network in the clear.
+// https is required, except for a Kit on this machine (loopback), or when
+// the caller explicitly asked for insecure.
+func CheckKitURL(raw string, allowInsecure bool) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return fmt.Errorf("the Kit URL %q is not a URL", raw)
+	}
+	switch u.Scheme {
+	case "https":
+		return nil
+	case "http":
+		if allowInsecure || isLoopback(u.Hostname()) {
+			return nil
+		}
+		return fmt.Errorf("refusing %s: a Kit that is not on this machine must be reached over https (--insecure-dev overrides this for development)", raw)
+	default:
+		return fmt.Errorf("the Kit URL %q must start with https://", raw)
+	}
+}
+
+func isLoopback(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // Register generates a key pair, redeems the registration token and saves
 // the identity. The private key never leaves this machine.
 func Register(ctx context.Context, o RegisterOptions) (*Identity, error) {
 	if o.URL == "" || o.Token == "" {
-		return nil, errors.New("registering needs --url and --token")
+		return nil, errors.New("registering needs --url and a token (--token-file, or $KIT_RUNNER_TOKEN)")
+	}
+	if err := CheckKitURL(o.URL, o.AllowInsecure); err != nil {
+		return nil, err
 	}
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {

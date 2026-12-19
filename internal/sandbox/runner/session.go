@@ -11,7 +11,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/sourcegraph/jsonrpc2"
 
 	"github.com/mrdon/kit/internal/sandbox/proto"
@@ -51,6 +50,8 @@ type manager struct {
 	images   *imageCache
 	hostRoot bool
 	log      *slog.Logger
+	// diskFloor is the free space under which commands are killed.
+	diskFloor int64
 
 	mu       sync.Mutex
 	max      int
@@ -61,6 +62,7 @@ func newManager(stateDir string, bw *bwrapper, images *imageCache, hostRoot bool
 	m := &manager{
 		root: filepath.Join(stateDir, "sessions"), bw: bw, images: images,
 		hostRoot: hostRoot, log: log, max: 1, sessions: map[string]*session{},
+		diskFloor: diskFloor,
 	}
 	// Sessions do not survive a runner restart; whatever a previous
 	// process left behind is wiped before anything new starts.
@@ -104,8 +106,9 @@ func (m *manager) get(id string) (*session, *jsonrpc2.Error) {
 // open creates a session. The slot is taken before the image is fetched,
 // so two opens racing for the last slot cannot both win.
 func (m *manager) open(ctx context.Context, p proto.SessionOpenParams) (*proto.SessionOpenResult, *jsonrpc2.Error) {
-	if _, err := uuid.Parse(p.SessionID); err != nil {
-		return nil, rpcErr(jsonrpc2.CodeInvalidParams, "session_id must be a UUID")
+	// The id becomes a directory name, so only the canonical spelling.
+	if !proto.CanonicalUUID(p.SessionID) {
+		return nil, rpcErr(jsonrpc2.CodeInvalidParams, "session_id must be a UUID in canonical form")
 	}
 	s := &session{id: p.SessionID, dir: filepath.Join(m.root, p.SessionID), limits: p.Limits, mode: RootHost}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
@@ -122,11 +125,22 @@ func (m *manager) open(ctx context.Context, p proto.SessionOpenParams) (*proto.S
 	m.sessions[s.id] = s
 	m.mu.Unlock()
 
-	if rerr := m.prepare(ctx, s, p); rerr != nil {
+	// prepare holds execMu, which close takes before it wipes: a close
+	// that arrives while the image downloads waits, then removes what
+	// prepare made, instead of wiping first and having prepare recreate
+	// the directory behind it.
+	s.execMu.Lock()
+	rerr := m.prepare(ctx, s, p)
+	s.execMu.Unlock()
+	if rerr != nil {
 		m.close(s.id)
 		return nil, rerr
 	}
 	m.mu.Lock()
+	if m.sessions[s.id] != s {
+		m.mu.Unlock()
+		return nil, rpcErr(proto.CodeNoSession, "session was closed while it was opening")
+	}
 	s.timer = time.AfterFunc(clampTTL(p.TTLSeconds), func() {
 		m.log.Info("session reached its TTL", "session", s.id)
 		m.close(s.id)
@@ -136,6 +150,9 @@ func (m *manager) open(ctx context.Context, p proto.SessionOpenParams) (*proto.S
 }
 
 func (m *manager) prepare(ctx context.Context, s *session, p proto.SessionOpenParams) *jsonrpc2.Error {
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	defer context.AfterFunc(s.ctx, stop)() // a close stops an image download
 	if !m.hostRoot {
 		if p.Image == "" {
 			return rpcErr(proto.CodeSandboxFailure, "Kit named no sandbox image, and this runner was not started with --host-root")
@@ -145,6 +162,9 @@ func (m *manager) prepare(ctx context.Context, s *session, p proto.SessionOpenPa
 			return rpcErr(proto.CodeSandboxFailure, "preparing sandbox image: "+err.Error())
 		}
 		s.mode, s.rootfs, s.image = RootImage, rootfs, p.Image
+	}
+	if s.ctx.Err() != nil {
+		return rpcErr(proto.CodeNoSession, "session was closed while it was opening")
 	}
 	for _, sub := range []string{"tmp", "keep"} {
 		if err := os.MkdirAll(filepath.Join(s.dir, sub), 0o755); err != nil {
@@ -199,12 +219,30 @@ func (m *manager) exec(ctx context.Context, s *session, cmdline string, timeout 
 		}
 	}()
 	unit := fmt.Sprintf("kit-sbx-%s-%d", s.id[:8], s.seq.Add(1))
-	cmd := m.bw.command(unit, s.limits, m.bw.args(s.mode, s.rootfs, s.dir, cmdline))
-	res, err := runSandboxed(ctx, cmd, timeout, out)
+	cmd, err := m.bw.command(unit, s.limits, m.bw.options(s.mode, s.rootfs, s.dir), cmdline)
+	if err != nil {
+		return proto.ExecResult{}, rpcErr(proto.CodeSandboxFailure, err.Error())
+	}
+	res, err := runSandboxed(ctx, cmd, timeout, m.diskWatch(s), out)
 	if err != nil {
 		return proto.ExecResult{}, rpcErr(proto.CodeSandboxFailure, err.Error())
 	}
 	return res, nil
+}
+
+// diskWatch is the session's disk budget, as the exec watcher holds it.
+func (m *manager) diskWatch(s *session) diskWatch {
+	mb := withDefaults(s.limits).DiskMB
+	return diskWatch{dir: s.dir, budget: int64(mb) << 20, floor: m.diskFloor, mb: mb}
+}
+
+// roomFor reports whether n more bytes fit in the session's budget.
+func (m *manager) roomFor(s *session, n int) bool {
+	w := m.diskWatch(s)
+	if free, ok := freeBytes(s.dir); ok && free-int64(n) < w.floor {
+		return false
+	}
+	return diskUsage(s.dir)+int64(n) <= w.budget
 }
 
 func clampTTL(seconds int) time.Duration {

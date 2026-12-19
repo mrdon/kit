@@ -34,10 +34,16 @@ const (
 	defaultMemoryMB = 1024
 	defaultCPUs     = 1
 	defaultPids     = 256
+	// defaultDiskMB is the budget for everything under /workspace.
+	defaultDiskMB = 2048
+	// tmpMB is the size of the sandbox's /tmp, a tmpfs. It is memory, so
+	// it is kept well under the memory limit.
+	tmpMB = 256
 )
 
-// sandboxEnv is the whole environment a command gets. The runner's own
-// environment is cleared, so nothing leaks in by accident.
+// sandboxEnv is the whole environment a command gets, set with --setenv
+// after --clearenv. Nothing of the runner's own environment reaches the
+// command, or bwrap itself (see trampoline.go).
 var sandboxEnv = [][2]string{
 	{"PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"},
 	{"HOME", "/workspace/tmp"},
@@ -46,21 +52,39 @@ var sandboxEnv = [][2]string{
 	{"PYTHONUNBUFFERED", "1"},
 }
 
+// launchEnv is the environment of the processes between the runner and
+// bwrap (systemd-run and the trampoline). It is an allow-list: only what
+// systemd-run needs to reach the user's systemd manager. The trampoline
+// then drops even these before bwrap starts.
+func launchEnv() []string {
+	env := []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}
+	for _, k := range []string{"XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"} {
+		if v := os.Getenv(k); v != "" {
+			env = append(env, k+"="+v)
+		}
+	}
+	return env
+}
+
 // bwrapper builds sandbox command lines. It is the only place a command
 // from Kit is ever turned into a process, and it always wraps it in
 // bubblewrap: there is no code path that runs one directly on the host.
 type bwrapper struct {
 	bwrap      string // path to bwrap
 	systemdRun string // path to systemd-run; empty means no limits
+	self       string // this binary, which is also the trampoline
 }
 
 // isolationArgs are the namespace flags every sandbox gets: fresh user,
 // PID, network (loopback only, no route out), IPC, UTS and cgroup
-// namespaces, no capabilities, and death with the runner.
+// namespaces, no capabilities, no further user namespaces (which would
+// hand code inside a fresh set of capabilities to probe the kernel with),
+// and death with the runner.
 func isolationArgs() []string {
 	return []string{
 		"--unshare-user", "--unshare-pid", "--unshare-net", "--unshare-ipc",
 		"--unshare-uts", "--unshare-cgroup-try",
+		"--disable-userns", "--assert-userns-disabled",
 		"--die-with-parent", "--new-session",
 		"--hostname", "sandbox",
 		"--cap-drop", "ALL",
@@ -92,16 +116,17 @@ func rootArgs(mode RootMode, rootfs string) []string {
 	return args
 }
 
-// args is the full bwrap argument list for one command. The order matters:
-// the root first, then the mounts inside it, then the root is remounted
-// read-only (RootHost's root is a tmpfs bwrap creates, writable until then).
-func (b *bwrapper) args(mode RootMode, rootfs, workspace, cmd string) []string {
+// options is the bwrap option list for one sandbox, without the command.
+// The order matters: the root first, then the mounts inside it, then the
+// root is remounted read-only (RootHost's root is a tmpfs bwrap creates,
+// writable until then).
+func (b *bwrapper) options(mode RootMode, rootfs, workspace string) []string {
 	args := isolationArgs()
 	args = append(args, rootArgs(mode, rootfs)...)
 	args = append(args,
 		"--proc", "/proc",
 		"--dev", "/dev",
-		"--tmpfs", "/tmp",
+		"--size", strconv.Itoa(tmpMB<<20), "--tmpfs", "/tmp",
 		"--bind", workspace, "/workspace",
 		"--remount-ro", "/",
 		"--chdir", "/workspace/tmp",
@@ -110,26 +135,82 @@ func (b *bwrapper) args(mode RootMode, rootfs, workspace, cmd string) []string {
 	for _, kv := range sandboxEnv {
 		args = append(args, "--setenv", kv[0], kv[1])
 	}
-	return append(args, "--", "/bin/sh", "-c", cmd)
+	return args
 }
 
-// command wraps the bwrap invocation in a transient systemd scope when
-// limits are available, so memory, CPU and process count are capped by
-// the kernel for everything in the sandbox.
-func (b *bwrapper) command(unit string, lim proto.Limits, bwrapArgs []string) *exec.Cmd {
-	if b.systemdRun == "" {
-		return exec.Command(b.bwrap, bwrapArgs...)
+// sandboxCmd is one sandbox ready to start. Close it after Start (or
+// after deciding not to start).
+type sandboxCmd struct {
+	*exec.Cmd
+	optsFile *os.File
+}
+
+func (c *sandboxCmd) Close() {
+	if c.optsFile != nil {
+		_ = c.optsFile.Close()
 	}
+}
+
+// command builds the process for one sandboxed command:
+//
+//	[systemd-run --user --scope <limits> --] <self> __kit-sandbox-exec <max file>
+//	    bwrap --args 3 -- /bin/sh -c <cmd>
+//
+// The bwrap options travel on file descriptor 3, not the command line:
+// bwrap is PID 1 of the sandbox, so its command line is readable inside,
+// and the options name host paths (the state directory, the image cache).
+// The systemd scope, when limits are available, caps memory, CPU and
+// process count for everything in the sandbox.
+func (b *bwrapper) command(unit string, lim proto.Limits, opts []string, cmdline string) (*sandboxCmd, error) {
 	lim = withDefaults(lim)
-	args := []string{
-		"--user", "--scope", "--quiet", "--collect", "--unit", unit,
-		"-p", "MemoryMax=" + strconv.Itoa(lim.MemoryMB) + "M",
-		"-p", "MemorySwapMax=0",
-		"-p", "TasksMax=" + strconv.Itoa(lim.Pids),
-		"-p", "CPUQuota=" + strconv.Itoa(lim.CPUs*100) + "%",
-		"--", b.bwrap,
+	optsFile, err := optionsFile(opts)
+	if err != nil {
+		return nil, err
 	}
-	return exec.Command(b.systemdRun, append(args, bwrapArgs...)...)
+	argv := []string{b.self, trampolineArg, strconv.FormatInt(int64(lim.DiskMB)<<20, 10),
+		b.bwrap, "--args", "3", "--", "/bin/sh", "-c", cmdline}
+	if b.systemdRun != "" {
+		argv = append([]string{
+			b.systemdRun, "--user", "--scope", "--quiet", "--collect", "--unit", unit,
+			"-p", "MemoryMax=" + strconv.Itoa(lim.MemoryMB) + "M",
+			"-p", "MemorySwapMax=0",
+			"-p", "TasksMax=" + strconv.Itoa(lim.Pids),
+			"-p", "CPUQuota=" + strconv.Itoa(lim.CPUs*100) + "%",
+			"--",
+		}, argv...)
+	}
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Env = launchEnv()
+	cmd.ExtraFiles = []*os.File{optsFile} // becomes fd 3
+	return &sandboxCmd{Cmd: cmd, optsFile: optsFile}, nil
+}
+
+// optionsFile returns an unlinked file holding the NUL-separated options,
+// positioned at its start, for bwrap --args.
+func optionsFile(opts []string) (*os.File, error) {
+	f, err := os.CreateTemp("", "kit-sandbox-opts-")
+	if err != nil {
+		return nil, fmt.Errorf("preparing sandbox options: %w", err)
+	}
+	_ = os.Remove(f.Name())
+	var buf strings.Builder
+	for _, o := range opts {
+		if strings.ContainsRune(o, 0) {
+			f.Close()
+			return nil, errors.New("sandbox option contains a NUL byte")
+		}
+		buf.WriteString(o)
+		buf.WriteByte(0)
+	}
+	_, err = f.WriteString(buf.String())
+	if err == nil {
+		_, err = f.Seek(0, 0)
+	}
+	if err != nil {
+		f.Close()
+		return nil, fmt.Errorf("preparing sandbox options: %w", err)
+	}
+	return f, nil
 }
 
 func withDefaults(l proto.Limits) proto.Limits {
@@ -141,6 +222,9 @@ func withDefaults(l proto.Limits) proto.Limits {
 	}
 	if l.Pids <= 0 {
 		l.Pids = defaultPids
+	}
+	if l.DiskMB <= 0 {
+		l.DiskMB = defaultDiskMB
 	}
 	return l
 }
@@ -163,11 +247,15 @@ func newBwrapper(bwrapPath string, mode LimitsMode) (*bwrapper, error) {
 		}
 		bwrapPath = p
 	}
-	b := &bwrapper{bwrap: bwrapPath}
+	self, err := os.Executable()
+	if err != nil {
+		return nil, fmt.Errorf("finding this binary, which starts every sandbox: %w", err)
+	}
+	b := &bwrapper{bwrap: bwrapPath, self: self}
 	if mode == LimitsOff {
 		return b, nil
 	}
-	err := probeSystemd()
+	err = probeSystemd()
 	if err == nil {
 		b.systemdRun, _ = exec.LookPath("systemd-run")
 		return b, nil
@@ -187,8 +275,10 @@ func probeSystemd() error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, path, "--user", "--scope", "--quiet", "--collect",
-		"-p", "MemoryMax=64M", "-p", "TasksMax=16", "-p", "CPUQuota=100%", "--", "true").CombinedOutput()
+	cmd := exec.CommandContext(ctx, path, "--user", "--scope", "--quiet", "--collect",
+		"-p", "MemoryMax=64M", "-p", "TasksMax=16", "-p", "CPUQuota=100%", "--", "true")
+	cmd.Env = launchEnv()
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
 	}

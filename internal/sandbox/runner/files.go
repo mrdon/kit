@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -9,7 +10,9 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"strconv"
 	"syscall"
+	"unicode/utf8"
 
 	"github.com/sourcegraph/jsonrpc2"
 
@@ -120,7 +123,10 @@ func writeFile(dir, p, b64 string) *jsonrpc2.Error {
 
 // changedFiles lists regular files (with their sha256) and symlinks (flagged,
 // never followed) under dir. Anything else, a FIFO or a socket, is skipped.
-func changedFiles(sessionDir, dir string) (*proto.ChangedFilesResult, *jsonrpc2.Error) {
+// A file over MaxFileBytes is listed with its size and no hash: it cannot
+// be fetched, and hashing it is how a sandbox would make the runner read
+// gigabytes. ctx ends the walk, mid-file if need be.
+func changedFiles(ctx context.Context, sessionDir, dir string) (*proto.ChangedFilesResult, *jsonrpc2.Error) {
 	rel, err := proto.CleanRelPath(dir)
 	if err != nil {
 		return nil, rpcErr(proto.CodeBadPath, err.Error())
@@ -138,21 +144,26 @@ func changedFiles(sessionDir, dir string) (*proto.ChangedFilesResult, *jsonrpc2.
 		return res, nil
 	}
 	walkErr := fs.WalkDir(root.FS(), rel, func(p string, d fs.DirEntry, err error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if err != nil || d.IsDir() {
 			return nil //nolint:nilerr // an unreadable entry is skipped, not fatal
 		}
 		if len(res.Files) >= proto.MaxListedFiles {
 			return errTooMany
 		}
-		if info, ok := listEntry(root, p, d); ok {
+		if info, ok := listEntry(ctx, root, p, d); ok {
 			res.Files = append(res.Files, info)
 		}
-		return nil
+		return ctx.Err()
 	})
-	if errors.Is(walkErr, errTooMany) {
+	switch {
+	case errors.Is(walkErr, errTooMany):
 		return nil, rpcErr(proto.CodeTooLarge, "more than 5000 files under that directory")
-	}
-	if walkErr != nil {
+	case ctx.Err() != nil:
+		return nil, rpcErr(proto.CodeNoSession, "listing stopped: the session closed or the request was cancelled")
+	case walkErr != nil:
 		return nil, fileErr(walkErr)
 	}
 	return res, nil
@@ -160,21 +171,58 @@ func changedFiles(sessionDir, dir string) (*proto.ChangedFilesResult, *jsonrpc2.
 
 var errTooMany = errors.New("too many files")
 
-func listEntry(root *os.Root, p string, d fs.DirEntry) (proto.FileInfo, bool) {
-	if d.Type()&fs.ModeSymlink != 0 {
-		return proto.FileInfo{Path: p, Symlink: true}, true
-	}
-	if !d.Type().IsRegular() {
+// listEntry describes one file. A name that is not valid UTF-8 cannot
+// travel in JSON or be named in a later read, so it is reported as it
+// would be quoted, flagged BadName, and not hashed.
+func listEntry(ctx context.Context, root *os.Root, p string, d fs.DirEntry) (proto.FileInfo, bool) {
+	symlink := d.Type()&fs.ModeSymlink != 0
+	if !symlink && !d.Type().IsRegular() {
 		return proto.FileInfo{}, false
+	}
+	if !utf8.ValidString(p) || len(p) > proto.MaxPathBytes {
+		quoted := strconv.QuoteToASCII(p)
+		quoted = quoted[1 : len(quoted)-1]
+		if len(quoted) > proto.MaxPathBytes {
+			quoted = quoted[:proto.MaxPathBytes]
+		}
+		info := proto.FileInfo{Path: quoted, BadName: true, Symlink: symlink}
+		if fi, err := d.Info(); err == nil && !symlink {
+			info.Size = fi.Size()
+		}
+		return info, true
+	}
+	if symlink {
+		return proto.FileInfo{Path: p, Symlink: true}, true
 	}
 	f, fi, err := openRegular(root, p, os.O_RDONLY, 0)
 	if err != nil {
 		return proto.FileInfo{}, false
 	}
 	defer f.Close()
+	if fi.Size() > proto.MaxFileBytes {
+		return proto.FileInfo{Path: p, Size: fi.Size(), Oversize: true}, true
+	}
+	// The file can grow while it is read; never hash past the cap.
 	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
+	n, err := io.Copy(h, io.LimitReader(ctxReader{ctx, f}, proto.MaxFileBytes+1))
+	if err != nil {
 		return proto.FileInfo{}, false
 	}
-	return proto.FileInfo{Path: p, SHA256: hex.EncodeToString(h.Sum(nil)), Size: fi.Size()}, true
+	if n > proto.MaxFileBytes {
+		return proto.FileInfo{Path: p, Size: n, Oversize: true}, true
+	}
+	return proto.FileInfo{Path: p, SHA256: hex.EncodeToString(h.Sum(nil)), Size: n}, true
+}
+
+// ctxReader fails reads once ctx is done, so a long hash stops promptly.
+type ctxReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c ctxReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.r.Read(p)
 }

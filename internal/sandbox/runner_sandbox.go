@@ -2,7 +2,6 @@ package sandbox
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -116,6 +115,10 @@ func (s *Service) openOn(ctx context.Context, lr *liveRunner, conn *jsonrpc2.Con
 		s.abandon(sess, conn)
 		return nil, err
 	}
+	// Kit keeps its own clock on the session. The runner drops it at its
+	// TTL too, but Kit does not learn of that, and a caller that died
+	// never calls Close: without this the slot would be held for good.
+	sess.expiry = time.AfterFunc(ttl, sess.expire)
 	return sess, nil
 }
 
@@ -147,6 +150,25 @@ type session struct {
 	lost      atomic.Bool
 	closeOnce sync.Once
 	closed    atomic.Bool
+	expiry    *time.Timer // fires expire at expires_at
+}
+
+// expire ends a session that reached expires_at without being closed: it
+// is marked lost to its holder, its slot on the runner is freed, and its
+// row is closed as expired.
+func (s *session) expire() {
+	if s.closed.Load() || s.lost.Swap(true) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := endSession(ctx, s.svc.pool, s.tenantID, s.id, statusExpired); err != nil {
+		slog.Error("expiring sandbox session", "error", err)
+	}
+	s.svc.hub.forget(s.lr, s.id)
+	slog.Info("sandbox session expired", "session", s.id, "runner", s.lr.name, "tenant_id", s.tenantID)
+	// The runner has its own timer; this covers one whose clock is slow.
+	_ = s.conn.Call(ctx, proto.MethodSessionClose, proto.SessionParams{SessionID: s.id.String()}, nil, newReqID())
 }
 
 func (s *session) ID() string { return s.id.String() }
@@ -219,64 +241,8 @@ func (s *session) Exec(ctx context.Context, cmd string, timeout time.Duration) (
 		return agents.SandboxExecResult{}, fmt.Errorf("running command in sandbox: %w", err)
 	}
 	return agents.SandboxExecResult{
-		ExitCode: res.ExitCode, Stdout: res.Stdout, Stderr: res.Stderr, TimedOut: res.TimedOut,
+		ExitCode: res.ExitCode, Stdout: clipOutput(res.Stdout), Stderr: clipOutput(res.Stderr), TimedOut: res.TimedOut,
 	}, nil
-}
-
-func (s *session) ReadFile(ctx context.Context, path string) ([]byte, error) {
-	rel, err := proto.CleanRelPath(path)
-	if err != nil {
-		return nil, fmt.Errorf("reading %q: %w", path, err)
-	}
-	ctx, cancel := context.WithTimeout(ctx, fileTimeout)
-	defer cancel()
-	var res proto.ReadResult
-	if err := s.call(ctx, proto.MethodRead, proto.ReadParams{SessionID: s.id.String(), Path: rel}, &res); err != nil {
-		return nil, fmt.Errorf("reading %q: %w", path, err)
-	}
-	data, err := base64.StdEncoding.DecodeString(res.Data)
-	if err != nil {
-		return nil, fmt.Errorf("reading %q: runner sent bad data: %w", path, err)
-	}
-	return data, nil
-}
-
-func (s *session) WriteFile(ctx context.Context, path string, data []byte) error {
-	rel, err := proto.CleanRelPath(path)
-	if err != nil {
-		return fmt.Errorf("writing %q: %w", path, err)
-	}
-	if len(data) > proto.MaxFileBytes {
-		return fmt.Errorf("writing %q: file is over the 25 MB cap", path)
-	}
-	ctx, cancel := context.WithTimeout(ctx, fileTimeout)
-	defer cancel()
-	err = s.call(ctx, proto.MethodWrite, proto.WriteParams{
-		SessionID: s.id.String(), Path: rel, Data: base64.StdEncoding.EncodeToString(data),
-	}, nil)
-	if err != nil {
-		return fmt.Errorf("writing %q: %w", path, err)
-	}
-	return nil
-}
-
-func (s *session) ChangedFiles(ctx context.Context, dir string) ([]agents.SandboxFile, error) {
-	rel, err := proto.CleanRelPath(dir)
-	if err != nil {
-		return nil, fmt.Errorf("listing %q: %w", dir, err)
-	}
-	ctx, cancel := context.WithTimeout(ctx, fileTimeout)
-	defer cancel()
-	var res proto.ChangedFilesResult
-	err = s.call(ctx, proto.MethodChangedFiles, proto.ChangedFilesParams{SessionID: s.id.String(), Dir: rel}, &res)
-	if err != nil {
-		return nil, fmt.Errorf("listing %q: %w", dir, err)
-	}
-	out := make([]agents.SandboxFile, 0, len(res.Files))
-	for _, f := range res.Files {
-		out = append(out, agents.SandboxFile{Path: f.Path, SHA256: f.SHA256, Size: f.Size, Symlink: f.Symlink})
-	}
-	return out, nil
 }
 
 // Close destroys the session on the runner and records it closed. Safe to
@@ -284,6 +250,9 @@ func (s *session) ChangedFiles(ctx context.Context, dir string) ([]agents.Sandbo
 func (s *session) Close(ctx context.Context) error {
 	var err error
 	s.closeOnce.Do(func() {
+		if s.expiry != nil {
+			s.expiry.Stop()
+		}
 		// Detached from ctx: a run that ended by cancellation must still
 		// have its sandbox destroyed and its row closed.
 		ctx := context.WithoutCancel(ctx)

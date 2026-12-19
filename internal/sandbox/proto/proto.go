@@ -12,6 +12,9 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
 )
 
 // HTTP paths on Kit. All literal: a wildcard under /runner/ would collide
@@ -71,9 +74,19 @@ const (
 const (
 	// MaxFileBytes caps one file moved through read or write.
 	MaxFileBytes = 25 << 20
-	// MaxMessageBytes caps one WebSocket message: a MaxFileBytes file in
-	// base64 plus envelope.
+	// MaxMessageBytes caps one WebSocket message that carries a file: a
+	// MaxFileBytes file in base64 plus envelope.
 	MaxMessageBytes = 40 << 20
+	// MaxControlBytes caps every other message. It is sized for the
+	// largest legitimate one, an exec result: two MaxOutputBytes streams
+	// whose every byte JSON may escape to six.
+	MaxControlBytes = 14 << 20
+	// MaxPathBytes caps one path in a listing (Linux's PATH_MAX).
+	MaxPathBytes = 4096
+	// MaxHostnameBytes and MaxVersionBytes cap what a runner says about
+	// itself.
+	MaxHostnameBytes = 255
+	MaxVersionBytes  = 64
 	// MaxOutputBytes caps each of stdout and stderr in an exec result.
 	MaxOutputBytes = 1 << 20
 	// MaxListedFiles caps one changed_files listing.
@@ -109,6 +122,19 @@ type HelloParams struct {
 	// Sessions are the session ids the runner still holds, so Kit can
 	// close the ones it no longer knows (R3 resumes them instead).
 	Sessions []string `json:"sessions"`
+	// Proof is the runner's signature, base64, over HelloProofMessage of
+	// the nonce Kit sent in the NonceHeader of the upgrade response. It
+	// shows the peer holds the runner's private key now; the connect
+	// token alone, which could be a captured copy, attaches nothing.
+	Proof string `json:"proof"`
+}
+
+// NonceHeader carries Kit's per-connection nonce on the upgrade response.
+const NonceHeader = "X-Kit-Runner-Nonce"
+
+// HelloProofMessage is the exact bytes a hello proof signs.
+func HelloProofMessage(runnerID, nonce string) []byte {
+	return []byte("kit-runner-hello\n" + runnerID + "\n" + nonce + "\n")
 }
 
 // HelloResult is Kit's answer.
@@ -124,6 +150,8 @@ type Limits struct {
 	MemoryMB int `json:"memory_mb,omitempty"`
 	CPUs     int `json:"cpus,omitempty"`
 	Pids     int `json:"pids,omitempty"`
+	// DiskMB is the budget for everything under /workspace.
+	DiskMB int `json:"disk_mb,omitempty"`
 }
 
 // SessionOpenParams starts a session.
@@ -163,6 +191,9 @@ type ExecResult struct {
 	TimedOut bool   `json:"timed_out,omitempty"`
 	// Canceled is set when Kit sent cancel for this request.
 	Canceled bool `json:"canceled,omitempty"`
+	// OverDisk is set when the command was killed because /workspace went
+	// over its disk budget or the runner's disk ran low.
+	OverDisk bool `json:"over_disk,omitempty"`
 }
 
 // ExecOutputParams is one chunk of live output. ID is the exec request's id.
@@ -207,6 +238,15 @@ type FileInfo struct {
 	SHA256  string `json:"sha256,omitempty"`
 	Size    int64  `json:"size"`
 	Symlink bool   `json:"symlink,omitempty"`
+	// Oversize marks a file larger than MaxFileBytes. It cannot be read
+	// through the protocol, so it is not hashed either: only its size is
+	// reported.
+	Oversize bool `json:"oversize,omitempty"`
+	// BadName marks a file whose name is not valid UTF-8 (or is longer
+	// than MaxPathBytes), so it cannot be named in a read. Path is then
+	// the name with the offending bytes escaped, for a human to read; it
+	// is not a path that can be opened.
+	BadName bool `json:"bad_name,omitempty"`
 }
 
 // ChangedFilesResult is the listing.
@@ -246,6 +286,24 @@ func CleanRelPath(p string) (string, error) {
 		return "", ErrBadPath
 	}
 	return clean, nil
+}
+
+// ValidListedPath reports whether p could be a real entry of a listing of
+// dir: valid UTF-8, already clean, relative, and inside dir.
+func ValidListedPath(dir, p string) bool {
+	if len(p) > MaxPathBytes || !utf8.ValidString(p) {
+		return false
+	}
+	clean, err := CleanRelPath(p)
+	return err == nil && clean == p && strings.HasPrefix(p, dir+"/")
+}
+
+// CanonicalUUID reports whether s is a UUID in the one canonical form
+// (lower-case, hyphenated). Session ids become directory names on the
+// runner, so the other spellings uuid.Parse accepts are refused.
+func CanonicalUUID(s string) bool {
+	id, err := uuid.Parse(s)
+	return err == nil && id.String() == s
 }
 
 // ParseVersion reads a vMAJOR.MINOR.PATCH release version. Anything else

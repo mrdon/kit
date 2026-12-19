@@ -62,7 +62,7 @@ func (s *Service) handleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	runner, err := redeemRegistration(r.Context(), s.pool, opaquetoken.Hash(req.RegToken), pub,
-		clip(req.Hostname, 255), clip(req.Version, 64))
+		safeLabel(req.Hostname, proto.MaxHostnameBytes), safeLabel(req.Version, proto.MaxVersionBytes))
 	if errors.Is(err, errTokenRefused) {
 		http.Error(w, errTokenRefused.Error(), http.StatusForbidden)
 		return
@@ -76,13 +76,6 @@ func (s *Service) handleRegister(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, proto.RegisterResponse{
 		RunnerID: runner.ID.String(), TenantID: runner.TenantID.String(), Name: runner.Name,
 	})
-}
-
-func clip(s string, n int) string {
-	if len(s) > n {
-		return s[:n]
-	}
-	return s
 }
 
 // serveDownload sends a file as a download. The server's WriteTimeout is

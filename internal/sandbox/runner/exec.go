@@ -68,11 +68,28 @@ func pump(r io.Reader, stream string, into *capBuffer, out outputFunc) {
 	}
 }
 
-// runSandboxed starts cmd, which is always a bwrap (or systemd-run bwrap)
-// command line, and waits for it. A non-zero exit is a result. An error
-// means the sandbox could not be started at all; the command has then not
-// run anywhere, and it is never retried outside the sandbox.
-func runSandboxed(ctx context.Context, cmd *exec.Cmd, timeout time.Duration, out outputFunc) (proto.ExecResult, error) {
+// diskWatch tells runSandboxed which directory to hold to which budget.
+// A zero value watches nothing.
+type diskWatch struct {
+	dir    string
+	budget int64 // bytes under dir
+	floor  int64 // bytes free on its filesystem
+	mb     int   // the budget as the user knows it, for the message
+}
+
+// Reasons a command is killed.
+const (
+	killTimeout = "timeout"
+	killCancel  = "cancel"
+	killDisk    = "disk"
+)
+
+// runSandboxed starts cmd, which is always a sandbox built by
+// bwrapper.command, and waits for it. A non-zero exit is a result. An
+// error means the sandbox could not be started at all; the command has
+// then not run anywhere, and it is never retried outside the sandbox.
+func runSandboxed(ctx context.Context, cmd *sandboxCmd, timeout time.Duration, disk diskWatch, out outputFunc) (proto.ExecResult, error) {
+	defer cmd.Close()
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return proto.ExecResult{}, fmt.Errorf("opening stdout: %w", err)
@@ -87,6 +104,7 @@ func runSandboxed(ctx context.Context, cmd *exec.Cmd, timeout time.Duration, out
 	if err := cmd.Start(); err != nil {
 		return proto.ExecResult{}, fmt.Errorf("starting sandbox: %w", err)
 	}
+	cmd.Close()
 
 	var outBuf, errBuf capBuffer
 	var wg sync.WaitGroup
@@ -97,19 +115,10 @@ func runSandboxed(ctx context.Context, cmd *exec.Cmd, timeout time.Duration, out
 	done := make(chan struct{})
 	reason := make(chan string, 1)
 	go func() {
-		timer := time.NewTimer(timeout)
-		defer timer.Stop()
-		why := ""
-		select {
-		case <-done:
-			reason <- why
-			return
-		case <-timer.C:
-			why = "timeout"
-		case <-ctx.Done():
-			why = "cancel"
+		why := waitForKill(ctx, done, timeout, disk)
+		if why != "" {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		}
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		reason <- why
 	}()
 
@@ -122,10 +131,41 @@ func runSandboxed(ctx context.Context, cmd *exec.Cmd, timeout time.Duration, out
 		ExitCode: exitCode(waitErr),
 		Stdout:   outBuf.String(),
 		Stderr:   errBuf.String(),
-		TimedOut: why == "timeout",
-		Canceled: why == "cancel",
+		TimedOut: why == killTimeout,
+		Canceled: why == killCancel,
+		OverDisk: why == killDisk,
+	}
+	if res.OverDisk {
+		res.Stderr += fmt.Sprintf("\n[killed: /workspace went over its %d MB disk budget, or the runner's disk is nearly full]\n", disk.mb)
 	}
 	return res, nil
+}
+
+// waitForKill blocks until the command ends (returning "") or must be
+// killed, and says why.
+func waitForKill(ctx context.Context, done <-chan struct{}, timeout time.Duration, disk diskWatch) string {
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	var poll <-chan time.Time
+	if disk.dir != "" {
+		t := time.NewTicker(diskPoll)
+		defer t.Stop()
+		poll = t.C
+	}
+	for {
+		select {
+		case <-done:
+			return ""
+		case <-timer.C:
+			return killTimeout
+		case <-ctx.Done():
+			return killCancel
+		case <-poll:
+			if overDisk(disk.dir, disk.budget, disk.floor) {
+				return killDisk
+			}
+		}
+	}
 }
 
 func exitCode(err error) int {

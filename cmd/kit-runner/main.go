@@ -1,7 +1,7 @@
 // Command kit-runner runs agent code in a bubblewrap sandbox on a machine
 // the tenant owns, on behalf of a Kit server (docs/agent-sandbox.md).
 //
-//	kit-runner install --url https://kit.example --token <registration token>
+//	printf %s <registration token> | sudo kit-runner install --url https://kit.example --token-file -
 //	kit-runner run
 //
 // It is one static binary and needs no root at runtime.
@@ -14,10 +14,12 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/mrdon/kit/internal/buildinfo"
@@ -114,19 +116,25 @@ func cmdRun(args []string) error {
 	hostRoot := fs.Bool("host-root", false,
 		"DEVELOPMENT ONLY: bind this machine's /usr read-only as the sandbox root instead of the image from Kit")
 	limits := fs.String("limits", "auto", "per-session limits through systemd: auto, off or require")
+	insecure := fs.Bool("insecure-dev", false, insecureHelp)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	r, err := runner.New(runner.Config{
-		StateDir:  *stateDir,
-		Version:   buildinfo.Version,
-		HostRoot:  *hostRoot,
-		Limits:    runner.LimitsMode(*limits),
-		UpdateKey: updateKey(),
-		Logger:    slog.New(slog.NewTextHandler(os.Stderr, nil)),
+		StateDir:      *stateDir,
+		Version:       buildinfo.Version,
+		HostRoot:      *hostRoot,
+		Limits:        runner.LimitsMode(*limits),
+		UpdateKey:     updateKey(),
+		AllowInsecure: *insecure,
+		Logger:        log,
 	})
 	if err != nil {
 		return err
+	}
+	if updateKey() == nil {
+		log.Warn("SELF-UPDATE IS OFF: this kit-runner was built without a release public key and will never update itself")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -137,12 +145,17 @@ func cmdRegister(args []string) error {
 	fs := flag.NewFlagSet("register", flag.ContinueOnError)
 	stateDir := fs.String("state-dir", defaultStateDir(), "where to save the runner's key")
 	url := fs.String("url", "", "Kit's base URL, e.g. https://kit.example")
-	token := fs.String("token", os.Getenv("KIT_RUNNER_TOKEN"), "registration token (or $KIT_RUNNER_TOKEN)")
+	tokenFile := fs.String("token-file", "", tokenFileHelp)
+	insecure := fs.Bool("insecure-dev", false, insecureHelp)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	token, err := readToken(*tokenFile, os.Stdin)
+	if err != nil {
+		return err
+	}
 	id, err := runner.Register(context.Background(), runner.RegisterOptions{
-		StateDir: *stateDir, URL: *url, Token: *token, Version: buildinfo.Version,
+		StateDir: *stateDir, URL: *url, Token: token, Version: buildinfo.Version, AllowInsecure: *insecure,
 	})
 	if err != nil {
 		return err
@@ -156,7 +169,7 @@ func cmdCheck([]string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("Sandbox OK (%s): no network, no /home, read-only root.\n", res.Bwrap)
+	fmt.Printf("Sandbox OK (%s): no network, no /home, read-only root, none of the runner's environment.\n", res.Bwrap)
 	if res.Limits {
 		fmt.Println("Per-session limits OK (systemd user scopes).")
 	} else {
@@ -166,27 +179,59 @@ func cmdCheck([]string) error {
 	return nil
 }
 
-func installFlags(name string, args []string) (runner.InstallOptions, error) {
+const (
+	tokenFileHelp = "file holding the registration token; - reads it from standard input. " +
+		"There is deliberately no --token flag: a token on a command line is visible to every user of the machine. " +
+		"$KIT_RUNNER_TOKEN is used when this is not given"
+	insecureHelp = "DEVELOPMENT ONLY: allow a plain-http Kit that is not on this machine"
+)
+
+// readToken gets the registration token without it ever being a command
+// line argument: from a file, from standard input ("-"), or from
+// $KIT_RUNNER_TOKEN.
+func readToken(file string, stdin io.Reader) (string, error) {
+	var raw []byte
+	var err error
+	switch file {
+	case "":
+		return strings.TrimSpace(os.Getenv("KIT_RUNNER_TOKEN")), nil
+	case "-":
+		raw, err = io.ReadAll(io.LimitReader(stdin, 4096))
+	default:
+		raw, err = os.ReadFile(file)
+	}
+	if err != nil {
+		return "", fmt.Errorf("reading the registration token: %w", err)
+	}
+	return strings.TrimSpace(string(raw)), nil
+}
+
+func installFlags(name string, args []string) (runner.InstallOptions, string, error) {
 	var o runner.InstallOptions
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.StringVar(&o.URL, "url", "", "Kit's base URL, e.g. https://kit.example")
-	fs.StringVar(&o.Token, "token", os.Getenv("KIT_RUNNER_TOKEN"), "registration token (or $KIT_RUNNER_TOKEN)")
+	tokenFile := fs.String("token-file", "", tokenFileHelp)
 	fs.BoolVar(&o.UserMode, "user", false, "install for your own account with systemctl --user (no sudo)")
 	fs.BoolVar(&o.DryRun, "dry-run", false, "print what would be done and change nothing")
 	fs.BoolVar(&o.HostRoot, "host-root", false, "DEVELOPMENT ONLY: run the service with --host-root")
-	return o, fs.Parse(args)
+	fs.BoolVar(&o.AllowInsecure, "insecure-dev", false, insecureHelp)
+	err := fs.Parse(args)
+	return o, *tokenFile, err
 }
 
 func cmdInstall(args []string) error {
-	o, err := installFlags("install", args)
+	o, tokenFile, err := installFlags("install", args)
 	if err != nil {
+		return err
+	}
+	if o.Token, err = readToken(tokenFile, os.Stdin); err != nil {
 		return err
 	}
 	return runner.Install(o)
 }
 
 func cmdUninstall(args []string) error {
-	o, err := installFlags("uninstall", args)
+	o, _, err := installFlags("uninstall", args)
 	if err != nil {
 		return err
 	}

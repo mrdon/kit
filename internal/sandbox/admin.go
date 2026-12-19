@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"slices"
 	"strings"
@@ -32,7 +33,8 @@ var ErrNoSuchRunner = errors.New("no such runner")
 // RunnerStatus is a runner as an admin sees it.
 type RunnerStatus struct {
 	Runner
-	// State is "online", "offline", "pending" (token not yet redeemed),
+	// State is "online", "offline", "unknown" (presence could not be
+	// checked), "pending" (token not yet redeemed),
 	// "expired" (token lapsed unused) or "revoked".
 	State string
 	// Sessions is how many sessions are open on it, where this process
@@ -133,23 +135,43 @@ func (s *Service) List(ctx context.Context, c *services.Caller) ([]RunnerStatus,
 	for i, r := range rows {
 		ids[i] = r.ID
 	}
-	online := map[uuid.UUID]bool{}
+	// Presence is a convenience, and Redis being down must not take the
+	// listing (and with it the revoke button) away: the runners are
+	// still listed, with those this process cannot see marked unknown.
+	online, presenceKnown := map[uuid.UUID]bool{}, true
 	if s.presence != nil {
-		if online, err = s.presence.Online(ctx, c.TenantID, ids); err != nil {
-			return nil, err
+		got, err := s.presence.Online(ctx, c.TenantID, ids)
+		if err != nil {
+			slog.Warn("runner presence unavailable; listing without it", "error", err)
+			presenceKnown = false
+		} else {
+			online = got
 		}
 	}
 	live := s.hub.info(c.TenantID)
 	out := make([]RunnerStatus, 0, len(rows))
 	for _, r := range rows {
-		st := RunnerStatus{Runner: *r, State: runnerState(r, online[r.ID])}
-		if li, ok := live[r.ID]; ok {
+		li, here := live[r.ID]
+		st := RunnerStatus{Runner: *r, State: runnerState(r, online[r.ID] || here)}
+		if st.State == StateOffline && !presenceKnown {
+			st.State = StateUnknown
+		}
+		if here {
 			st.Sessions, st.RootMode, st.Limits = li.sessions, li.rootMode, li.limits
 		}
 		out = append(out, st)
 	}
 	return out, nil
 }
+
+// Runner states, as listings show them.
+const (
+	StateOnline  = "online"
+	StateOffline = "offline"
+	// StateUnknown: registered, not connected to this Kit process, and
+	// the presence store (Redis) could not be asked.
+	StateUnknown = "unknown"
+)
 
 func runnerState(r *Runner, online bool) string {
 	switch {
@@ -160,9 +182,9 @@ func runnerState(r *Runner, online bool) string {
 	case r.PublicKey == nil:
 		return "pending"
 	case online:
-		return "online"
+		return StateOnline
 	default:
-		return "offline"
+		return StateOffline
 	}
 }
 

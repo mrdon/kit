@@ -41,15 +41,70 @@ What a sandbox sees as `/` is one of two things, and the difference matters.
   see whatever is installed on the machine.
 
 Everything else is identical in both: no network, own PID/IPC/UTS/user
-namespaces, all capabilities dropped, `/home` and the runner's key not
-mounted, read-only root, `/workspace` the only writable place besides a
-tmpfs `/tmp`. A command that fails in the sandbox is reported as failed; the
-runner has no code path that runs a command outside bubblewrap.
+namespaces, all capabilities dropped, no further user namespaces
+(`--disable-userns`, which needs bubblewrap 0.8 or newer), `/home` and the
+runner's key not mounted, read-only root, `/workspace` the only writable
+place besides a 256 MB tmpfs `/tmp`. A command that fails in the sandbox is
+reported as failed; the runner has no code path that runs a command outside
+bubblewrap.
 
-Per-session memory, process and CPU limits come from a transient systemd
-user scope around each command (`--limits auto|off|require`). Where there is
-no systemd user manager the runner still runs, reports `limits: none`, and
-the console marks it "no memory limits".
+Nothing of the runner's own process reaches the sandbox. bubblewrap stays
+alive as PID 1 in there, and its environment and command line are readable
+through `/proc/1`, so the runner starts it through a small trampoline (the
+runner binary re-executing itself, `runner/trampoline.go`) with an empty
+environment, and passes bubblewrap's options, which name host paths, on a
+file descriptor instead of the command line. `kit-runner check`, and so
+every install, fails if `/proc/1/environ` is not empty.
+
+### Limits
+
+Memory, process count and CPU come from a transient systemd user scope
+around each command (`--limits auto|off|require`). **Limits fail closed:**
+the installed service runs with `--limits require` and refuses to start
+without a systemd user manager, and Kit never routes a session to a runner
+that reports no limits, unless it is a `--host-root` development runner. The
+listing shows such a runner as online and "not used".
+
+Disk is held to a per-session budget for everything under `/workspace`
+(2 GB by default) by two mechanisms, and it is worth knowing what each is:
+
+- No single file can pass the budget: an `RLIMIT_FSIZE` set before
+  bubblewrap starts, which code in the sandbox cannot raise. This is a
+  kernel limit and is exact.
+- While a command runs, the runner measures the directory ten times a
+  second and kills the command when the total is over budget, or when the
+  filesystem holding it has less than 512 MB free. This is a poll, not a
+  quota: a command writing many files as fast as an SSD allows can
+  overshoot by what it writes in one interval (about 100 MB in testing)
+  before it dies. The result says it was killed for disk.
+
+An unprivileged process cannot give a directory a hard quota. On a machine
+where that matters, put the runner's state directory
+(`/var/lib/kit-runner/state`) on its own filesystem: that is a hard outer
+bound, and the free-space floor then protects only that filesystem.
+
+`changed_files` never reads a file over the 25 MB transfer cap (it reports
+the size, flagged oversize, with no hash) and stops when the session
+closes. A file whose name is not valid UTF-8 is reported as unsyncable
+instead of being listed under a mangled name.
+
+### What Kit does not take a runner's word for
+
+A runner is the tenant's machine, so Kit treats what it sends as untrusted:
+it clips command output to the protocol's cap, refuses files over the cap,
+checks every listed path is a clean relative path under the directory it
+asked about, reduces the hostname and version a runner reports to hostname
+characters before storing or showing them, reads at most a small message
+from a runner except while a file it asked for is in transit, rate limits
+pings, and ends a session itself at `expires_at` (status `expired`) so a
+slot is never held by a session nobody closed.
+
+Opening the socket takes a short-lived signed token, and that alone attaches
+nothing: Kit sends a nonce with the upgrade, and the connection only becomes
+the runner's (and replaces an older one) when its `hello` carries the
+runner's signature over that nonce. A captured token cannot displace a
+runner. The runner refuses a Kit URL that is not `https` unless it is on the
+same machine, or `--insecure-dev` is given.
 
 ## Building the sandbox image
 
@@ -78,11 +133,27 @@ To try the real image through the whole stack:
     make runner-dist     # -> dist/runner/
 
 writes static (`CGO_ENABLED=0`) `kit-runner-linux-amd64` and
-`kit-runner-linux-arm64`, `SHA256SUMS`, `VERSION`, and a `.sig` beside each
-binary when a signing key is available. The version is
-`cmd/kit-runner/VERSION`. The build is reproducible: the same source, version
-and Go toolchain (pinned to go1.25.1 in the script) give the same bytes, with
-no commit or date stamped in.
+`kit-runner-linux-arm64`, `SHA256SUMS`, `VERSION`, and for a release a
+`.sig` beside each binary. The build is reproducible: the same source,
+version and Go give the same bytes, with no commit or date stamped in.
+
+**Versions.** `cmd/kit-runner/VERSION` is the number of the release being
+worked towards. A build is stamped with exactly that (`v0.2.0`) only when it
+is a release: `RUNNER_VERSION` says so (the release workflow), or the
+signatures published for that version verify against the binaries just
+built, which proves the source is that release. Every other build is
+`v0.2.0-dev.<commit>` (or `-dev.src.<hash of the runner's sources>` where
+there is no git, as in the Docker build). So two different builds never
+claim the same version, and only a plain `vX.Y.Z` is ever signed, offered
+as an update, or self-updates.
+
+**The Go version** is written in one place, `go.mod`. The script builds with
+the `go` on the PATH and never downloads another (`GOTOOLCHAIN=local`); the
+Dockerfile's runner stage is `golang:<that version>` (`ARG
+RUNNER_GO_VERSION`, which `TestGoVersionHasOneSource` holds equal to
+`go.mod`); the release workflow uses `go-version-file: go.mod`. If the stage
+cannot build the runner, the image build fails: a deploy never ships
+without runner binaries, and never waits on a toolchain download.
 
 Three things run that same script:
 
@@ -100,9 +171,10 @@ Three things run that same script:
    `dist/runner`).
 3. **The `Runner release` GitHub workflow**
    (`.github/workflows/runner-release.yml`), on a pushed tag
-   `runner-v<version>` that matches `cmd/kit-runner/VERSION`. It attaches the
-   binaries, checksums and signatures to a GitHub release. It never runs on a
-   push to `main` and deploys nothing.
+   `runner-v<version>` that matches `cmd/kit-runner/VERSION` (bump the file
+   in the commit you tag). It attaches the binaries, checksums and
+   signatures to a GitHub release. It never runs on a push to `main` and
+   deploys nothing.
 
 ### Signing and self-update
 
@@ -120,25 +192,47 @@ built without a public key never self-updates.
   read only by the release workflow. It should not be on the Kit server: a
   compromised Kit could then sign a runner for every office machine.
 
-Because the private key is not on the server, the binaries a deploy builds
-are unsigned unless the build is told where the release is: with the Docker
-build argument `RUNNER_RELEASE_URL` (a GitHub release's download URL) the
-build fetches that release's `.sig` files and keeps each one only if it
-verifies against the binary it just built. Without it the deployed binaries
-install and run normally but runners will not self-update to them, and the
-console marks the downloads "(unsigned)". Until the owner creates the key
-pair, everything is unsigned and self-update is inert.
+Because the private key is not on the server, a deploy cannot sign what it
+builds. Once `cmd/kit-runner/release.pub` exists, the build (the script, and
+so the Docker image) compiles that key in and fetches the `.sig` files
+published for `cmd/kit-runner/VERSION`
+(`https://github.com/mrdon/kit/releases/download/runner-<version>` unless
+`KIT_RUNNER_RELEASE_URL`, or the Docker build argument `RUNNER_RELEASE_URL`,
+says otherwise), keeping them only if they verify against the binaries it
+just built. If the deployed source is that release, the deploy serves the
+signed release; if not (no release yet, or the runner changed since), it
+serves an unsigned `-dev` build that installs and runs but that no runner
+updates to. A failed fetch is not a failed deploy.
+
+**Until the owner creates the key pair, self-update is inert**, and says so:
+the build prints a banner, Kit logs `SANDBOX RUNNER SELF-UPDATE IS INERT` at
+startup, the console marks the downloads "(unsigned)", and each runner logs
+`SELF-UPDATE IS OFF` when it starts.
+
+The installed binary is `/var/lib/kit-runner/bin/kit-runner`, owned by the
+`kit-runner` service user so the service can replace it
+(`/usr/local/bin/kit-runner` is a symlink to it). An update is written
+beside it, flushed to disk and renamed over it. A runner that cannot update
+(an unsigned release, a binary it cannot replace) finds that out before
+downloading anything and waits six hours before looking again, instead of
+fetching the binary on every reconnect.
 
 ## Adding and removing a runner
 
-An admin opens **Admin, Sandbox runners** in the console (or uses the
-`create_runner_registration_token` tool, in Slack or over MCP) and gets a
-command to paste on the machine:
+An admin opens **Admin, Sandbox runners** in the console and gets a command
+to paste on the machine:
 
     curl -fsSL -o kit-runner "https://<kit>/runner/kit-runner?arch=$(uname -m)" \
-      && chmod +x kit-runner && sudo ./kit-runner install --url https://<kit> --token kitreg_...
+      && chmod +x kit-runner \
+      && printf %s 'kitreg_...' | sudo ./kit-runner install --url https://<kit> --token-file -
 
-The token works once, for one hour, and only for that workspace. `install`
+The token works once, for one hour, and only for that workspace. It is a
+credential, so it is shown only on that page: the `add_runner` tool (Slack
+or MCP) answers with the link to the page and can neither create nor reveal
+a token, which would otherwise sit in the conversation transcript. On the
+machine it is piped to `install` (`--token-file -`, or a file, or
+`$KIT_RUNNER_TOKEN`); there is no `--token` flag, because a command line is
+visible to every user of the machine. `install`
 checks that the machine can sandbox at all (`kit-runner check`), creates a
 `kit-runner` system user, registers, and installs a systemd service.
 `install --user` does the same for the current account with no sudo;
@@ -151,7 +245,10 @@ cancels unused tokens; `scope: all` revokes every runner in the workspace.
 
 Runners need Redis on Kit (`REDIS_URL`), which is where presence lives. With
 no Redis, registration answers 503 and the console says runners are off. In
-development (`KIT_ENV=dev`) presence falls back to memory.
+development (`KIT_ENV=dev`) presence falls back to memory. If Redis is
+configured but down, the listing still works (so a runner can still be
+revoked): runners connected to that Kit process show as online and the rest
+as "unknown".
 
 ## Local development
 

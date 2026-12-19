@@ -51,10 +51,13 @@ func TestInstallSystemService(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Install: %v", err)
 	}
+	// The binary lives in the service user's own directory, so the
+	// runner can replace it when it self-updates.
 	want := []string{
 		"loginctl enable-linger kit-runner",
-		"runuser -u kit-runner -- /usr/local/bin/kit-runner check",
-		"runuser -u kit-runner -- /usr/local/bin/kit-runner register --url https://kit.example --state-dir /var/lib/kit-runner/state",
+		"chown -R kit-runner: " + root + "/var/lib/kit-runner/bin",
+		"runuser -u kit-runner -- /var/lib/kit-runner/bin/kit-runner check",
+		"runuser -u kit-runner -- /var/lib/kit-runner/bin/kit-runner register --url https://kit.example --state-dir /var/lib/kit-runner/state",
 		"systemctl daemon-reload",
 		"systemctl enable --now kit-runner",
 	}
@@ -66,8 +69,8 @@ func TestInstallSystemService(t *testing.T) {
 	if strings.Contains(strings.Join(rec.cmds, " ")+out.String(), "kitreg_secret") {
 		t.Fatal("the registration token appears on a command line or in the output")
 	}
-	if len(rec.envs[2]) != 1 || rec.envs[2][0] != "KIT_RUNNER_TOKEN=kitreg_secret" {
-		t.Fatalf("register env = %v", rec.envs[2])
+	if len(rec.envs[3]) != 1 || rec.envs[3][0] != "KIT_RUNNER_TOKEN=kitreg_secret" {
+		t.Fatalf("register env = %v", rec.envs[3])
 	}
 	unit, err := os.ReadFile(filepath.Join(root, systemUnit))
 	if err != nil {
@@ -75,7 +78,8 @@ func TestInstallSystemService(t *testing.T) {
 	}
 	for _, line := range []string{
 		"User=kit-runner", "Environment=XDG_RUNTIME_DIR=/run/user/993", "After=user@993.service",
-		"ExecStart=/usr/local/bin/kit-runner run --state-dir /var/lib/kit-runner/state\n",
+		// Limits fail closed: the service refuses to start without them.
+		"ExecStart=/var/lib/kit-runner/bin/kit-runner run --limits require --state-dir /var/lib/kit-runner/state\n",
 		"Restart=always", "RestartPreventExitStatus=77", "NoNewPrivileges=yes", "WantedBy=multi-user.target",
 	} {
 		if !strings.Contains(string(unit), line) {
@@ -88,13 +92,45 @@ func TestInstallSystemService(t *testing.T) {
 	if bin, _ := os.ReadFile(filepath.Join(root, systemBinary)); string(bin) != "binary" {
 		t.Error("binary was not copied")
 	}
+	if dest, err := os.Readlink(filepath.Join(root, systemLink)); err != nil || dest != systemBinary {
+		t.Errorf("%s -> %q, %v; want a link to %s", systemLink, dest, err, systemBinary)
+	}
+}
+
+// A Kit that is not on this machine must be reached over https: the
+// registration token, and later every command and file, would otherwise
+// cross the network in the clear.
+func TestKitURLMustBeHTTPS(t *testing.T) {
+	for _, ok := range []string{"https://kit.example", "http://localhost:8080", "http://127.0.0.1:8080", "http://[::1]:8080"} {
+		if err := CheckKitURL(ok, false); err != nil {
+			t.Errorf("%s refused: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"http://kit.example", "http://10.0.0.5:8080", "http://localhost.evil.example", "ftp://kit.example", "kit.example", ""} {
+		if err := CheckKitURL(bad, false); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+	if err := CheckKitURL("http://kit.lan:8080", true); err != nil {
+		t.Errorf("--insecure-dev did not allow plain http: %v", err)
+	}
+	// Refused before anything is installed or the token is sent anywhere.
+	rec := &recorder{}
+	err := Install(InstallOptions{URL: "http://kit.example", Token: "kitreg_secret", Root: t.TempDir(), Exe: fakeExe(t),
+		Out: &bytes.Buffer{}, Run: rec.run, LookupUID: func(string) (string, error) { return "993", nil }})
+	if err == nil || !strings.Contains(err.Error(), "https") || len(rec.cmds) != 0 {
+		t.Errorf("install over plain http: err=%v, ran %v", err, rec.cmds)
+	}
+	if _, err := Register(context.Background(), RegisterOptions{StateDir: t.TempDir(), URL: "http://kit.example", Token: "tok"}); err == nil || !strings.Contains(err.Error(), "https") {
+		t.Errorf("register over plain http: %v", err)
+	}
 }
 
 func TestInstallCreatesUserWhenMissing(t *testing.T) {
 	rec := &recorder{}
 	created := false
 	err := Install(InstallOptions{
-		URL: "u", Token: "t", Root: t.TempDir(), Exe: fakeExe(t), Out: &bytes.Buffer{}, Run: func(env []string, name string, args ...string) error {
+		URL: "https://kit.example", Token: "t", Root: t.TempDir(), Exe: fakeExe(t), Out: &bytes.Buffer{}, Run: func(env []string, name string, args ...string) error {
 			if name == "useradd" {
 				created = true
 			}
@@ -142,7 +178,7 @@ func TestInstallUserMode(t *testing.T) {
 }
 
 func TestInstallRefusals(t *testing.T) {
-	base := InstallOptions{URL: "u", Token: "t", Exe: fakeExe(t), Out: &bytes.Buffer{}, Run: (&recorder{}).run}
+	base := InstallOptions{URL: "https://kit.example", Token: "t", Exe: fakeExe(t), Out: &bytes.Buffer{}, Run: (&recorder{}).run}
 	noRoot := base
 	noRoot.Euid = func() int { return 1000 }
 	if err := Install(noRoot); err == nil || !strings.Contains(err.Error(), "sudo") {
@@ -171,7 +207,7 @@ func TestDryRunChangesNothing(t *testing.T) {
 	rec := &recorder{}
 	var out bytes.Buffer
 	root := t.TempDir()
-	err := Install(InstallOptions{URL: "u", Token: "t", DryRun: true, Root: root, Exe: fakeExe(t), Out: &out, Run: rec.run,
+	err := Install(InstallOptions{URL: "https://kit.example", Token: "t", DryRun: true, Root: root, Exe: fakeExe(t), Out: &out, Run: rec.run,
 		LookupUID: func(string) (string, error) { return "", errors.New("none") }})
 	if err != nil {
 		t.Fatal(err)
@@ -190,7 +226,7 @@ func TestDryRunChangesNothing(t *testing.T) {
 func TestUninstall(t *testing.T) {
 	root := t.TempDir()
 	rec := &recorder{}
-	for _, p := range []string{systemUnit, systemBinary} {
+	for _, p := range []string{systemUnit, systemBinary, systemLink} {
 		full := filepath.Join(root, p)
 		_ = os.MkdirAll(filepath.Dir(full), 0o755)
 		_ = os.WriteFile(full, []byte("x"), 0o644)
@@ -204,8 +240,8 @@ func TestUninstall(t *testing.T) {
 			t.Errorf("missing %q", c)
 		}
 	}
-	for _, p := range []string{systemUnit, systemBinary} {
-		if _, err := os.Stat(filepath.Join(root, p)); err == nil {
+	for _, p := range []string{systemUnit, systemBinary, systemLink} {
+		if _, err := os.Lstat(filepath.Join(root, p)); err == nil {
 			t.Errorf("%s still there", p)
 		}
 	}

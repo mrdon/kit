@@ -96,6 +96,10 @@ func (r *Runner) handleFile(req *jsonrpc2.Request) (any, error) {
 		if e != nil {
 			return nil, e
 		}
+		// Base64 is 4 bytes for 3; close enough for a budget.
+		if !r.mgr.roomFor(s, len(p.Data)/4*3) {
+			return nil, rpcErr(proto.CodeTooLarge, "that file does not fit in the workspace's disk budget")
+		}
 		return struct{}{}, asErr(writeFile(s.dir, p.Path, p.Data))
 	case proto.MethodChangedFiles:
 		p, e := decode[proto.ChangedFilesParams](req)
@@ -106,7 +110,11 @@ func (r *Runner) handleFile(req *jsonrpc2.Request) (any, error) {
 		if e != nil {
 			return nil, e
 		}
-		res, e := changedFiles(s.dir, p.Dir)
+		// Stops on a cancel from Kit and when the session closes.
+		ctx, done := r.track(reqID(req.ID))
+		defer done()
+		defer context.AfterFunc(s.ctx, done)()
+		res, e := changedFiles(ctx, s.dir, p.Dir)
 		return res, asErr(e)
 	default:
 		return nil, rpcErr(jsonrpc2.CodeMethodNotFound, "unknown method "+req.Method)
@@ -127,16 +135,8 @@ func (r *Runner) handleExec(conn *jsonrpc2.Conn, req *jsonrpc2.Request) (any, er
 		return nil, e
 	}
 	id := reqID(req.ID)
-	ctx, cancel := context.WithCancel(context.Background())
-	r.mu.Lock()
-	r.cancels[id] = cancel
-	r.mu.Unlock()
-	defer func() {
-		r.mu.Lock()
-		delete(r.cancels, id)
-		r.mu.Unlock()
-		cancel()
-	}()
+	ctx, done := r.track(id)
+	defer done()
 
 	out := func(stream, data string) {
 		nctx, stop := context.WithTimeout(context.Background(), 5*time.Second)
@@ -148,6 +148,22 @@ func (r *Runner) handleExec(conn *jsonrpc2.Conn, req *jsonrpc2.Request) (any, er
 		return nil, e
 	}
 	return res, nil
+}
+
+// track registers a running request so a cancel from Kit can stop it. The
+// returned func ends the request's context and forgets it; it is safe to
+// call more than once.
+func (r *Runner) track(id string) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(context.Background())
+	r.mu.Lock()
+	r.cancels[id] = cancel
+	r.mu.Unlock()
+	return ctx, func() {
+		cancel()
+		r.mu.Lock()
+		delete(r.cancels, id)
+		r.mu.Unlock()
+	}
 }
 
 func (r *Runner) cancel(id string) {

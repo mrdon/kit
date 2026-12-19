@@ -2,9 +2,12 @@ package sandbox
 
 import (
 	"sync"
+	"sync/atomic"
 
 	"github.com/google/uuid"
 	"github.com/sourcegraph/jsonrpc2"
+
+	"github.com/mrdon/kit/internal/sandbox/proto"
 )
 
 // liveRunner is one runner connected to this Kit process.
@@ -15,6 +18,13 @@ type liveRunner struct {
 	max      int
 	// closeConn drops the socket. Set before the runner is attached.
 	closeConn func()
+	// helloDone is set once hello has been verified; bigReplies counts
+	// calls in flight whose answer may be large (a file, a listing).
+	// Together they pick the size of message Kit will read (readLimit).
+	helloDone  atomic.Bool
+	bigReplies atomic.Int32
+	// lastHeard is when bytes last arrived from the runner (unix nanos).
+	lastHeard atomic.Int64
 
 	// The rest is guarded by hub.mu.
 	conn     *jsonrpc2.Conn // set when hello completes
@@ -36,14 +46,40 @@ type hub struct {
 
 func newHub() *hub { return &hub{runners: map[uuid.UUID]*liveRunner{}} }
 
-// attach registers a connection, returning the one it replaces, if any: a
-// runner holds one socket, and a new one wins.
-func (h *hub) attach(lr *liveRunner) (old *liveRunner) {
+// readLimit is the largest message Kit will read from this runner right
+// now: next to nothing before hello, MaxControlBytes normally, and the
+// file-sized MaxMessageBytes only while Kit is waiting for a file or a
+// listing it asked for.
+func (lr *liveRunner) readLimit() int64 {
+	switch {
+	case !lr.helloDone.Load():
+		return 64 << 10
+	case lr.bigReplies.Load() > 0:
+		return proto.MaxMessageBytes
+	default:
+		return proto.MaxControlBytes
+	}
+}
+
+// attachReady makes a connection whose hello was verified the runner's
+// connection, ready for sessions. It returns the one it replaces, if any:
+// a runner holds one socket, and a new verified one wins.
+func (h *hub) attachReady(lr *liveRunner, conn *jsonrpc2.Conn, rootMode, limits string) (old *liveRunner) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	old = h.runners[lr.id]
 	h.runners[lr.id] = lr
+	lr.conn, lr.rootMode, lr.limits = conn, rootMode, limits
+	lr.ready = true
+	lr.helloDone.Store(true)
 	return old
+}
+
+// bounded reports whether a runner may be given sessions: it must cap
+// their memory, CPU and process count. A runner in host-root mode is a
+// development runner and is let off.
+func (lr *liveRunner) bounded() bool {
+	return lr.limits == "systemd" || lr.rootMode == "host"
 }
 
 // detach removes a connection and returns the sessions that were on it.
@@ -63,13 +99,6 @@ func (h *hub) detach(lr *liveRunner) (sessions []*session, current bool) {
 	return sessions, current
 }
 
-func (h *hub) markReady(lr *liveRunner, conn *jsonrpc2.Conn, rootMode, limits string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	lr.conn, lr.rootMode, lr.limits = conn, rootMode, limits
-	lr.ready = true
-}
-
 func (h *hub) isReady(lr *liveRunner) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -84,13 +113,14 @@ func (h *hub) get(id uuid.UUID) *liveRunner {
 
 // reserve picks the least-loaded ready runner of the tenant with a free
 // slot, skipping those already tried, and holds a slot on it. nil means
-// there is none.
+// there is none. A runner without resource limits is never picked (see
+// bounded): limits fail closed.
 func (h *hub) reserve(tenantID uuid.UUID, skip map[uuid.UUID]bool) (*liveRunner, *jsonrpc2.Conn) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	var best *liveRunner
 	for _, lr := range h.runners {
-		if lr.tenantID != tenantID || !lr.ready || skip[lr.id] {
+		if lr.tenantID != tenantID || !lr.ready || skip[lr.id] || !lr.bounded() {
 			continue
 		}
 		load := len(lr.sessions) + lr.reserved

@@ -187,3 +187,34 @@ func TestImageModeRunsOnTheImageOnly(t *testing.T) {
 		t.Fatalf("host /usr visible or image root writable: %s", out.Stdout)
 	}
 }
+
+// The cache is keyed by the whole digest. Two images that share a prefix
+// of it (which is all the cache used to compare) are different images.
+func TestImageCacheComparesTheWholeDigest(t *testing.T) {
+	data, sum := makeImage(t, []tarEntry{{name: "x", typ: tar.TypeReg, mode: 0o644, body: []byte("x")}})
+	var fetches int
+	c := cacheServing(t, data, &fetches)
+	if _, err := c.root(context.Background(), "v1", sum); err != nil {
+		t.Fatal(err)
+	}
+	// Same version, same first 16 hex digits, different image.
+	lookalike := sum[:16] + strings.Repeat("0", 48)
+	if lookalike == sum {
+		t.Skip("improbable digest")
+	}
+	rootfs, err := c.root(context.Background(), "v1", lookalike)
+	if err == nil {
+		t.Fatalf("an image whose digest only shares a prefix was served from the cache: %s", rootfs)
+	}
+	if fetches != 2 {
+		t.Fatalf("fetches = %d; the lookalike should have been fetched and then refused", fetches)
+	}
+	// A completion marker that does not carry the digest is not trusted.
+	base := filepath.Join(c.dir, "v1-"+sum)
+	if err := os.WriteFile(filepath.Join(base, ".complete"), []byte("ok\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.root(context.Background(), "v1", sum); err != nil || fetches != 3 {
+		t.Fatalf("a marker without the digest was trusted (fetches=%d, err=%v)", fetches, err)
+	}
+}

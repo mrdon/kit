@@ -31,8 +31,8 @@ func mcpHandler(name string, s *Service) mcpserver.ToolHandlerFunc {
 		}
 		var text string
 		switch name {
-		case "create_runner_registration_token":
-			text, err = s.toolCreateToken(ctx, caller, raw)
+		case "add_runner":
+			text, err = s.toolAddRunner(ctx, caller)
 		case "list_runners":
 			text, err = s.toolList(ctx, caller)
 		case "revoke_runner":

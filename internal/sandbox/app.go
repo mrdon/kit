@@ -89,6 +89,7 @@ func Configure(cfg Config) {
 		DefaultImage: os.Getenv("KIT_RUNNER_IMAGE"),
 		DevTokens:    cfg.Dev,
 	})
+	svc.dist.report()
 	instance.mu.Lock()
 	instance.svc, instance.signer = svc, cfg.Signer
 	instance.mu.Unlock()
