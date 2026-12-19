@@ -10,6 +10,7 @@ import (
 
 	"github.com/mrdon/kit/internal/apps/integrations"
 	"github.com/mrdon/kit/internal/auth"
+	"github.com/mrdon/kit/internal/llmkeys"
 	"github.com/mrdon/kit/internal/models"
 	"github.com/mrdon/kit/internal/services"
 )
@@ -78,6 +79,12 @@ func (a *App) handleIntegrationDelete(w http.ResponseWriter, r *http.Request) {
 	if err := integrations.DeleteIntegrationForCaller(r.Context(), caller, id); err != nil {
 		if errors.Is(err, models.ErrIntegrationForbidden) {
 			writeErr(w, http.StatusForbidden, "You can't remove that integration.")
+			return
+		}
+		if errors.Is(err, llmkeys.ErrClearNeedsApproval) {
+			// Clearing the workspace's Anthropic key is a gated tool; this
+			// button is not a way around the approval card.
+			writeErr(w, http.StatusConflict, "Removing the Anthropic key needs approval. Ask Kit to \"clear the Anthropic key\", then approve the card it files.")
 			return
 		}
 		slog.Error("console: deleting integration", "id", id, "error", err)

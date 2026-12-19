@@ -109,5 +109,19 @@ func DeleteIntegrationForCaller(ctx context.Context, caller *services.Caller, id
 	if instance == nil || instance.pool == nil {
 		return errors.New("integrations app not initialized")
 	}
-	return models.DeleteIntegration(ctx, instance.pool, caller.TenantID, id, caller.UserID, caller.IsAdmin)
+	// Loaded first only to find the type's OnChange hook; the delete does
+	// its own ownership check.
+	integ, err := models.GetIntegrationByID(ctx, instance.pool, caller.TenantID, id)
+	if err != nil {
+		return err
+	}
+	if err := models.DeleteIntegration(ctx, instance.pool, caller.TenantID, id, caller.UserID, caller.IsAdmin); err != nil {
+		return err
+	}
+	if integ != nil {
+		if spec, ok := LookupTypeSpec(integ.Provider, integ.AuthType); ok && spec.OnChange != nil {
+			spec.OnChange(caller.TenantID)
+		}
+	}
+	return nil
 }

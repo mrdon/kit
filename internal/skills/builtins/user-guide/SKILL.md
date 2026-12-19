@@ -96,6 +96,19 @@ Kit tracks tasks for your team. Create them from conversation or explicitly:
 
 Tasks support priorities, due dates, role scoping, and an activity log. Use `list_tasks` to see open items or `complete_task` to mark one done. Use `snooze_task` (with `days` = any value 1–365; common picks are 1, 3, 7, 14, 30) to hide a todo from your swipe feed temporarily while keeping it active — worth doing for something urgent you've consciously deferred, since the feed shows urgent tasks only (see "Decisions and briefings"). To delete, set `status` to `cancelled` via `update_task` — it's a soft delete, recoverable by an admin via the DB if done accidentally.
 
+## Your own Anthropic key
+
+By default Kit's AI runs on Kit's Anthropic account. An admin can put the workspace on its own Anthropic API key instead, so the usage shows up on your Anthropic bill.
+
+> "Set our Anthropic key."
+
+Kit replies with a one-time link to a secure form; paste the key there. It never goes through chat. Kit checks the key with Anthropic before saving it, and from then on every AI call for your workspace uses it. The same form is on the console's **Integrations** page.
+
+- It must be an API key from the Claude Console. A Claude Pro, Max or Team sign-in token (`sk-ant-oat...`) is refused: Anthropic's terms don't allow Kit to run on a subscription.
+- "What Anthropic key are we using?" shows whether you're on your own key or Kit's, and the key's last four characters. Kit never shows the whole key.
+- "Clear our Anthropic key" puts you back on Kit's key, after an admin approves the card. To swap keys, just set a new one.
+- If Anthropic stops accepting your key (it was revoked or disabled), the work that needed it fails and admins get a card saying so. Kit does not quietly switch to its own key.
+
 ## Web console
 
 For deliberate, do-it-yourself work on a desktop, open the web console at `/<your-slug>/web`. It's a direct-manipulation UI — distinct from Slack (ask the agent) and the swipe feed (mobile triage). The launcher links to:

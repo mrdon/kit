@@ -36,6 +36,9 @@ type AgentsApp struct {
 	// fails with a clear error rather than a nil dereference.
 	agent    *agent.Agent
 	slackFor SlackFactory
+	// enc opens the tenant's own Anthropic key, if it has one, so a run
+	// can use it and record that it did.
+	enc *crypto.Encryptor
 }
 
 var instance *AgentsApp
@@ -53,6 +56,7 @@ func Configure(ag *agent.Agent, enc *crypto.Encryptor, kicker Kicker) {
 		return
 	}
 	instance.agent = ag
+	instance.enc = enc
 	instance.svc.kicker = kicker
 	instance.slackFor = func(_ context.Context, tenant *models.Tenant) (*kitslack.Client, error) {
 		if enc == nil {

@@ -20,6 +20,7 @@ import (
 	"github.com/mrdon/kit/internal/apps"
 	_ "github.com/mrdon/kit/internal/apps/admin"
 	"github.com/mrdon/kit/internal/apps/agents"
+	"github.com/mrdon/kit/internal/apps/anthropickey"
 	attachmentapp "github.com/mrdon/kit/internal/apps/attachment"
 	_ "github.com/mrdon/kit/internal/apps/calendar"
 	"github.com/mrdon/kit/internal/apps/cards"
@@ -47,6 +48,7 @@ import (
 	"github.com/mrdon/kit/internal/config"
 	"github.com/mrdon/kit/internal/crypto"
 	"github.com/mrdon/kit/internal/database"
+	"github.com/mrdon/kit/internal/llmkeys"
 	"github.com/mrdon/kit/internal/logger"
 	kitmcp "github.com/mrdon/kit/internal/mcp"
 	"github.com/mrdon/kit/internal/models"
@@ -107,6 +109,11 @@ func main() {
 		os.Exit(1)
 	}
 
+	// Per-tenant Anthropic keys: from here on a tenant's work is stamped
+	// with its own key if it has one (see internal/llmkeys). Before any
+	// request, job or Slack event can start.
+	llmkeys.Configure(pool, enc)
+
 	// Shared services bundle, reused by the MCP server below.
 	teamInfoFetcher := func(ctx context.Context, botToken string) (string, error) {
 		domain, _, _, err := kitslack.NewClient(botToken).TeamInfo(ctx)
@@ -143,6 +150,8 @@ func main() {
 	// release per family in the background once the Models API answers,
 	// so a Claude outage never touches startup.
 	llm.ResolveLatestInBackground(ctx)
+	// A tenant's new key is checked with Anthropic before it is stored.
+	anthropickey.Configure(llm)
 
 	// PWA session signer. Prefer an explicit KIT_SESSION_SECRET; fall back
 	// to deriving from ENCRYPTION_KEY (domain-separated in NewSessionSigner)

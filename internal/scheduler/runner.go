@@ -17,6 +17,7 @@ import (
 	"log/slog"
 	"sync"
 
+	"github.com/mrdon/kit/internal/llmkeys"
 	"github.com/mrdon/kit/internal/models"
 )
 
@@ -81,7 +82,7 @@ func RunJobNow(ctx context.Context, job *models.Job) error {
 	if r == nil {
 		return fmt.Errorf("no runner registered for job type %q", job.JobType)
 	}
-	return r.Run(ctx, job)
+	return r.Run(llmkeys.StampTenant(ctx, job.TenantID), job)
 }
 
 // dispatchTask resolves the runner and invokes Run. Returns an error only
@@ -97,6 +98,9 @@ func (s *Scheduler) dispatchTask(ctx context.Context, job *models.Job) {
 		s.returnClaimedTaskToActive(ctx, *job)
 		return
 	}
+	// A job is one tenant's work, whichever runner takes it: any model
+	// call it makes goes out on that tenant's Anthropic key if it has one.
+	ctx = llmkeys.Stamp(ctx, s.pool, s.enc, job.TenantID)
 	if err := r.Run(ctx, job); err != nil {
 		slog.Error("job runner failed", "job_id", job.ID, "job_type", job.JobType, "error", err)
 	}

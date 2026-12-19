@@ -5,6 +5,7 @@
 package integrations
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sync"
@@ -70,6 +71,32 @@ type TypeSpec struct {
 	Description string
 	Scope       Scope
 	Fields      []FieldSpec
+
+	// Validate, when set, runs in the setup form's POST after the
+	// required-field checks and before anything is saved. A non-nil error
+	// stops the save and its text is shown to the submitter, so it must be
+	// written for them and must never contain a secret. The config it
+	// returns is merged into the saved non-secret config (e.g. the last
+	// four characters of a key, for display).
+	Validate func(ctx context.Context, in ValidateInput) (config map[string]any, err error)
+
+	// OnChange, when set, is called after a row of this type is saved or
+	// deleted through this app, so the owner can drop anything it cached.
+	OnChange func(tenantID uuid.UUID)
+
+	// ReenterSecrets shows the secret fields again when an existing
+	// integration is edited, and requires them. For a type whose whole
+	// point is the secret (an API key): the default update form hides
+	// secrets, which would leave no way to replace the key.
+	ReenterSecrets bool
+}
+
+// ValidateInput is what a TypeSpec.Validate hook is given.
+type ValidateInput struct {
+	TenantID uuid.UUID
+	// Values holds the submitted fields by FieldSpec.Name, trimmed,
+	// secrets included in plaintext. Blank fields are absent. Never log it.
+	Values map[string]string
 }
 
 // effectiveTarget resolves the FieldSpec.Target with a safe default.

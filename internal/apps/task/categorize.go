@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mrdon/kit/internal/anthropic"
+	"github.com/mrdon/kit/internal/llmkeys"
 	"github.com/mrdon/kit/internal/services"
 )
 
@@ -94,7 +95,8 @@ func runCategorizer(pool *pgxpool.Pool, llm *anthropic.Client, caller services.C
 				"tenant_id", caller.TenantID, "task_id", task.ID, "panic", r)
 		}
 	}()
-	ctx := context.Background()
+	// Detached from the request, so the tenant's key stamp is put back.
+	ctx := llmkeys.StampTenant(context.Background(), caller.TenantID)
 	existing, err := listCategories(ctx, pool, caller.TenantID)
 	if err != nil {
 		slog.Warn("categorizer: listing existing categories",

@@ -15,6 +15,7 @@ import (
 	"github.com/mrdon/kit/internal/apps"
 	"github.com/mrdon/kit/internal/apps/email"
 	"github.com/mrdon/kit/internal/crypto"
+	"github.com/mrdon/kit/internal/llmkeys"
 	"github.com/mrdon/kit/internal/models"
 	"github.com/mrdon/kit/internal/scheduler"
 	kitslack "github.com/mrdon/kit/internal/slack"
@@ -67,7 +68,7 @@ func (a *TaskApp) triggerEmailIntakeNow(ctx context.Context, tenantID, userID uu
 	}
 	// Detach from the request: the scan (IMAP + an agent run) outlives the
 	// HTTP response. runEmailIntakeForUser releases/advances the claim itself.
-	go a.runEmailIntakeForUser(context.Background(), a.svc.pool, a.enc, *tenant, *row)
+	go a.runEmailIntakeForUser(llmkeys.Stamp(context.Background(), a.svc.pool, a.enc, tenantID), a.svc.pool, a.enc, *tenant, *row)
 	return nil
 }
 

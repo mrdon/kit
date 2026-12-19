@@ -11,6 +11,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/mrdon/kit/internal/anthropic"
 )
 
 // Run statuses. A run is live while queued, running or waiting on a card.
@@ -182,18 +184,21 @@ func spendSince(ctx context.Context, q querier, tenantID, agentID uuid.UUID, sin
 	return usd, nil
 }
 
-// markRunStarted flips a run to running and records its session and model.
+// markRunStarted flips a run to running and records its session, its model
+// and which Anthropic key it runs on (the tenant's own or Kit's global
+// one, with the key's last four characters; never the key).
 // It clears any pending wake: the stretch that starts now reads the task
 // as it stands, so it sees whatever the wake was about.
 // Only from the two states a run can start from, so a second scheduler
 // that claimed the same job loses the race instead of running it twice.
-func markRunStarted(ctx context.Context, q querier, tenantID, runID, sessionID uuid.UUID, model string) (bool, error) {
+func markRunStarted(ctx context.Context, q querier, tenantID, runID, sessionID uuid.UUID, model string, key anthropic.KeyInfo) (bool, error) {
 	tag, err := q.Exec(ctx, `
 		UPDATE agent_runs SET status = 'running', session_id = $3, model = $4,
+			key_source = $5, key_suffix = $6,
 			started_at = COALESCE(started_at, now()), waiting_since = NULL,
 			wake_requested_at = NULL, wake_requested_by = NULL
 		WHERE tenant_id = $1 AND id = $2 AND status IN ('queued', 'waiting_decision')`,
-		tenantID, runID, sessionID, model)
+		tenantID, runID, sessionID, model, string(key.Source), key.Suffix)
 	if err != nil {
 		return false, fmt.Errorf("starting agent run: %w", err)
 	}

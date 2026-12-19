@@ -287,7 +287,8 @@ demand, and scopes that keep each memory where it belongs.
   ScopeTenant}` (`internal/apps/integrations/types.go`). Keep `key_suffix` in the
   non-secret config. No migration.
 - **Validation**: a `TypeSpec.Validate` hook in `handleSetupPost`
-  (`internal/apps/integrations/web.go:124`): require `sk-ant-api`, refuse `sk-ant-oat…`
+  (`internal/apps/integrations/web.go`): accept any `sk-ant-` key (real API keys also
+  begin `sk-ant-usr`, so `sk-ant-api` is not required), refuse `sk-ant-oat…`
   (subscription OAuth) citing Anthropic's terms, test with `GET /v1/models`. Never log
   the key.
 - **Tools** (both surfaces, admin-only): `set_anthropic_key` returns the setup URL (the

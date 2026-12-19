@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mrdon/kit/internal/anthropic"
+	"github.com/mrdon/kit/internal/llmkeys"
 	"github.com/mrdon/kit/internal/models"
 	"github.com/mrdon/kit/internal/services"
 	kitslack "github.com/mrdon/kit/internal/slack"
@@ -197,6 +198,9 @@ func (a *Agent) Run(ctx context.Context, in RunInput) error {
 
 // RunWithResult is Run for callers that need to know how the loop ended.
 func (a *Agent) RunWithResult(ctx context.Context, in RunInput) (RunResult, error) {
+	// Every run is one tenant's work: its model calls, and those of the
+	// tools it runs, go out on that tenant's Anthropic key if it has one.
+	ctx = llmkeys.StampTenant(ctx, in.Tenant.ID)
 	start := time.Now()
 	st := a.prepareRun(ctx, &in)
 	if st.status != nil {

@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mrdon/kit/internal/auth/opaquetoken"
+	"github.com/mrdon/kit/internal/llmkeys"
 	"github.com/mrdon/kit/internal/models"
 	"github.com/mrdon/kit/internal/services"
 )
@@ -30,7 +31,19 @@ func CallerFromContext(ctx context.Context) *services.Caller {
 // the MCP session-register hooks in tests) can build a ctx without
 // depending on the private context-key type.
 func WithCaller(ctx context.Context, caller *services.Caller) context.Context {
-	return context.WithValue(ctx, callerKey, caller)
+	return withCaller(ctx, caller)
+}
+
+// withCaller is the one place a Caller goes onto a request context: the
+// session cookie, the bearer token and MCP all come through here. It also
+// stamps the caller's tenant's Anthropic key, so any model call the
+// request leads to uses that tenant's key if it has one.
+func withCaller(ctx context.Context, caller *services.Caller) context.Context {
+	ctx = context.WithValue(ctx, callerKey, caller)
+	if caller == nil {
+		return ctx
+	}
+	return llmkeys.StampTenant(ctx, caller.TenantID)
 }
 
 // BearerMiddleware extracts a Bearer token, resolves it to a Caller, and adds it to context.
@@ -56,7 +69,7 @@ func BearerMiddleware(pool *pgxpool.Pool, next http.Handler) http.Handler {
 			return
 		}
 
-		ctx := context.WithValue(r.Context(), callerKey, caller)
+		ctx := withCaller(r.Context(), caller)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
@@ -76,7 +89,7 @@ func InjectCallerFromRequest(ctx context.Context, pool *pgxpool.Pool, r *http.Re
 	if caller == nil {
 		return ctx
 	}
-	return context.WithValue(ctx, callerKey, caller)
+	return withCaller(ctx, caller)
 }
 
 // CORS wraps a handler with permissive CORS headers appropriate for OAuth 2.1

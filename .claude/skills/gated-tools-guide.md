@@ -239,6 +239,10 @@ For every new gated tool:
 
 See `internal/apps/cards/gated_tools_test.go` for the full test pattern (uses `internal/tools/testgated`'s `_test_gated_echo` stand-in).
 
+## A gated delete with other ways in
+
+`clear_anthropic_key` deletes a row that generic code can also delete (the console's "remove integration", `models.DeleteIntegration`). Making the operation package-private wasn't possible, so it is guarded where it happens: `internal/llmkeys` registers `models.GuardIntegrationDelete("anthropic", ...)`, and the delete is refused unless the context carries an approval token. The console button gets a 409 telling the admin to use the tool. The MCP handler does not run the tool at all: it files the gate card itself and returns `HALTED:`, so an MCP caller can never delete without a person approving. See `internal/apps/anthropickey/tools.go` and `TestClearKey_IsGatedAndTheToolHandlerIsTheOnlyWayToTheDelete`.
+
 ## Debugging pointers
 
 - **Card stuck in `resolving` forever.** Scheduler sweep runs every 60s — past `resolving_deadline` it flips back to `pending` with `last_error` set. If the sweep isn't running: check scheduler logs for "periodic sweep failed"; manual recovery is a SQL `UPDATE app_cards SET state='pending' WHERE id=$1` + clear `resolving_deadline` / `resolve_token`.

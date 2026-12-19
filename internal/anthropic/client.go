@@ -246,11 +246,19 @@ func Ephemeral() *CacheControl {
 	return &CacheControl{Type: "ephemeral"}
 }
 
-// CreateMessage sends a request to the Claude Messages API.
+// CreateMessage sends a request to the Claude Messages API, on the key
+// stamped on ctx (see keys.go) or the global key.
 func (c *Client) CreateMessage(ctx context.Context, req *Request) (*Response, error) {
 	body, err := json.Marshal(req)
 	if err != nil {
 		return nil, fmt.Errorf("marshaling request: %w", err)
+	}
+	key, err := c.pickKey(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.checkCooldown(key); err != nil {
+		return nil, err
 	}
 
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+messagesPath, bytes.NewReader(body))
@@ -258,7 +266,7 @@ func (c *Client) CreateMessage(ctx context.Context, req *Request) (*Response, er
 		return nil, fmt.Errorf("creating request: %w", err)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("x-api-key", c.apiKey)
+	httpReq.Header.Set("x-api-key", key.secret)
 	httpReq.Header.Set("anthropic-version", "2023-06-01")
 
 	resp, err := c.httpClient.Do(httpReq)
@@ -273,7 +281,7 @@ func (c *Client) CreateMessage(ctx context.Context, req *Request) (*Response, er
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, &APIError{StatusCode: resp.StatusCode, Body: string(respBody)}
+		return nil, c.keyFailure(ctx, key, resp, &APIError{StatusCode: resp.StatusCode, Body: string(respBody)})
 	}
 
 	var result Response

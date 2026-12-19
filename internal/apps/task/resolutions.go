@@ -12,6 +12,7 @@ import (
 	"github.com/robfig/cron/v3"
 
 	"github.com/mrdon/kit/internal/anthropic"
+	"github.com/mrdon/kit/internal/llmkeys"
 	"github.com/mrdon/kit/internal/services"
 	"github.com/mrdon/kit/internal/tools"
 )
@@ -186,7 +187,8 @@ func runResolutionSuggester(pool *pgxpool.Pool, llm *anthropic.Client, caller se
 				"tenant_id", caller.TenantID, "task_id", task.ID, "panic", r)
 		}
 	}()
-	ctx := context.Background()
+	// Detached from the request, so the tenant's key stamp is put back.
+	ctx := llmkeys.StampTenant(context.Background(), caller.TenantID)
 	resolutions, err := generateResolutions(ctx, llm, &caller, task)
 	if err != nil {
 		slog.Warn("generating resolutions",

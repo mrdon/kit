@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -28,6 +29,20 @@ var ErrPendingNotPending = errors.New("pending integration not in 'pending' stat
 // ErrIntegrationForbidden is returned when a non-admin caller tries to
 // delete an integration they don't own.
 var ErrIntegrationForbidden = errors.New("not allowed to modify this integration")
+
+// integrationDeleteGuards holds, per provider, a check DeleteIntegration
+// runs before it removes a row of that provider.
+var integrationDeleteGuards sync.Map // provider -> func(context.Context) error
+
+// GuardIntegrationDelete makes every delete of a provider's integration
+// rows pass guard first; a non-nil error from it is returned and nothing
+// is deleted. This is how a delete that needs human approval stays
+// guarded whoever calls DeleteIntegration: the guard checks for the
+// approval marker on ctx (see internal/llmkeys, and
+// .claude/skills/gated-tools-guide.md "self-guarded operation").
+func GuardIntegrationDelete(provider string, guard func(ctx context.Context) error) {
+	integrationDeleteGuards.Store(provider, guard)
+}
 
 // PendingIntegration is an in-flight integration config awaiting a secret
 // submission via the signed-URL web form.
@@ -320,6 +335,36 @@ func UpdateIntegrationTokens(
 	return nil
 }
 
+// MarkTenantIntegrationConfigOnce merges patch into the non-secret config
+// of a tenant-scoped integration, but only if config has no onceKey yet.
+// It reports whether this call was the one that wrote it, so a caller can
+// do something exactly once across processes (e.g. tell the admins a key
+// was rejected) without a table of its own.
+func MarkTenantIntegrationConfigOnce(
+	ctx context.Context,
+	pool *pgxpool.Pool,
+	tenantID uuid.UUID,
+	provider, authType, onceKey string,
+	patch map[string]any,
+) (bool, error) {
+	patchJSON, err := json.Marshal(patch)
+	if err != nil {
+		return false, fmt.Errorf("marshaling config patch: %w", err)
+	}
+	ct, err := pool.Exec(ctx, `
+		UPDATE integrations
+		SET config = COALESCE(config, '{}'::jsonb) || $4::jsonb
+		WHERE tenant_id = $1 AND provider = $2 AND auth_type = $3
+		  AND user_id IS NULL
+		  AND NOT (COALESCE(config, '{}'::jsonb) ? $5)`,
+		tenantID, provider, authType, patchJSON, onceKey,
+	)
+	if err != nil {
+		return false, fmt.Errorf("marking integration config: %w", err)
+	}
+	return ct.RowsAffected() == 1, nil
+}
+
 // ListIntegrations returns integrations visible to the caller. When
 // includeAll is true (admin caller), every row in the tenant is returned.
 // Otherwise: tenant-scoped rows (user_id IS NULL) plus the caller's own
@@ -384,10 +429,11 @@ func DeleteIntegration(
 	// Load the row first so we can distinguish "not found" from "forbidden"
 	// without handing the caller oracle information.
 	var ownerUserID *uuid.UUID
+	var provider string
 	err := pool.QueryRow(ctx, `
-		SELECT user_id FROM integrations WHERE tenant_id = $1 AND id = $2`,
+		SELECT user_id, provider FROM integrations WHERE tenant_id = $1 AND id = $2`,
 		tenantID, id,
-	).Scan(&ownerUserID)
+	).Scan(&ownerUserID, &provider)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf("integration not found: %w", pgx.ErrNoRows)
 	}
@@ -398,6 +444,11 @@ func DeleteIntegration(
 	if !isAdmin {
 		if ownerUserID == nil || *ownerUserID != callerUserID {
 			return ErrIntegrationForbidden
+		}
+	}
+	if guard, ok := integrationDeleteGuards.Load(provider); ok {
+		if err := guard.(func(context.Context) error)(ctx); err != nil {
+			return err
 		}
 	}
 

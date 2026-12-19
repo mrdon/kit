@@ -226,7 +226,7 @@ func (s *SessionSigner) Middleware(pool *pgxpool.Pool, next http.Handler) http.H
 			}
 			s.maybeRenewDevice(r.Context(), w, r, pool, token, apiToken)
 		}
-		ctx := context.WithValue(r.Context(), callerKey, caller)
+		ctx := withCaller(r.Context(), caller)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }

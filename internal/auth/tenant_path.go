@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/mrdon/kit/internal/llmkeys"
 	"github.com/mrdon/kit/internal/models"
 )
 
@@ -46,6 +47,9 @@ func TenantFromPath(pool *pgxpool.Pool) func(http.Handler) http.Handler {
 				return
 			}
 			ctx := context.WithValue(r.Context(), tenantCtxKey, tenant)
+			// Routes with no signed-in caller (the public widget chat, a
+			// kiosk board) are still this tenant's work.
+			ctx = llmkeys.StampTenant(ctx, tenant.ID)
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
