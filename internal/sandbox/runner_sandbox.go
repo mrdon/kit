@@ -19,7 +19,7 @@ import (
 
 // ErrSessionLost is returned by a session whose runner disconnected or
 // dropped the session (its TTL ran out). The workspace is gone.
-var ErrSessionLost = errors.New("sandbox session lost: its runner disconnected or the session expired")
+var ErrSessionLost = fmt.Errorf("%w: its runner disconnected or the session expired", agents.ErrSandboxLost)
 
 // ErrSessionClosed is returned by a session after Close.
 var ErrSessionClosed = errors.New("sandbox session is closed")
@@ -240,9 +240,13 @@ func (s *session) Exec(ctx context.Context, cmd string, timeout time.Duration) (
 		}
 		return agents.SandboxExecResult{}, fmt.Errorf("running command in sandbox: %w", err)
 	}
-	return agents.SandboxExecResult{
+	out := agents.SandboxExecResult{
 		ExitCode: res.ExitCode, Stdout: clipOutput(res.Stdout), Stderr: clipOutput(res.Stderr), TimedOut: res.TimedOut,
-	}, nil
+	}
+	if res.OverDisk {
+		out.Killed = "disk budget exceeded"
+	}
+	return out, nil
 }
 
 // Close destroys the session on the runner and records it closed. Safe to

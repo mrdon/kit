@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"log/slog"
 	"strings"
 
 	"github.com/mrdon/kit/internal/apps/agents"
@@ -78,27 +77,21 @@ func (s *session) WriteFile(ctx context.Context, path string, data []byte) error
 }
 
 // ChangedFiles lists the files under dir. A file over the 25 MB cap is
-// listed with its size and an empty SHA256: it exists but cannot be read
-// out. A file whose name is not valid UTF-8 cannot be named in a read at
-// all, so it is left out of this list (and logged); ChangedFilesDetailed
-// reports both kinds explicitly.
+// listed as Oversize, with its size and an empty SHA256: it exists but
+// cannot be read out. A file whose name is not valid UTF-8 cannot be named
+// in a read at all; it is listed as Unsyncable, its Path a printable
+// rendering for messages only.
 func (s *session) ChangedFiles(ctx context.Context, dir string) ([]agents.SandboxFile, error) {
 	files, err := s.ChangedFilesDetailed(ctx, dir)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]agents.SandboxFile, 0, len(files))
-	skipped := 0
 	for _, f := range files {
-		if f.BadName {
-			skipped++
-			continue
-		}
-		out = append(out, agents.SandboxFile{Path: f.Path, SHA256: f.SHA256, Size: f.Size, Symlink: f.Symlink})
-	}
-	if skipped > 0 {
-		slog.Warn("sandbox files with unusable names were left out of a listing",
-			"session", s.id, "tenant_id", s.tenantID, "count", skipped)
+		out = append(out, agents.SandboxFile{
+			Path: f.Path, SHA256: f.SHA256, Size: f.Size, Symlink: f.Symlink,
+			Oversize: f.Oversize, Unsyncable: f.BadName,
+		})
 	}
 	return out, nil
 }

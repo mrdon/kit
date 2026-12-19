@@ -104,7 +104,7 @@ func TestKitValidatesRunnerListings(t *testing.T) {
 
 	// What is allowed: a hashed file, a symlink, an oversize file (size
 	// only, even if the runner sends a hash), and a name that cannot be
-	// synced, which the seam's list leaves out and the detailed one flags.
+	// synced, which both lists flag.
 	f.answer = func(string) (any, *jsonrpc2.Error) {
 		return proto.ChangedFilesResult{Files: []proto.FileInfo{
 			{Path: "keep/ok", SHA256: sum, Size: 3},
@@ -114,11 +114,14 @@ func TestKitValidatesRunnerListings(t *testing.T) {
 		}}, nil
 	}
 	files, err := sess.ChangedFiles(ctx, "keep")
-	if err != nil || len(files) != 3 {
+	if err != nil || len(files) != 4 {
 		t.Fatalf("ChangedFiles: %+v, %v", files, err)
 	}
 	if files[1].SHA256 != "" || !files[1].Symlink || files[2].SHA256 != "" || files[2].Size != 20<<30 {
 		t.Fatalf("symlink or oversize entry kept a hash: %+v", files)
+	}
+	if !files[2].Oversize || !files[3].Unsyncable || files[3].SHA256 != "" || files[0].Oversize || files[0].Unsyncable {
+		t.Fatalf("the seam's list must flag oversize and unsyncable entries: %+v", files)
 	}
 	detailed, err := sess.(DetailedSession).ChangedFilesDetailed(ctx, "keep")
 	if err != nil || len(detailed) != 4 || !detailed[2].Oversize || !detailed[3].BadName {

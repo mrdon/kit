@@ -26,6 +26,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -41,6 +42,10 @@ type Sandbox struct {
 	// Offline makes Open fail with agents.ErrNoRunner, as when a tenant
 	// has no runner connected.
 	Offline bool
+	// MaxFileBytes is the transfer cap: a larger file is listed as
+	// Oversize and can't be read or written. Zero means 25 MB, the real
+	// runner's cap.
+	MaxFileBytes int64
 
 	// root is where session directories are made. Set only by New, so a
 	// zero Sandbox (one not made in a test) can't open anything.
@@ -48,6 +53,7 @@ type Sandbox struct {
 
 	mu     sync.Mutex
 	opened []agents.SandboxOpenRequest
+	live   map[string]bool // session ids not yet closed
 }
 
 var _ agents.Sandbox = (*Sandbox)(nil)
@@ -56,7 +62,37 @@ var _ agents.Sandbox = (*Sandbox)(nil)
 // test owns and cleans up.
 func New(tb testing.TB) *Sandbox {
 	tb.Helper()
-	return &Sandbox{root: tb.TempDir()}
+	f := &Sandbox{root: tb.TempDir(), live: map[string]bool{}}
+	// Registered after TempDir's own cleanup, so it runs first: a session
+	// a test left open may hold read-only directories, which RemoveAll
+	// can't empty.
+	tb.Cleanup(func() { makeWritable(f.root) })
+	return f
+}
+
+// Live is how many sessions are open and not yet closed.
+func (f *Sandbox) Live() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.live)
+}
+
+func (f *Sandbox) maxFile() int64 {
+	if f.MaxFileBytes > 0 {
+		return f.MaxFileBytes
+	}
+	return 25 << 20
+}
+
+// makeWritable gives the owner back write access to every directory
+// under root, so the tree can be removed.
+func makeWritable(root string) {
+	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && d.IsDir() {
+			_ = os.Chmod(p, 0o700) //nolint:gosec // a test's own temp directory
+		}
+		return nil
+	})
 }
 
 // Root is the directory session workspaces are made in, for a test that
@@ -87,13 +123,15 @@ func (f *Sandbox) Open(_ context.Context, req agents.SandboxOpenRequest) (agents
 	}
 	f.mu.Lock()
 	f.opened = append(f.opened, req)
+	f.live[id] = true
 	f.mu.Unlock()
-	return &session{id: id, dir: dir}, nil
+	return &session{id: id, dir: dir, owner: f}, nil
 }
 
 type session struct {
-	id  string
-	dir string // stands in for /workspace
+	id    string
+	dir   string // stands in for /workspace
+	owner *Sandbox
 
 	mu     sync.Mutex
 	closed bool
@@ -168,6 +206,9 @@ func (s *session) ReadFile(_ context.Context, path string) ([]byte, error) {
 	full, err := s.resolve(path)
 	if err != nil {
 		return nil, err
+	}
+	if info, err := os.Lstat(full); err == nil && (!info.Mode().IsRegular() || info.Size() > s.owner.maxFile()) {
+		return nil, fmt.Errorf("reading %s: not a regular file under the size cap", path)
 	}
 	data, err := os.ReadFile(full)
 	if err != nil {
@@ -247,6 +288,12 @@ func (s *session) describe(p string, d fs.DirEntry) (*agents.SandboxFile, error)
 	if !d.Type().IsRegular() {
 		return nil, nil //nolint:nilnil // sockets, devices: not part of a workspace
 	}
+	if !utf8.ValidString(rel) {
+		return &agents.SandboxFile{Path: fmt.Sprintf("%q", rel), Size: info.Size(), Unsyncable: true}, nil
+	}
+	if info.Size() > s.owner.maxFile() {
+		return &agents.SandboxFile{Path: rel, Size: info.Size(), Oversize: true}, nil
+	}
 	data, err := os.ReadFile(p)
 	if err != nil {
 		return nil, err
@@ -263,6 +310,10 @@ func (s *session) Close(_ context.Context) error {
 		return nil
 	}
 	s.closed = true
+	s.owner.mu.Lock()
+	delete(s.owner.live, s.id)
+	s.owner.mu.Unlock()
+	makeWritable(s.dir)
 	if err := os.RemoveAll(s.dir); err != nil {
 		return fmt.Errorf("wiping fake workspace: %w", err)
 	}

@@ -151,3 +151,58 @@ func TestSandbox_RejectsEscapingPathsTimesOutAndGoesOffline(t *testing.T) {
 		t.Errorf("offline Open: err = %v, want agents.ErrNoRunner", err)
 	}
 }
+
+// The fake flags what the real runner flags: a file over the transfer cap
+// and a name that isn't valid UTF-8 are listed, marked, and can't be read.
+func TestSandbox_FlagsOversizeAndUnsyncableFiles(t *testing.T) {
+	f := New(t)
+	f.MaxFileBytes = 10
+	ctx := context.Background()
+	sess, err := f.Open(ctx, agents.SandboxOpenRequest{TenantID: uuid.New()})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if f.Live() != 1 {
+		t.Errorf("Live = %d, want 1", f.Live())
+	}
+	res, err := sess.Exec(ctx, `mkdir -p ../keep && printf small > ../keep/ok && printf 'way too large' > ../keep/big && printf x > "$(printf '../keep/bad\377name')"`, 0)
+	if err != nil || res.ExitCode != 0 {
+		t.Fatalf("Exec: %+v, %v", res, err)
+	}
+	files, err := sess.ChangedFiles(ctx, "keep")
+	if err != nil {
+		t.Fatalf("ChangedFiles: %v", err)
+	}
+	got := map[string]agents.SandboxFile{}
+	for _, file := range files {
+		got[file.Path] = file
+	}
+	if len(files) != 3 || got["keep/ok"].Oversize || got["keep/ok"].SHA256 == "" {
+		t.Fatalf("listing = %+v", files)
+	}
+	if big := got["keep/big"]; !big.Oversize || big.SHA256 != "" || big.Size != 13 {
+		t.Errorf("oversize entry = %+v, want flagged with its size and no hash", big)
+	}
+	var bad *agents.SandboxFile
+	for i := range files {
+		if files[i].Unsyncable {
+			bad = &files[i]
+		}
+	}
+	if bad == nil || bad.SHA256 != "" {
+		t.Errorf("a name that is not UTF-8 should be flagged unsyncable: %+v", files)
+	}
+	if _, err := sess.ReadFile(ctx, "keep/big"); err == nil {
+		t.Error("an oversize file was read back")
+	}
+	// A read-only directory must not stop the session from being destroyed.
+	if _, err := sess.Exec(ctx, "chmod -R a-w ../keep", 0); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	if err := sess.Close(ctx); err != nil {
+		t.Fatalf("Close with a read-only directory: %v", err)
+	}
+	if f.Live() != 0 {
+		t.Errorf("Live = %d after Close, want 0", f.Live())
+	}
+}

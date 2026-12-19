@@ -14,6 +14,11 @@ import (
 // task; they never fall back to running code on Kit's server.
 var ErrNoRunner = errors.New("no sandbox runner online")
 
+// ErrSandboxLost is what a session's methods return (wrapped) once its
+// workspace is gone for good: the runner disconnected or the session
+// expired. The run opens a fresh session on its next workspace-tool call.
+var ErrSandboxLost = errors.New("sandbox session lost")
+
 // Sandbox opens isolated workspaces for agent runs. It is the one seam
 // between the agents app and the sandbox track (docs/agent-sandbox.md):
 // production uses the kit-runner protocol, tests use the in-process fake.
