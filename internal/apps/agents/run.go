@@ -122,7 +122,6 @@ func (a *AgentsApp) execute(ctx context.Context, job *models.Job) error {
 	if err := addRunUsage(sctx, a.pool, rc.tenant.ID, rc.run.ID, used); err != nil {
 		slog.Error("recording agent run usage", "run_id", rc.run.ID, "error", err)
 	}
-	a.adoptThread(sctx, rc)
 	return a.settle(sctx, rc, res, runErr, interrupted)
 }
 
@@ -253,13 +252,14 @@ func (a *AgentsApp) buildRunInput(ctx context.Context, rc *runCtx, modelID strin
 		return agent.RunInput{}, err
 	}
 	return agent.RunInput{
-		Slack:    slack,
-		Tenant:   rc.tenant,
-		User:     rc.user,
-		Session:  rc.session,
-		Channel:  reply.Channel,
-		ThreadTS: reply.ThreadTS,
-		UserText: userText,
+		Slack:     slack,
+		Responder: responderFor(slack, rc, reply),
+		Tenant:    rc.tenant,
+		User:      rc.user,
+		Session:   rc.session,
+		Channel:   reply.Channel,
+		ThreadTS:  reply.ThreadTS,
+		UserText:  userText,
 		Job: &agent.JobContext{
 			ID:             rc.job.ID,
 			Label:          rc.agent.Name,

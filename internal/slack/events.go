@@ -46,6 +46,8 @@ type File struct {
 // AppMentionEvent represents an app_mention event from Slack.
 type AppMentionEvent struct {
 	Type      string `json:"type"`
+	SubType   string `json:"subtype"`
+	BotID     string `json:"bot_id"`
 	User      string `json:"user"`
 	Text      string `json:"text"`
 	Timestamp string `json:"ts"`
@@ -75,6 +77,13 @@ func (m *MessageEvent) ThreadTimestamp() string {
 		return m.ThreadTS
 	}
 	return m.Timestamp
+}
+
+// ShouldProcess reports whether a mention came from a person. A bot's
+// post can mention Kit too (an agent persona's text, another app), and an
+// edit re-delivers the mention; neither is someone asking Kit something.
+func (a *AppMentionEvent) ShouldProcess() bool {
+	return a.BotID == "" && a.SubType == "" && a.User != ""
 }
 
 // ThreadTimestamp returns the thread_ts for replying.

@@ -42,32 +42,60 @@ var sleepFn = func(ctx context.Context, d time.Duration) error {
 	}
 }
 
+// InteractiveRetryBudget is the total a caller with a person waiting on
+// it (a Slack message, a console or card chat) should spend waiting to
+// retry. Past it, telling them now beats answering late.
+const InteractiveRetryBudget = 10 * time.Second
+
+type retryBudgetKey struct{}
+
+// WithRetryBudget caps the total time CreateMessage calls made under ctx
+// may spend waiting between retries. Without it a call may wait up to
+// maxRetries times maxRetryWait, which suits a background job and not a
+// person in a conversation.
+func WithRetryBudget(ctx context.Context, total time.Duration) context.Context {
+	return context.WithValue(ctx, retryBudgetKey{}, total)
+}
+
+// retryBudget returns the cap WithRetryBudget set, if any.
+func retryBudget(ctx context.Context) (time.Duration, bool) {
+	d, ok := ctx.Value(retryBudgetKey{}).(time.Duration)
+	return d, ok
+}
+
 // CreateMessage sends a request to the Claude Messages API. A 429 or 529
 // is retried up to maxRetries times, waiting as long as the response's
-// retry-after header asks (or backing off when it has none). The error
-// from the last attempt is returned if it never succeeds, so callers'
-// IsRateLimit handling still sees a 429 that would not clear.
+// retry-after header asks (or backing off when it has none), within the
+// caller's retry budget if ctx carries one. The error from the last
+// attempt is returned if it never succeeds, so callers' IsRateLimit
+// handling still sees a 429 that would not clear. If ctx ends during a
+// wait, its error is returned.
 func (c *Client) CreateMessage(ctx context.Context, req *Request) (*Response, error) {
+	budget, limited := retryBudget(ctx)
+	var waited time.Duration
 	for attempt := 0; ; attempt++ {
 		resp, err := c.createMessageOnce(ctx, req)
 		if err == nil {
 			return resp, nil
 		}
-		wait, ok := retryWait(err, attempt)
-		if !ok {
+		wait, ok := retryDecision(err, attempt)
+		if !ok || (limited && waited+wait > budget) {
 			return nil, err
 		}
 		slog.Warn("anthropic asked us to slow down; retrying",
 			"attempt", attempt+1, "wait", wait.String(), "error", err)
 		if sleepErr := sleepFn(ctx, wait); sleepErr != nil {
-			return nil, err
+			return nil, sleepErr
 		}
+		waited += wait
 	}
 }
 
-// retryWait says whether err is worth another attempt and how long to
-// wait first. attempt counts the tries already made, from zero.
-func retryWait(err error, attempt int) (time.Duration, bool) {
+// retryDecision says whether err is worth another attempt and how long to
+// wait first. attempt counts the tries already made, from zero. It is the
+// one place that decides: an error type that must never be retried, or
+// that carries its own wait, is handled by adding a case here.
+func retryDecision(err error, attempt int) (time.Duration, bool) {
 	var apiErr *APIError
 	if !errors.As(err, &apiErr) || attempt >= maxRetries {
 		return 0, false
@@ -85,9 +113,10 @@ func retryWait(err error, attempt int) (time.Duration, bool) {
 	return wait, true
 }
 
-// retryAfter reads the retry-after header: a number of seconds, or an
-// HTTP date. Zero when it is missing or unreadable.
-func retryAfter(h http.Header, now time.Time) time.Duration {
+// ParseRetryAfter reads the retry-after header: a number of seconds, or
+// an HTTP date. Zero when it is missing or unreadable. It is the only
+// parser of that header in this package.
+func ParseRetryAfter(h http.Header, now time.Time) time.Duration {
 	v := strings.TrimSpace(h.Get("Retry-After"))
 	if v == "" {
 		return 0

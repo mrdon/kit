@@ -316,3 +316,110 @@ func TestAgentLaneSecondTenantIsNotStarvedByTheFirst(t *testing.T) {
 		t.Fatalf("uncapped claim took %d of the busy tenant's remaining rows, want 5", n)
 	}
 }
+
+// TestAgentLaneAbandonedJobsStopHoldingATenantsSlots covers what every
+// deploy does: the process dies with jobs in flight, and their rows stay
+// 'running' with nobody behind them. They used to count toward the
+// tenant's cap for good, so three of them meant the tenant got no more
+// work until a later restart. A claim nobody has refreshed for
+// models.JobStaleAfter no longer counts, and recovery hands the rows back.
+func TestAgentLaneAbandonedJobsStopHoldingATenantsSlots(t *testing.T) {
+	f := newRegistryFixture(t)
+	for i := range 6 {
+		RegisterScheduledTask(ScheduledTask{
+			Key: fmt.Sprintf("test.orphan.%d", i), Description: "LLM work", DefaultCron: "*/5 * * * *",
+			LLMBound: true, Run: noopRun,
+		})
+	}
+	f.reconcile(t)
+	f.backdate(t, 1)
+	tenants := []uuid.UUID{f.tenant.ID}
+	claim := func() []models.Job {
+		t.Helper()
+		jobs, err := models.ClaimDueTasksForTenants(f.ctx, f.pool, tenants, models.JobLaneAgent, 6, 3)
+		if err != nil {
+			t.Fatalf("claiming: %v", err)
+		}
+		return jobs
+	}
+
+	// Claimed and never finished, as after a process exit.
+	orphans := claim()
+	if len(orphans) != 3 {
+		t.Fatalf("first claim = %d, want the cap of 3", len(orphans))
+	}
+	if again := claim(); len(again) != 0 {
+		t.Fatalf("claimed %d more while three fresh claims hold the cap, want 0", len(again))
+	}
+
+	// Their claims go unrefreshed for well past the stale cutoff.
+	if _, err := f.pool.Exec(f.ctx, `
+		UPDATE jobs SET claimed_at = now() - interval '2 hours'
+		WHERE tenant_id = $1 AND status = $2
+	`, f.tenant.ID, models.JobStatusRunning); err != nil {
+		t.Fatalf("ageing the claims: %v", err)
+	}
+	if rest := claim(); len(rest) != 3 {
+		t.Fatalf("with three abandoned rows, claimed %d of the tenant's other due jobs, want 3", len(rest))
+	}
+
+	// Recovery hands the abandoned rows back, and only those: the three
+	// just claimed are fresh. (An hour's cutoff, like the test above, so
+	// this leaves other packages' fixtures in the shared database alone.)
+	if _, err := models.RecoverStuckTasks(f.ctx, f.pool, time.Hour); err != nil {
+		t.Fatalf("recover: %v", err)
+	}
+	for _, o := range orphans {
+		if got := f.row(t, *o.BuiltinKey); got.Status != models.JobStatusActive {
+			t.Errorf("abandoned job %s is %q after recovery, want active", *o.BuiltinKey, got.Status)
+		}
+	}
+	var running int
+	if err := f.pool.QueryRow(f.ctx, `SELECT count(*) FROM jobs WHERE tenant_id = $1 AND status = $2`,
+		f.tenant.ID, models.JobStatusRunning).Scan(&running); err != nil {
+		t.Fatalf("counting: %v", err)
+	}
+	if running != 3 {
+		t.Errorf("running after recovery = %d, want the 3 fresh claims left alone", running)
+	}
+}
+
+// TestLaneHeartbeatKeepsARunningJobsClaimFresh is the other half: a job
+// that really is still running must never look abandoned, however long it
+// takes, so the lane refreshes its claim while it runs.
+func TestLaneHeartbeatKeepsARunningJobsClaimFresh(t *testing.T) {
+	f := newRegistryFixture(t)
+	RegisterJobRunner(&builtinRunner{s: f.sched})
+	t.Cleanup(func() { ClearJobRunnerForTest(string(models.JobTypeBuiltin)) })
+	orig := heartbeatInterval
+	heartbeatInterval = 20 * time.Millisecond
+	t.Cleanup(func() { heartbeatInterval = orig })
+
+	release := make(chan struct{})
+	started := registerSlowAgentJobs("test.heartbeat", 1, release)
+	f.reconcile(t)
+	f.backdate(t, 1)
+	lane := newLaneRunner(f.sched, ExecPolicy{Lane: models.JobLaneAgent, MaxParallel: 1, PollInterval: time.Hour})
+	lane.claimAndDispatch(f.ctx, []uuid.UUID{f.tenant.ID})
+	waitFor(t, func() bool { return started.Load() == 1 }, "the job to start")
+
+	claimedAt := func() time.Time {
+		row := f.row(t, "test.heartbeat.0")
+		if row.ClaimedAt == nil {
+			t.Fatal("running job has no claimed_at")
+		}
+		return *row.ClaimedAt
+	}
+	first := claimedAt()
+	waitFor(t, func() bool { return claimedAt().After(first) }, "the running job's claim to be refreshed")
+
+	close(release)
+	lane.drain()
+	// Once the job is done nothing refreshes it any more.
+	done := f.row(t, "test.heartbeat.0")
+	time.Sleep(3 * heartbeatInterval)
+	if after := f.row(t, "test.heartbeat.0"); after.Status == models.JobStatusRunning ||
+		(after.ClaimedAt != nil && done.ClaimedAt != nil && after.ClaimedAt.After(*done.ClaimedAt)) {
+		t.Errorf("a finished job is still being heartbeated: status %q", after.Status)
+	}
+}

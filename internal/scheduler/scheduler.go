@@ -79,14 +79,20 @@ func (s *Scheduler) Start(ctx context.Context) {
 	go s.runRegistryReconcileLoop(ctx)
 }
 
-// recoverStuck reclaims jobs left in 'running' by a previous crash. Use a
-// generous cutoff so we don't race a sibling scheduler that is still running
-// the job in a rolling-deploy window.
+// recoverStuck hands back jobs left in 'running' by a process that is
+// gone: a crash, or any deploy, which kills whatever was in flight. It
+// runs at startup and then every recoverInterval, because a job orphaned
+// by this process's predecessor only goes stale after startup has passed.
+//
+// A job that is really running is never taken: its scheduler refreshes
+// claimed_at every heartbeatInterval, so only a claim nobody has renewed
+// for models.JobStaleAfter is recovered. That holds for a sibling
+// scheduler in a rolling deploy too.
 func (s *Scheduler) recoverStuck(ctx context.Context) {
 	if !s.active() {
 		return
 	}
-	if n, err := models.RecoverStuckTasks(ctx, s.pool, 15*time.Minute); err != nil {
+	if n, err := models.RecoverStuckTasks(ctx, s.pool, models.JobStaleAfter); err != nil {
 		slog.Warn("recovering stuck jobs", "error", err)
 	} else if n > 0 {
 		slog.Info("recovered stuck jobs", "count", n)
@@ -100,7 +106,13 @@ func (s *Scheduler) recoverStuck(ctx context.Context) {
 // a pass is idempotent, so repeating it costs a handful of queries.
 const registryReconcileInterval = 15 * time.Minute
 
-// runRegistryReconcileLoop re-converges the registry on a ticker.
+// recoverInterval is how often abandoned 'running' jobs are handed back.
+// One cheap UPDATE; with models.JobStaleAfter it bounds how long work
+// orphaned by a restart waits to be picked up again.
+const recoverInterval = time.Minute
+
+// runRegistryReconcileLoop re-converges the registry on a ticker, and on
+// a faster one hands back jobs a dead process left running.
 //
 // This is deliberately a plain ticker rather than a jobs row: a per-tenant
 // row can only exist for a tenant the reconciler has already visited, so a
@@ -112,12 +124,16 @@ const registryReconcileInterval = 15 * time.Minute
 func (s *Scheduler) runRegistryReconcileLoop(ctx context.Context) {
 	ticker := time.NewTicker(registryReconcileInterval)
 	defer ticker.Stop()
+	recoverTicker := time.NewTicker(recoverInterval)
+	defer recoverTicker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
 			s.reconcileRegistry(ctx)
+		case <-recoverTicker.C:
+			s.recoverStuck(ctx)
 		}
 	}
 }

@@ -104,7 +104,8 @@ You can give work to any agent that shares a role with you (admins can use all o
 
 - **In Slack**, start a message to Kit with the agent's name: "@Kit Copywriter, two Instagram posts for Friday's trivia". Or just ask Kit, and it hands the request to the right agent. Each thing you ask for becomes its own task, and the agent works them side by side.
 - The agent answers **in the same thread**, under its own name. Your message gets 👀 while it works, ✅ when everything you asked for is done, and ⚠️ if it is stuck and needs you.
-- **Reply in the thread** to answer its question or steer it. Your reply is added to the task as a comment and the agent picks it up.
+- **Reply in the thread** when the agent is waiting on you (⚠️): your reply is added to the task as a comment, gets a 📥 so you can see it landed, and the agent picks it up. While it is still working on several things at once, a plain reply is not passed on; mention Kit instead.
+- An agent only posts in a Slack thread it was asked in. An admin can also give it a **home channel** (`update_agent` `home_channel`) for work that did not start in Slack; without one it reports on the task only.
 - **Anywhere else** (the web console, MCP), assign a task to the agent, or use `handoff`. `list_agents` shows who you can hand work to.
 
 ## Web console

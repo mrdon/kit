@@ -277,3 +277,43 @@ func (s *TaskService) AdoptOriginThread(ctx context.Context, tenantID, taskID uu
 	}
 	return nil
 }
+
+// SlackSource is the source recorded on a comment that was written as a
+// reply in a Slack thread.
+func SlackSource(channel, messageTS string) string { return "slack:" + channel + "/" + messageTS }
+
+// FromSlack reports whether a comment event was written as a Slack reply.
+func (e *TaskEvent) FromSlack() bool {
+	return e.EventType == "comment" && strings.HasPrefix(e.NewValue, "slack:")
+}
+
+// AddCommentVia is AddComment for a comment that arrived from somewhere
+// other than a Kit surface. source says where; it is kept beside the
+// comment (in the event's otherwise unused new_value), never in its text,
+// so the person's words stay exactly what they wrote.
+func (s *TaskService) AddCommentVia(ctx context.Context, c *services.Caller, taskID uuid.UUID, content, source string) error {
+	t, err := getTask(ctx, s.pool, c.TenantID, taskID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return services.ErrNotFound
+		}
+		return err
+	}
+	if !s.canRead(ctx, c, t) {
+		return services.ErrNotFound
+	}
+	if err := appendEvent(ctx, s.pool, c.TenantID, t.ID, &c.UserID, "comment", content, "", source); err != nil {
+		return err
+	}
+	if t.AssigneeUserID != nil && *t.AssigneeUserID != c.UserID {
+		notifyAgentWork(ctx, AgentWorkComment, c, t)
+	}
+	return nil
+}
+
+// CanComment reports whether c may comment on a task, without writing
+// anything.
+func (s *TaskService) CanComment(ctx context.Context, c *services.Caller, taskID uuid.UUID) bool {
+	t, err := getTask(ctx, s.pool, c.TenantID, taskID)
+	return err == nil && s.canRead(ctx, c, t)
+}

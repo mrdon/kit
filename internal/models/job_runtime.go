@@ -122,6 +122,7 @@ func claimDue(ctx context.Context, pool *pgxpool.Pool, tenantIDs []uuid.UUID, la
 			SELECT tenant_id, count(*) AS n FROM jobs
 			WHERE lane = $1 AND status = $3
 			  AND ($6::uuid[] IS NULL OR tenant_id = ANY($6))
+			  AND COALESCE(claimed_at, last_run_at, created_at) > now() - $7::interval
 			GROUP BY tenant_id
 		),
 		due AS (
@@ -149,7 +150,7 @@ func claimDue(ctx context.Context, pool *pgxpool.Pool, tenantIDs []uuid.UUID, la
 		FROM claimed c
 		WHERE t.id = c.id
 		RETURNING `+jobColumnsT,
-		lane, JobStatusActive, JobStatusRunning, limit, perTenant, tenantIDs)
+		lane, JobStatusActive, JobStatusRunning, limit, perTenant, tenantIDs, JobStaleAfter.String())
 	if err != nil {
 		return nil, fmt.Errorf("claiming due jobs in lane %q: %w", lane, err)
 	}
@@ -161,6 +162,30 @@ func claimDue(ctx context.Context, pool *pgxpool.Pool, tenantIDs []uuid.UUID, la
 		return nil, fmt.Errorf("claiming due jobs in lane %q: %w", lane, err)
 	}
 	return jobs, nil
+}
+
+// JobStaleAfter is how long a 'running' job may go without a heartbeat
+// before it is taken for abandoned: its process died (every deploy kills
+// what is in flight) and nothing will ever finish it. A scheduler
+// refreshes claimed_at on the jobs it is running far more often than this
+// (HeartbeatJob), so a row this stale has nobody behind it. Such a row
+// stops counting toward a tenant's share of its lane at once, and
+// RecoverStuckTasks hands it back.
+//
+// A variable so tests can shorten it.
+var JobStaleAfter = 5 * time.Minute
+
+// HeartbeatJob records that a claimed job is still being run, by
+// refreshing claimed_at. It touches only a row that is still 'running'.
+func HeartbeatJob(ctx context.Context, pool *pgxpool.Pool, tenantID, jobID uuid.UUID) error {
+	_, err := pool.Exec(ctx, `
+		UPDATE jobs SET claimed_at = now()
+		WHERE tenant_id = $1 AND id = $2 AND status = $3
+	`, tenantID, jobID, JobStatusRunning)
+	if err != nil {
+		return fmt.Errorf("heartbeating job: %w", err)
+	}
+	return nil
 }
 
 // RecoverStuckTasks resets any job stuck in 'running' older than the

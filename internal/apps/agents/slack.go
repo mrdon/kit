@@ -7,9 +7,8 @@ package agents
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
-	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -18,6 +17,7 @@ import (
 	"github.com/mrdon/kit/internal/apps/task"
 	"github.com/mrdon/kit/internal/models"
 	kitslack "github.com/mrdon/kit/internal/slack"
+	"github.com/mrdon/kit/internal/tools"
 )
 
 // Status reactions on the message that asked for the work.
@@ -31,8 +31,9 @@ const (
 // decoration: a slow Slack must not hold a run's bookkeeping.
 const slackTimeout = 10 * time.Second
 
-// agentSessionPrefix starts the placeholder thread key of an agent run's
-// session until its first post gives it a real Slack thread.
+// agentSessionPrefix starts the thread key of an agent run's session. It
+// is never a real Slack thread ts, and never becomes one: a run's session
+// is a transcript, not a conversation anyone can write into (runResponder).
 const agentSessionPrefix = "agentrun-"
 
 // asAgent returns the client an agent posts with: the workspace's bot
@@ -82,58 +83,56 @@ type replyTarget struct {
 func (r replyTarget) ok() bool { return r.Channel != "" }
 
 // replyTargetFor picks where a run on t replies: the thread the task was
-// asked in; else the first Slack channel set up for the role that owns the
-// task, where its first post starts a thread; else nowhere.
-func replyTargetFor(ctx context.Context, q querier, t *task.Task) (replyTarget, error) {
+// asked in (or one an earlier run started for it); else the agent's home
+// channel, where its first post starts a thread; else nowhere.
+//
+// The home channel is the only place an agent posts without being asked
+// there, and an admin names it on the agent. Nothing is inferred from the
+// task's role: a role's Slack channels are the ones it may search, which
+// says nothing about who is in them.
+func replyTargetFor(a *Agent, t *task.Task) replyTarget {
 	if t.OriginSlackChannel != "" && t.OriginSlackThreadTS != "" {
-		return replyTarget{Channel: t.OriginSlackChannel, ThreadTS: t.OriginSlackThreadTS}, nil
+		return replyTarget{Channel: t.OriginSlackChannel, ThreadTS: t.OriginSlackThreadTS}
 	}
-	roleID, err := task.ScopeRoleID(ctx, t.TenantID, t.ScopeID)
-	if err != nil {
-		return replyTarget{}, err
-	}
-	var channel string
-	err = q.QueryRow(ctx, `
-		SELECT c.slack_channel_id
-		FROM app_slack_channels c
-		JOIN app_slack_channel_scopes cs ON cs.channel_id = c.id AND cs.tenant_id = c.tenant_id
-		JOIN scopes sc ON sc.id = cs.scope_id AND sc.tenant_id = c.tenant_id
-		WHERE c.tenant_id = $1 AND sc.role_id = $2
-		ORDER BY c.created_at, c.id
-		LIMIT 1`, t.TenantID, roleID).Scan(&channel)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return replyTarget{}, nil
-	}
-	if err != nil {
-		return replyTarget{}, fmt.Errorf("finding the role's slack channel: %w", err)
-	}
-	return replyTarget{Channel: channel}, nil
+	return replyTarget{Channel: a.HomeChannel}
 }
 
-// adoptThread makes the thread a run started in its role's channel the
-// task's own, so the next run replies there and a reply in it reaches the
-// task. Only for a task that had no thread; best effort.
-//
-// The run's session goes back to its placeholder key afterwards. Left
-// bound to the real thread, it would be what Kit's own loop finds when a
-// person later writes there, and Kit would answer inside the agent's
-// history.
-func (a *AgentsApp) adoptThread(ctx context.Context, rc *runCtx) {
-	if rc.task == nil || rc.task.OriginSlackThreadTS != "" || rc.session == nil {
-		return
+// runResponder is where a run's reply_in_thread goes. It exists so that a
+// run's session is never keyed to a real Slack thread: the loop's default
+// responder does that on a first post, and Kit's own loop finds sessions
+// by thread, so a person writing in the agent's thread would be answered
+// by Kit inside the agent's history. The thread a first post starts is
+// recorded on the task instead, at once, which is also what routes a reply
+// there back to the task.
+type runResponder struct {
+	slack  *kitslack.Client
+	tenant uuid.UUID
+	taskID uuid.UUID
+
+	mu     sync.Mutex
+	target replyTarget
+}
+
+// Send posts text in the run's thread, starting one in the home channel
+// if there is none yet.
+func (r *runResponder) Send(ctx context.Context, text string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.target.ThreadTS != "" {
+		return r.slack.PostMessage(ctx, r.target.Channel, r.target.ThreadTS, text)
 	}
-	s, err := models.GetSession(ctx, a.pool, rc.tenant.ID, rc.session.ID)
-	if err != nil || s == nil || s.SlackThreadTS == "" || strings.HasPrefix(s.SlackThreadTS, agentSessionPrefix) {
-		return
+	ts, err := r.slack.PostMessageReturningTS(ctx, r.target.Channel, "", text)
+	if err != nil {
+		return err
 	}
-	if err := task.Service().AdoptOriginThread(ctx, rc.tenant.ID, rc.task.ID, s.SlackChannelID, s.SlackThreadTS); err != nil {
-		slog.Warn("agent run: recording its slack thread", "task_id", rc.task.ID, "error", err)
-		return
+	if ts == "" {
+		return nil // nothing to thread under; the next post starts again
 	}
-	placeholder := agentSessionPrefix + rc.run.ID.String()
-	if err := models.UpdateSessionThreadTS(ctx, a.pool, rc.tenant.ID, s.ID, placeholder); err != nil {
-		slog.Warn("agent run: unbinding its session from slack", "session_id", s.ID, "error", err)
+	r.target.ThreadTS = ts
+	if err := task.Service().AdoptOriginThread(ctx, r.tenant, r.taskID, r.target.Channel, ts); err != nil {
+		slog.Warn("agent run: recording its slack thread", "task_id", r.taskID, "error", err)
 	}
+	return nil
 }
 
 // reactor adds and removes status reactions on one message, logging what
@@ -246,4 +245,13 @@ func (s *AgentService) reflectOutcome(ctx context.Context, tenantID, taskID uuid
 		r.remove(reactionBlocked)
 		r.add(reactionDone)
 	}
+}
+
+// responderFor is how a run's reply_in_thread reaches Slack, or nil when
+// the run has nowhere to reply.
+func responderFor(slack *kitslack.Client, rc *runCtx, reply replyTarget) tools.Responder {
+	if !reply.ok() {
+		return nil
+	}
+	return &runResponder{slack: slack, tenant: rc.tenant.ID, taskID: rc.task.ID, target: reply}
 }

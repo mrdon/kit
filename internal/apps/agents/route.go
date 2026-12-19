@@ -14,7 +14,6 @@ package agents
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"regexp"
@@ -22,13 +21,13 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/mrdon/kit/internal/agent"
 	"github.com/mrdon/kit/internal/anthropic"
 	"github.com/mrdon/kit/internal/apps/task"
 	"github.com/mrdon/kit/internal/models"
 	"github.com/mrdon/kit/internal/services"
+	kitslack "github.com/mrdon/kit/internal/slack"
 )
 
 // Router is the agents app's hand in Slack message dispatch. It satisfies
@@ -46,19 +45,16 @@ func NewRouter() *Router {
 }
 
 // openAgentTasks returns the tasks behind a Slack thread that are still
-// open on a live agent's desk: those asked for in the thread, and any a
-// run is working right now whose first post started the thread.
+// open on a live agent's desk: those asked for in the thread, and those a
+// run started the thread for (its first post records the thread on the
+// task).
 func (r *Router) openAgentTasks(ctx context.Context, tenantID uuid.UUID, channel, threadTS string) ([]task.Task, error) {
 	all, err := task.Service().ByOriginThread(ctx, tenantID, channel, threadTS)
 	if err != nil {
 		return nil, err
 	}
-	started, err := r.tasksOfRunsThatStarted(ctx, tenantID, channel, threadTS, all)
-	if err != nil {
-		return nil, err
-	}
 	var out []task.Task
-	for _, t := range append(all, started...) {
+	for _, t := range all {
 		if task.IsClosed(t.Status) || t.AssigneeUserID == nil {
 			continue
 		}
@@ -69,40 +65,6 @@ func (r *Router) openAgentTasks(ctx context.Context, tenantID uuid.UUID, channel
 		if a != nil && a.DeletedAt == nil {
 			out = append(out, t)
 		}
-	}
-	return out, nil
-}
-
-// tasksOfRunsThatStarted returns the tasks of live runs whose session is
-// bound to the thread: a run with no thread to reply in starts one in its
-// role's channel, and until that run ends and the thread is recorded on
-// the task (adoptThread), its session is the only record of whose thread
-// it is. known is skipped.
-func (r *Router) tasksOfRunsThatStarted(ctx context.Context, tenantID uuid.UUID, channel, threadTS string, known []task.Task) ([]task.Task, error) {
-	rows, err := r.svc.pool.Query(ctx, `
-		SELECT r.task_id
-		FROM agent_runs r
-		JOIN sessions s ON s.id = r.session_id AND s.tenant_id = r.tenant_id
-		WHERE r.tenant_id = $1 AND s.slack_channel_id = $2 AND s.slack_thread_ts = $3
-			AND r.status = ANY($4) AND r.task_id IS NOT NULL`,
-		tenantID, channel, threadTS, liveStatuses)
-	if err != nil {
-		return nil, fmt.Errorf("finding runs by slack thread: %w", err)
-	}
-	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
-	if err != nil {
-		return nil, fmt.Errorf("scanning runs by slack thread: %w", err)
-	}
-	var out []task.Task
-	for _, id := range ids {
-		if slices.ContainsFunc(known, func(t task.Task) bool { return t.ID == id }) {
-			continue
-		}
-		t, err := task.Service().GetUnscoped(ctx, tenantID, id)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, *t)
 	}
 	return out, nil
 }
@@ -118,48 +80,144 @@ func (r *Router) OwnsThread(ctx context.Context, tenantID uuid.UUID, channel, th
 	return len(tasks) > 0
 }
 
-// ThreadReply turns a person's reply in an agent's thread into a comment
-// on the open work that thread asked for, which wakes the agent through
-// the ordinary comment hook. It reports whether the reply was taken; when
-// it was not (no open agent work there, or the person can't see it), the
-// caller carries on as if the router were not there.
+// OwnsSession reports whether a session is an agent run's transcript.
+// Such a session is never a conversation with Kit: Kit's own loop must
+// not continue it, whoever writes in whatever thread.
+func (r *Router) OwnsSession(ctx context.Context, tenantID, sessionID uuid.UUID) bool {
+	var owned bool
+	err := r.svc.pool.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM agent_runs WHERE tenant_id = $1 AND session_id = $2)`,
+		tenantID, sessionID).Scan(&owned)
+	if err != nil {
+		slog.Error("checking whether a session is an agent run's", "session_id", sessionID, "error", err)
+		return true // when unsure, keep Kit out of it
+	}
+	return owned
+}
+
+const (
+	// maxReplyTasks bounds how many tasks one Slack reply can comment on
+	// and so how many runs it can start.
+	maxReplyTasks = 3
+	// reactionTaken goes on a reply that became a task comment, so its
+	// author can see it landed.
+	reactionTaken = "inbox_tray"
+)
+
+// replyTargets picks which of a thread's open agent tasks a reply is for.
+// Code can't read the reply, so it goes only where its meaning is not in
+// doubt: to the tasks an agent is blocked on, waiting for an answer; or,
+// when nothing is blocked, to the one open task if there is exactly one.
+// Several tasks being worked and none waiting means the reply could be
+// about any of them or none ("thanks!"), and it is nobody's.
+func replyTargets(open []task.Task) []task.Task {
+	var blocked []task.Task
+	for _, t := range open {
+		if t.Status == "blocked" {
+			blocked = append(blocked, t)
+		}
+	}
+	switch {
+	case len(blocked) > maxReplyTasks:
+		return blocked[:maxReplyTasks]
+	case len(blocked) > 0:
+		return blocked
+	case len(open) == 1:
+		return open
+	}
+	return nil
+}
+
+// ThreadReply turns a person's reply in a thread with open agent work
+// into a comment on that work, which wakes the agent through the ordinary
+// comment hook. No model is asked where the reply should go
+// (replyTargets). It reports whether the reply was taken.
 //
-// A thread can have asked for several tasks. Code can't tell which one a
-// reply is about, so each open one gets the comment, marked as shared.
-func (r *Router) ThreadReply(ctx context.Context, tenant *models.Tenant, user *models.User, channel, threadTS, text string) bool {
+// Nothing is written, and no users row is made, for someone who could not
+// have commented by hand: the author must already be a user Kit knows, in
+// the role that owns the task, and a full member of the workspace (not a
+// guest, and not external through Slack Connect).
+func (r *Router) ThreadReply(ctx context.Context, tenant *models.Tenant, slackUserID, channel, threadTS, messageTS, text string) bool {
 	text = strings.TrimSpace(text)
-	if tenant == nil || user == nil || user.IsAgent || text == "" {
+	if tenant == nil || slackUserID == "" || text == "" {
 		return false
 	}
-	tasks, err := r.openAgentTasks(ctx, tenant.ID, channel, threadTS)
-	if err != nil || len(tasks) == 0 {
-		if err != nil {
-			slog.Error("routing a slack thread reply to agents", "tenant_id", tenant.ID, "error", err)
-		}
+	open, err := r.openAgentTasks(ctx, tenant.ID, channel, threadTS)
+	if err != nil {
+		slog.Error("routing a slack thread reply to agents", "tenant_id", tenant.ID, "error", err)
 		return false
+	}
+	targets := replyTargets(open)
+	if len(targets) == 0 {
+		return false
+	}
+	c := r.replier(ctx, tenant, slackUserID)
+	if c == nil {
+		return false
+	}
+	targets = slices.DeleteFunc(targets, func(t task.Task) bool {
+		return !task.Service().CanComment(ctx, c, t.ID)
+	})
+	if len(targets) == 0 {
+		return false
+	}
+	client := r.fullMember(ctx, tenant, slackUserID)
+	if client == nil {
+		return false
+	}
+	taken := false
+	for _, t := range targets {
+		err := task.Service().AddCommentVia(ctx, c, t.ID, text, task.SlackSource(channel, messageTS))
+		if err != nil {
+			slog.Error("routing a slack thread reply: commenting", "task_id", t.ID, "error", err)
+			continue
+		}
+		taken = true
+	}
+	if taken && messageTS != "" {
+		if err := client.AddReaction(ctx, channel, messageTS, reactionTaken); err != nil {
+			slog.Warn("marking a slack reply as taken", "channel", channel, "error", err)
+		}
+	}
+	return taken
+}
+
+// replier returns the caller behind a Slack user Kit already knows, or
+// nil. It never creates the user: writing in a thread is not signing up.
+func (r *Router) replier(ctx context.Context, tenant *models.Tenant, slackUserID string) *services.Caller {
+	user, err := models.GetUserBySlackID(ctx, r.svc.pool, tenant.ID, slackUserID)
+	if err != nil || user == nil || user.IsAgent {
+		return nil
 	}
 	c, err := callerFor(ctx, r.svc, tenant, user)
 	if err != nil {
 		slog.Error("routing a slack thread reply: building caller", "tenant_id", tenant.ID, "error", err)
-		return false
+		return nil
 	}
-	comment := text
-	if len(tasks) > 1 {
-		comment += fmt.Sprintf("\n\n(Said in the Slack thread this task shares with %d other open task(s); it may be about one of those.)", len(tasks)-1)
+	return c
+}
+
+// fullMember asks Slack whether the author is a regular member of the
+// workspace and returns the client to react with, or nil when they are a
+// guest, external, a bot, or Slack would not say. A role held in Kit is
+// not enough for someone the workspace itself keeps at arm's length.
+func (r *Router) fullMember(ctx context.Context, tenant *models.Tenant, slackUserID string) *kitslack.Client {
+	if r.svc.slack == nil {
+		return nil
 	}
-	taken := false
-	for _, t := range tasks {
-		err := task.Service().AddComment(ctx, c, t.ID, comment)
-		switch {
-		case err == nil:
-			taken = true
-		case errors.Is(err, services.ErrNotFound):
-			// Not in the role that owns this task: not theirs to steer.
-		default:
-			slog.Error("routing a slack thread reply: commenting", "task_id", t.ID, "error", err)
-		}
+	client, err := r.svc.slack(ctx, tenant)
+	if err != nil || client == nil {
+		return nil
 	}
-	return taken
+	info, err := client.GetUserInfo(ctx, slackUserID)
+	if err != nil {
+		slog.Warn("routing a slack thread reply: looking up its author", "tenant_id", tenant.ID, "error", err)
+		return nil
+	}
+	if !info.FullMember() {
+		return nil
+	}
+	return client
 }
 
 // leadingMentions matches Slack user mentions at the start of a message,

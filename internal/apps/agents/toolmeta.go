@@ -58,10 +58,11 @@ var agentTools = []services.ToolMeta{
 			"follow with set_agent_roles (which teams' tasks it works) and grant_agent_tool (what it may call). " +
 			"People give it work by assigning it a task.",
 		Schema: services.PropsReq(map[string]any{
-			"name":              services.Field("string", "Display name, unique among agents (e.g. \"Promo Writer\")."),
+			"name":              services.Field("string", "Display name, unique among agents (e.g. \"Promo Writer\"). Not \"Kit\", \"Slackbot\" or a person's name: it is what the agent posts under in Slack."),
 			"description":       services.Field("string", "The charter: what the agent is for and how it should work. This is its standing instruction on every run."),
 			"model":             services.Field("string", "Model as provider:model. Tiers: anthropic:haiku, anthropic:sonnet (default), anthropic:opus. A literal model ID also works."),
 			"icon_emoji":        services.Field("string", "Optional emoji shown beside its name, e.g. :memo:."),
+			"home_channel":      services.Field("string", "Optional Slack channel ID (C… or G…) the agent may post in when its task was not asked for in a Slack thread. Its first post starts a thread there. Leave unset and it only ever replies in the thread it was asked in; otherwise it speaks through the task."),
 			"max_turns_per_run": services.Field("integer", "Model round trips allowed in one run (default 20)."),
 			"max_runs_per_task": services.Field("integer", "Runs allowed on one task before it stops and blocks the task (default 5)."),
 			"daily_budget_usd":  services.Field("number", "Estimated spend allowed per day before new runs are refused (default 5)."),
@@ -70,13 +71,14 @@ var agentTools = []services.ToolMeta{
 	},
 	{
 		Name:        "update_agent",
-		Description: "Change an agent's name, charter, model, limits, or turn it off and on (enabled). Only the fields you pass change.",
+		Description: "Change an agent's name, charter, model, limits or home channel, or turn it off and on (enabled). Only the fields you pass change.",
 		Schema: services.PropsReq(map[string]any{
 			"agent":             services.Field("string", agentRefDesc),
 			"name":              services.Field("string", "New display name."),
 			"description":       services.Field("string", "New charter. Replaces the old one."),
 			"model":             services.Field("string", "New model, as provider:model."),
 			"icon_emoji":        services.Field("string", "New emoji."),
+			"home_channel":      services.Field("string", "Slack channel ID (C… or G…) the agent may post in when its task was not asked for in a Slack thread; an empty string clears it. Kit must be a member of the channel."),
 			"enabled":           services.Field("boolean", "false stops it taking new work and cancels its pending approval cards; a run waiting on one ends. A run that is mid-turn finishes."),
 			"max_turns_per_run": services.Field("integer", "Model round trips allowed in one run."),
 			"max_runs_per_task": services.Field("integer", "Runs allowed on one task."),

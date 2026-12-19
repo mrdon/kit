@@ -140,6 +140,8 @@ func (l *laneRunner) claimAndDispatch(ctx context.Context, tenantIDs []uuid.UUID
 		go func(job models.Job) {
 			defer l.wg.Done()
 			defer l.inFlight.Add(-1)
+			stop := l.heartbeat(ctx, &job)
+			defer stop()
 			l.s.dispatchTask(ctx, &job)
 		}(jobs[i])
 	}
@@ -172,4 +174,34 @@ func (l *laneRunner) run(ctx context.Context) {
 			poll()
 		}
 	}
+}
+
+// heartbeatInterval is how often a running job's claim is refreshed. Well
+// inside models.JobStaleAfter, so a job that is really running never looks
+// abandoned. A variable so tests can shorten it.
+var heartbeatInterval = time.Minute
+
+// heartbeat keeps a claimed job's claimed_at fresh for as long as this
+// process is running it, and returns the function that stops it. When the
+// process dies the refreshing stops with it, which is how everyone else
+// can tell the job was abandoned rather than slow.
+func (l *laneRunner) heartbeat(ctx context.Context, job *models.Job) (stop func()) {
+	done := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(heartbeatInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if err := models.HeartbeatJob(ctx, l.s.pool, job.TenantID, job.ID); err != nil && ctx.Err() == nil {
+					slog.Warn("job heartbeat failed", "job_id", job.ID, "error", err)
+				}
+			}
+		}
+	}()
+	return func() { close(done) }
 }

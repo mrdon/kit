@@ -27,10 +27,17 @@ const (
 	TranscriptRetention = 7 * 24 * time.Hour
 	// RunRetention is how long the agent_runs audit row itself is kept.
 	RunRetention = 90 * 24 * time.Hour
-	// StuckRunAfter is how long a run may stay 'running' since its job was
-	// claimed before the sweep decides it was cut off. Far longer than any
-	// real stretch: turns are capped and each model call has a timeout.
-	StuckRunAfter = time.Hour
+	// StuckRunAfter is how long a run may stay 'running' since its job's
+	// claim was last refreshed before the sweep decides it was cut off.
+	// The scheduler heartbeats a job it is running every minute, however
+	// long the stretch, so a claim this old has no process behind it.
+	//
+	// This sweep is the second line. The first is the scheduler: it hands
+	// an abandoned job back within minutes (models.JobStaleAfter), the
+	// runner finds the run still 'running' and ends it as interrupted
+	// (preflight). The sweep catches a run whose job row is gone or was
+	// released without the run being ended.
+	StuckRunAfter = 15 * time.Minute
 )
 
 // registerSchedule declares the app's recurring work. Called from Init.

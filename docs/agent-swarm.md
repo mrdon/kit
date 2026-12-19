@@ -237,9 +237,24 @@ As built (P2): the persona lives in `internal/slack/persona.go`; a `:shortcode:`
 becomes `icon_emoji`, any other icon text is appended to the name. Reactions go on the
 message that asked (`app_tasks.origin_slack_message_ts`, migration 141) and are judged
 across every task that message asked for: 👀 stays until the last run ends, ✅ waits for
-all of them. A run with no origin thread that posts in its role's channel starts a
-thread there, which is then recorded as the task's. An agent replies with
-`reply_in_thread` (`send_slack_message` is gone).
+all of them. An agent replies with `reply_in_thread` (`send_slack_message` is gone).
+
+**Where an agent posts, as built** (this replaces "the first Slack channel scoped to
+the task's role" above): the task's origin thread; else the agent's **home channel**,
+an explicit Slack channel ID an admin sets on the agent (`create_agent` /
+`update_agent` `home_channel`, `agent_profiles.home_channel`, migration 143); else
+nowhere, and the work is on the task only. A role's Slack channels are the ones it may
+*search* through Kit, can include #general, and say nothing about who should see an
+agent's work, so nothing is inferred from them. The first post in the home channel
+starts a thread, recorded on the task at once. A run's session is never keyed to a
+Slack thread, and Kit's loop refuses any session that belongs to an `agent_runs` row.
+
+**Lane, as built**: a scheduler refreshes `claimed_at` on each job it is running every
+minute. A `running` row whose claim is older than `models.JobStaleAfter` (5 min) was
+abandoned by a dead process: it stops counting toward the caps at once and is handed
+back by a recovery pass that runs every minute, not only at startup. A recovered
+`agent_task` job finds its run still `running` and ends it as interrupted (note on the
+task, blocked). The agents app's hourly sweep is the second line, at 15 minutes.
 
 ## 5. Handoff (P2)
 
@@ -258,7 +273,12 @@ ordinary sentence with a comma doesn't trigger it. It still makes **one** small-
 call: Kit's loop restricted to `handoff` and `reply_in_thread` and pinned to that
 agent, because splitting "two posts" into two tasks needs a model. What it skips is
 Kit's tool catalog and the choice of agent. A message reaches Kit by @mention or DM
-as before. `list_agents` is open to everyone: a non-admin sees only the agents they
+as before. A thread reply goes to the thread's **blocked** agent tasks (at most 3),
+else to the one open agent task if there is exactly one, else it is not taken; its
+author must already be a Kit user in the task's role and a full workspace member (no
+guests, no Slack Connect externals). A taken reply gets a 📥 reaction and is stored as
+the person's exact words, with the Slack source beside it. Interactive model calls
+(Slack, console and card chat) retry a 429/529 for at most 10 s in total. `list_agents` is open to everyone: a non-admin sees only the agents they
 may hand work to, by name and the first line of the charter. `handoff` is on MCP too.
 
 ## 6. Scoped memory (P3)

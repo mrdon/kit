@@ -190,6 +190,18 @@ type UserInfo struct {
 	SlackUserID string
 	DisplayName string
 	Timezone    string
+	// Guest is true for a single- or multi-channel guest; External for
+	// someone from another workspace seen through Slack Connect; Bot for
+	// a bot user. None of them is a full member of this workspace.
+	Guest    bool
+	External bool
+	Bot      bool
+}
+
+// FullMember reports whether the user is a regular member of the
+// workspace: not a guest, not external, not a bot.
+func (u *UserInfo) FullMember() bool {
+	return u != nil && !u.Guest && !u.External && !u.Bot
 }
 
 // GetUserInfo fetches a single user's display name and timezone from Slack.
@@ -251,6 +263,11 @@ func parseUserInfo(user map[string]any) *UserInfo {
 	info := &UserInfo{}
 	info.SlackUserID, _ = user["id"].(string)
 	info.Timezone, _ = user["tz"].(string)
+	restricted, _ := user["is_restricted"].(bool)
+	ultra, _ := user["is_ultra_restricted"].(bool)
+	info.Guest = restricted || ultra
+	info.External, _ = user["is_stranger"].(bool)
+	info.Bot, _ = user["is_bot"].(bool)
 	if profile, ok := user["profile"].(map[string]any); ok {
 		info.DisplayName, _ = profile["display_name"].(string)
 		if info.DisplayName == "" {

@@ -90,6 +90,10 @@ func (a *AgentsApp) formatHistory(ctx context.Context, tenantID uuid.UUID, event
 				who = names[*e.AuthorID]
 			}
 		}
+		if e.FromSlack() {
+			// Where it was said is ours to add, outside the person's words.
+			who += " (replying in the Slack thread)"
+		}
 		fmt.Fprintf(&b, "[%s] %s: ", e.CreatedAt.UTC().Format("2006-01-02 15:04 UTC"), who)
 		switch e.EventType {
 		case "comment":

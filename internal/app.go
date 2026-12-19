@@ -3,6 +3,7 @@ package internal
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"runtime/debug"
@@ -103,6 +104,13 @@ func (a *App) HandleSlackEvent(teamID string, rawEvent json.RawMessage, eventTyp
 	}
 	dmUserID = evt.SlackUserID
 
+	// Theirs or nobody's, and settled before the author gets a users row:
+	// writing in an agent's thread is not signing up to Kit.
+	if evt.AgentsOnly {
+		a.replyForAgents(ctx, tenant, eventType, evt)
+		return
+	}
+
 	// Get or create user — fetch display name + timezone from Slack on
 	// first contact. Timezone backfills lazily once: any existing row
 	// with timezone='' gets populated with what Slack reports here, and
@@ -152,7 +160,7 @@ func (a *App) HandleSlackEvent(teamID string, rawEvent json.RawMessage, eventTyp
 
 	// A reply in a thread where an agent has open work is a comment on
 	// that work, not a question for Kit.
-	if a.replyForAgents(ctx, tenant, user, eventType, evt) || evt.AgentsOnly {
+	if a.replyForAgents(ctx, tenant, eventType, evt) {
 		return
 	}
 
@@ -261,7 +269,9 @@ func (a *App) parseMessageEvent(ctx context.Context, tenantID uuid.UUID, rawEven
 			slog.Error("looking up session by thread", "error", err)
 			return nil, false
 		}
-		kitStarted := existing != nil && existing.BotInitiated
+		// An agent run's session is bot-initiated too, but it is not a
+		// conversation Kit started with anyone.
+		kitStarted := existing != nil && existing.BotInitiated && !a.agentRunSession(ctx, existing)
 		if !kitStarted && !a.agentsOwnThread(ctx, tenantID, &msg) {
 			return nil, false
 		}
@@ -282,6 +292,9 @@ func parseMentionEvent(rawEvent json.RawMessage) (*slackEvent, bool) {
 	var mention kitslack.AppMentionEvent
 	if err := json.Unmarshal(rawEvent, &mention); err != nil {
 		slog.Error("parsing app_mention event", "error", err)
+		return nil, false
+	}
+	if !mention.ShouldProcess() {
 		return nil, false
 	}
 	return &slackEvent{
@@ -428,6 +441,11 @@ func (a *App) resolveSession(ctx context.Context, client *kitslack.Client, tenan
 	session, err := models.FindSessionByThread(ctx, a.Pool, tenantID, channel, threadTS)
 	if err != nil {
 		return nil, fmt.Errorf("finding session: %w", err)
+	}
+	if a.agentRunSession(ctx, session) {
+		// Never continue an agent's run as a person, whatever thread its
+		// session got keyed to.
+		return nil, errors.New("thread belongs to an agent run, not a Kit conversation")
 	}
 	if session != nil {
 		return session, nil

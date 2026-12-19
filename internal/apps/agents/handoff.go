@@ -44,25 +44,13 @@ func (s *AgentService) usableAgents(ctx context.Context, c *services.Caller) ([]
 	if c == nil || c.TenantID == uuid.Nil {
 		return nil, nil
 	}
-	all, err := listAgents(ctx, s.pool, c.TenantID)
-	if err != nil {
-		return nil, err
+	if c.IsAdmin {
+		return listUsableAgents(ctx, s.pool, c.TenantID, nil)
 	}
-	var out []usableAgent
-	for _, a := range all {
-		if !a.Enabled {
-			continue
-		}
-		ids, names, err := agentRoles(ctx, s.pool, c.TenantID, a.UserID)
-		if err != nil {
-			return nil, err
-		}
-		shared := slices.ContainsFunc(ids, func(id uuid.UUID) bool { return slices.Contains(c.RoleIDs, id) })
-		if c.IsAdmin || shared {
-			out = append(out, usableAgent{Agent: a, RoleIDs: ids, RoleNames: names})
-		}
+	if len(c.RoleIDs) == 0 {
+		return nil, nil
 	}
-	return out, nil
+	return listUsableAgents(ctx, s.pool, c.TenantID, c.RoleIDs)
 }
 
 // Roster returns the agents c may hand work to, as name and a one-line
@@ -149,9 +137,14 @@ func (s *AgentService) Handoff(ctx context.Context, c *services.Caller, in Hando
 	if len(in.Tasks) > maxHandoffTasks {
 		return nil, fmt.Errorf("at most %d tasks in one handoff; ask the person to narrow it down", maxHandoffTasks)
 	}
+	// Everything that can be checked is checked before anything is
+	// created: a handoff refused half way leaves tasks already running.
 	for i, t := range in.Tasks {
 		if strings.TrimSpace(t.Title) == "" {
 			return nil, fmt.Errorf("task %d needs a title", i+1)
+		}
+		if t.Priority != "" && !task.ValidPriority(t.Priority) {
+			return nil, fmt.Errorf("task %d: priority %q is not one of %s", i+1, t.Priority, strings.Join(task.Priorities, ", "))
 		}
 	}
 	role, err := handoffRole(c, a, in.RoleName)
@@ -160,19 +153,39 @@ func (s *AgentService) Handoff(ctx context.Context, c *services.Caller, in Hando
 	}
 	res := &HandoffResult{Agent: a.Name, Role: role, InThread: in.Origin.Channel != "" && in.Origin.ThreadTS != ""}
 	for _, ht := range in.Tasks {
-		t, err := task.Service().Create(ctx, c, task.CreateInput{
+		t, err := createTask(ctx, c, task.CreateInput{
 			Title: strings.TrimSpace(ht.Title), Description: strings.TrimSpace(ht.Description),
 			Priority: ht.Priority, DueDate: ht.DueDate, RoleName: role, AssigneeUserID: &a.UserID,
 			OriginSlackChannel: in.Origin.Channel, OriginSlackThreadTS: in.Origin.ThreadTS,
 			OriginSlackMessageTS: in.Origin.MessageTS,
 		})
 		if err != nil {
-			return res, fmt.Errorf("handed %d of %d tasks to %s, then failed: %w",
-				len(res.Tasks), len(in.Tasks), a.Name, handoffTaskError(err, role))
+			return res, partialHandoff(res, len(in.Tasks), handoffTaskError(err, role))
 		}
 		res.Tasks = append(res.Tasks, t)
 	}
 	return res, nil
+}
+
+// createTask creates one handed-over task. A variable so a test can make
+// one fail part way through a handoff.
+var createTask = func(ctx context.Context, c *services.Caller, in task.CreateInput) (*task.Task, error) {
+	return task.Service().Create(ctx, c, in)
+}
+
+// partialHandoff is the error for a handoff that stopped part way. It
+// names the tasks that were created, which are already being worked, so
+// whoever retries hands over only the rest.
+func partialHandoff(res *HandoffResult, asked int, cause error) error {
+	if len(res.Tasks) == 0 {
+		return cause
+	}
+	var made []string
+	for _, t := range res.Tasks {
+		made = append(made, fmt.Sprintf("[%s] %s", t.ID, t.Title))
+	}
+	return fmt.Errorf("%w. %d of %d tasks were already created and %s is working them: %s. Do not hand those over again; retry only the rest",
+		cause, len(res.Tasks), asked, res.Agent, strings.Join(made, "; "))
 }
 
 // handoffTarget resolves the agent a caller named, among those they may
@@ -238,8 +251,6 @@ func handoffTaskError(err error, role string) error {
 		return fmt.Errorf("you are not in the %s role, so you can't create tasks there", role)
 	case errors.Is(err, task.ErrInvalidRole):
 		return fmt.Errorf("there is no role called %s", role)
-	case errors.Is(err, task.ErrInvalidPriority):
-		return errors.New("priority must be one of the task priorities (see create_task)")
 	}
 	return err
 }

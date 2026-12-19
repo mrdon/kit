@@ -19,9 +19,13 @@ import (
 type AgentRouter interface {
 	// OwnsThread reports whether a thread has open agent work in it.
 	OwnsThread(ctx context.Context, tenantID uuid.UUID, channel, threadTS string) bool
+	// OwnsSession reports whether a session is an agent run's transcript,
+	// which Kit's own loop must never continue.
+	OwnsSession(ctx context.Context, tenantID, sessionID uuid.UUID) bool
 	// ThreadReply offers a reply in a thread to the agents working there,
-	// and reports whether they took it (as a comment on their task).
-	ThreadReply(ctx context.Context, tenant *models.Tenant, user *models.User, channel, threadTS, text string) bool
+	// and reports whether they took it (as a comment on their task). It
+	// is given the author's Slack id, not a user: it must not create one.
+	ThreadReply(ctx context.Context, tenant *models.Tenant, slackUserID, channel, threadTS, messageTS, text string) bool
 	// Direct narrows a run to a handoff when its message is addressed to
 	// an agent by name, and returns the context to make the run under.
 	Direct(ctx context.Context, in *agent.RunInput) (context.Context, bool)
@@ -60,15 +64,21 @@ func (a *App) agentsOwnThread(ctx context.Context, tenantID uuid.UUID, msg *kits
 // replyForAgents hands a plain reply in a thread to the agents working
 // there, and reports whether they took it. Only a message event qualifies:
 // an app_mention is someone talking to Kit.
-func (a *App) replyForAgents(ctx context.Context, tenant *models.Tenant, user *models.User, eventType string, evt *slackEvent) bool {
+func (a *App) replyForAgents(ctx context.Context, tenant *models.Tenant, eventType string, evt *slackEvent) bool {
 	if a.Agents == nil || eventType != "message" || evt.ThreadTS == evt.TriggerTS || mentionsSomeone(evt.Text) {
 		return false
 	}
-	if !a.Agents.ThreadReply(ctx, tenant, user, evt.Channel, evt.ThreadTS, evt.Text) {
+	if !a.Agents.ThreadReply(ctx, tenant, evt.SlackUserID, evt.Channel, evt.ThreadTS, evt.TriggerTS, evt.Text) {
 		return false
 	}
-	slog.Info("slack thread reply routed to agent tasks", "tenant_id", tenant.ID, "user_id", user.ID)
+	slog.Info("slack thread reply routed to agent tasks", "tenant_id", tenant.ID)
 	return true
+}
+
+// agentRunSession reports whether a session is an agent run's transcript
+// rather than a conversation with Kit.
+func (a *App) agentRunSession(ctx context.Context, s *models.Session) bool {
+	return a.Agents != nil && s != nil && a.Agents.OwnsSession(ctx, s.TenantID, s.ID)
 }
 
 // directToAgent narrows in to a handoff when the message is addressed to

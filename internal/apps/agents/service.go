@@ -81,6 +81,7 @@ type CreateInput struct {
 	Description    string
 	Model          string
 	IconEmoji      string
+	HomeChannel    string
 	MaxTurnsPerRun int
 	MaxRunsPerTask int
 	DailyBudgetUSD *float64
@@ -92,6 +93,7 @@ type UpdateInput struct {
 	Description    *string
 	Model          *string
 	IconEmoji      *string
+	HomeChannel    *string
 	Enabled        *bool
 	MaxTurnsPerRun *int
 	MaxRunsPerTask *int
@@ -118,6 +120,7 @@ func (s *AgentService) Create(ctx context.Context, c *services.Caller, in Create
 		Description:    strings.TrimSpace(in.Description),
 		DefaultModel:   in.Model,
 		IconEmoji:      strings.TrimSpace(in.IconEmoji),
+		HomeChannel:    strings.TrimSpace(in.HomeChannel),
 		Enabled:        true,
 		MaxTurnsPerRun: in.MaxTurnsPerRun,
 		MaxRunsPerTask: in.MaxRunsPerTask,
@@ -139,6 +142,9 @@ func (s *AgentService) Create(ctx context.Context, c *services.Caller, in Create
 	if err := validateAgent(a); err != nil {
 		return nil, err
 	}
+	if err := s.checkName(ctx, c.TenantID, a.Name); err != nil {
+		return nil, err
+	}
 	tenant, err := models.GetTenantByID(ctx, s.pool, c.TenantID)
 	if err != nil || tenant == nil {
 		return nil, fmt.Errorf("loading tenant: %w", errors.Join(err, services.ErrNotFound))
@@ -156,10 +162,15 @@ func (s *AgentService) Update(ctx context.Context, c *services.Caller, ref strin
 	if err != nil {
 		return nil, err
 	}
-	wasEnabled := a.Enabled
+	wasEnabled, oldName := a.Enabled, a.Name
 	applyUpdate(a, in)
 	if err := validateAgent(a); err != nil {
 		return nil, err
+	}
+	if !strings.EqualFold(a.Name, oldName) {
+		if err := s.checkName(ctx, c.TenantID, a.Name); err != nil {
+			return nil, err
+		}
 	}
 	if err := s.inTx(ctx, func(tx pgx.Tx) error { return updateAgent(ctx, tx, a) }); err != nil {
 		return nil, nameTakenOr(err)
@@ -187,6 +198,9 @@ func applyUpdate(a *Agent, in UpdateInput) {
 	if in.IconEmoji != nil {
 		a.IconEmoji = strings.TrimSpace(*in.IconEmoji)
 	}
+	if in.HomeChannel != nil {
+		a.HomeChannel = strings.TrimSpace(*in.HomeChannel)
+	}
 	if in.Enabled != nil {
 		a.Enabled = *in.Enabled
 	}
@@ -209,6 +223,8 @@ func validateAgent(a *Agent) error {
 		return errors.New("an agent needs a name")
 	case len(a.Name) > maxNameLen:
 		return fmt.Errorf("agent name is too long (max %d characters)", maxNameLen)
+	case a.HomeChannel != "" && !slackChannelID.MatchString(a.HomeChannel):
+		return errors.New("home_channel must be a Slack channel ID such as C0123ABCD (not a #name); pass an empty string for none")
 	case len(a.Description) > maxDescriptionLen:
 		return fmt.Errorf("description is too long (max %d characters)", maxDescriptionLen)
 	case a.MaxTurnsPerRun < 1 || a.MaxTurnsPerRun > maxTurnsCeiling:

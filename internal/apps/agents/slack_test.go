@@ -36,12 +36,20 @@ func (w *world) askedInSlack(title string, agentID uuid.UUID) *task.Task {
 
 // threadReply delivers a plain reply in the asked thread from a person:
 // a message event, with nobody mentioned.
-func (w *world) threadReply(from uuid.UUID, text string) {
+func (w *world) threadReply(from uuid.UUID, text string) (ts string) {
 	w.t.Helper()
+	return w.threadReplyAs(w.slackID(from), text)
+}
+
+// threadReplyAs is threadReply for any Slack user id, known to Kit or not.
+func (w *world) threadReplyAs(slackUserID, text string) (ts string) {
+	w.t.Helper()
+	ts = "1700000500." + uuid.NewString()[:6]
 	w.slackApp().HandleSlackEvent(w.tenant.SlackTeamID, slackEventJSON(w.t, map[string]string{
-		"type": "message", "channel_type": "channel", "user": w.slackID(from),
-		"channel": askedChannel, "thread_ts": askedTS, "ts": "1700000500." + uuid.NewString()[:6], "text": text,
+		"type": "message", "channel_type": "channel", "user": slackUserID,
+		"channel": askedChannel, "thread_ts": askedTS, "ts": ts, "text": text,
 	}), "message")
+	return ts
 }
 
 // saidBy is what a person wrote on a task, leaving out the "Created task"
@@ -72,13 +80,21 @@ func TestSlack_BlockedWarnsThenAThreadReplyCommentsAndWakesWithNoModelCall(t *te
 	// Maya answers in the thread. Nobody is mentioned, so this is a plain
 	// message event.
 	before := len(w.llm.calls())
-	w.threadReply(w.maya.UserID, "Trivia is on Thursday.")
+	replyTS := w.threadReply(w.maya.UserID, "Trivia is on Thursday.")
 	if n := len(w.llm.calls()) - before; n != 0 {
 		t.Fatalf("routing the reply made %d model call(s), want none", n)
 	}
 	_, events := w.taskNow(tk.ID)
+	// Her words exactly: where they were said is kept beside the comment.
 	if c := saidBy(events, w.maya.UserID); !slices.Equal(c, []string{"Trivia is on Thursday."}) {
-		t.Fatalf("Maya's comments on the task = %q, want her reply", c)
+		t.Fatalf("Maya's comments on the task = %q, want her reply and nothing added to it", c)
+	}
+	if last := events[len(events)-1]; !last.FromSlack() || last.NewValue != task.SlackSource(askedChannel, replyTS) {
+		t.Errorf("the comment should record the Slack reply it came from, got source %q", last.NewValue)
+	}
+	// She can see it landed.
+	if log := api.reactionLog(askedChannel, replyTS); !slices.Equal(log, []string{"+" + reactionTaken}) {
+		t.Errorf("reactions on the reply = %v, want the taken mark", log)
 	}
 	runs := w.runs()
 	if len(runs) != 2 || runs[1].Status != StatusQueued || runs[1].Trigger != TriggerComment {
@@ -90,6 +106,10 @@ func TestSlack_BlockedWarnsThenAThreadReplyCommentsAndWakesWithNoModelCall(t *te
 
 	w.llm.script(callTool(toolFinishTaskRun, finish(OutcomeDone, "Posted for Thursday.")))
 	w.runDue()
+	calls := w.llm.calls()
+	if shown := requestText(t, calls[len(calls)-1]); !strings.Contains(shown, "Maya Marketing (replying in the Slack thread): Trivia is on Thursday.") {
+		t.Error("the woken run should be shown the reply, marked as said in the Slack thread")
+	}
 	if got, _ := w.taskNow(tk.ID); got.Status != "done" {
 		t.Fatalf("task = %s, want done", got.Status)
 	}
@@ -230,51 +250,72 @@ func TestSlack_RunStillRepliesWhenTheWorkspaceLacksThePersonaScope(t *testing.T)
 	}
 }
 
-// A task nobody asked for in Slack has no thread. If the role that owns
-// it has a Slack channel, the run replies there: its first post starts a
-// thread, which becomes the task's, so later runs and human replies meet
-// in it.
-func TestSlack_RunWithNoThreadStartsOneInItsRolesChannel(t *testing.T) {
+// A task nobody asked for in Slack has no thread. If an admin gave the
+// agent a home channel, the run replies there: its first post starts a
+// thread, which becomes the task's at once, so later runs and human
+// replies meet in it. The run's session is never keyed to that thread.
+func TestSlack_RunWithNoThreadStartsOneInItsHomeChannel(t *testing.T) {
 	w := newWorld(t)
 	api := w.useFakeSlack()
 	a := w.agent("Copywriter")
-	w.roleChannel(roleMarketing, "C0TEAM")
+	w.homeChannel(a, "C0HOME")
 	tk := w.assign("Draft the newsletter", a.UserID)
 
+	// While the run is still working, right after its first post: the
+	// thread is already the task's, and no session answers to it.
+	var midRun struct {
+		checked     bool
+		taskThread  string
+		sessionKeys bool
+	}
 	w.llm.script(
 		callTool(toolReplyInThread, map[string]any{"text": "Starting on the newsletter."}),
 		callTool(toolFinishTaskRun, finish(OutcomeBlocked, "Which stories go in?")),
 	)
+	w.llm.onCall = func(n int) {
+		if n != 2 {
+			return
+		}
+		got, _ := w.taskNow(tk.ID)
+		midRun.checked, midRun.taskThread = true, got.OriginSlackThreadTS
+		midRun.sessionKeys, _ = w.sessionByThread("C0HOME", got.OriginSlackThreadTS)
+	}
 	w.runDue()
+	w.llm.onCall = nil
 
 	first := w.llm.calls()[0]
 	if !slices.Contains(offered(first), toolReplyInThread) {
-		t.Fatal("a run whose role has a channel should be offered reply_in_thread")
+		t.Fatal("a run whose agent has a home channel should be offered reply_in_thread")
 	}
-	if !strings.Contains(requestText(t, first), "your team's Slack channel") {
-		t.Error("the run should be told its reply goes to the team channel, not to a thread it was asked in")
+	if !strings.Contains(requestText(t, first), "your home Slack channel") {
+		t.Error("the run should be told its reply goes to its home channel, not to a thread it was asked in")
 	}
 	posts := api.postsAs("Copywriter")
-	if len(posts) != 1 || posts[0].str("channel") != "C0TEAM" || posts[0].str("thread_ts") != "" {
-		t.Fatalf("first reply = %+v, want a new top-level post in the role's channel", posts)
+	if len(posts) != 1 || posts[0].str("channel") != "C0HOME" || posts[0].str("thread_ts") != "" {
+		t.Fatalf("first reply = %+v, want a new top-level post in the home channel", posts)
 	}
 	started := posts[0].ts
+	if !midRun.checked || midRun.taskThread != started {
+		t.Errorf("mid-run, the task's thread = %q, want it recorded as soon as the post went out (%s)", midRun.taskThread, started)
+	}
+	if midRun.sessionKeys {
+		t.Error("mid-run, a session is keyed to the agent's Slack thread: Kit's loop could be run inside it")
+	}
 	got, _ := w.taskNow(tk.ID)
-	if got.OriginSlackChannel != "C0TEAM" || got.OriginSlackThreadTS != started {
+	if got.OriginSlackChannel != "C0HOME" || got.OriginSlackThreadTS != started {
 		t.Fatalf("task thread = %s/%s, want the thread the run started (%s)", got.OriginSlackChannel, got.OriginSlackThreadTS, started)
 	}
 	if got.OriginSlackMessageTS != "" {
 		t.Errorf("origin message = %q: nobody asked in Slack, so there is nothing to react to", got.OriginSlackMessageTS)
 	}
-	// Kit's own loop must not find the agent's session behind that thread.
-	if s, err := w.sessionByThread("C0TEAM", started); err != nil || s {
-		t.Errorf("the run's session is still bound to the Slack thread (err %v)", err)
+	if bound, err := w.sessionByThread("C0HOME", started); err != nil || bound {
+		t.Errorf("a session is keyed to the agent's Slack thread after the run (err %v)", err)
 	}
 
 	// Maya answers in that thread; the next run replies in it too.
 	w.slackApp().HandleSlackEvent(w.tenant.SlackTeamID, slackEventJSON(t, map[string]string{
 		"type": "message", "channel_type": "channel", "user": w.slackID(w.maya.UserID),
-		"channel": "C0TEAM", "thread_ts": started, "ts": "1700000600.000001", "text": "The trivia recap and the new menu.",
+		"channel": "C0HOME", "thread_ts": started, "ts": "1700000600.000001", "text": "The trivia recap and the new menu.",
 	}), "message")
 	_, events := w.taskNow(tk.ID)
 	if c := saidBy(events, w.maya.UserID); !slices.Equal(c, []string{"The trivia recap and the new menu."}) {
@@ -286,12 +327,72 @@ func TestSlack_RunWithNoThreadStartsOneInItsRolesChannel(t *testing.T) {
 	)
 	w.runDue()
 	posts = api.postsAs("Copywriter")
-	if len(posts) != 2 || posts[1].str("channel") != "C0TEAM" || posts[1].str("thread_ts") != started {
+	if len(posts) != 2 || posts[1].str("channel") != "C0HOME" || posts[1].str("thread_ts") != started {
 		t.Fatalf("second run's reply = %+v, want it in the thread the first run started", posts)
 	}
 }
 
-// roleChannel sets up a Slack channel for a role, as configure_slack_channel does.
+// With no thread and no home channel an agent says nothing in Slack, even
+// when the task's role has Slack channels set up: those are the channels
+// the role may search through Kit, which can be #general, and say nothing
+// about who should see the agent's work.
+func TestSlack_RunWithNoThreadAndNoHomeChannelStaysOutOfSlack(t *testing.T) {
+	w := newWorld(t)
+	api := w.useFakeSlack()
+	a := w.agent("Copywriter")
+	w.roleChannel(roleMarketing, "C0GENERAL")
+	tk := w.assign("Draft the newsletter", a.UserID)
+
+	w.llm.script(
+		callTool(toolReplyInThread, map[string]any{"text": "Posting this where I should not."}),
+		callTool(toolFinishTaskRun, finish(OutcomeDone, "Drafted; the draft is in this comment.")),
+	)
+	w.runDue()
+
+	if slices.Contains(offered(w.llm.calls()[0]), toolReplyInThread) {
+		t.Error("a run with nowhere of its own to reply should not be offered reply_in_thread")
+	}
+	if posts := api.posts(); len(posts) != 0 {
+		t.Errorf("the run posted in Slack: %+v", posts)
+	}
+	got, events := w.taskNow(tk.ID)
+	if got.OriginSlackChannel != "" || got.Status != "done" {
+		t.Errorf("task = %s with thread channel %q, want done and no Slack thread", got.Status, got.OriginSlackChannel)
+	}
+	if c := commentsBy(events, a.UserID); len(c) != 1 {
+		t.Errorf("the agent's work should be on the task as its summary, got %q", c)
+	}
+}
+
+// The home channel is an admin's explicit choice and has to be a channel.
+func TestHomeChannel_SetByAdminOnBothSurfacesAndValidated(t *testing.T) {
+	w := newWorld(t)
+	out := w.mustMCP(w.admin, "create_agent", map[string]any{
+		"name": "Copywriter", "description": "Write promo copy.", "home_channel": "C0HOME",
+	})
+	if !strings.Contains(out, "Home channel: C0HOME") {
+		t.Errorf("create_agent should show the home channel: %s", out)
+	}
+	for _, bad := range []string{"#marketing", "marketing", "D0DIRECT", "U0PERSON"} {
+		if out, isErr := w.mcp(w.admin, "update_agent", map[string]any{"agent": "Copywriter", "home_channel": bad}); !isErr {
+			t.Errorf("home_channel %q should be refused, got: %s", bad, out)
+		}
+	}
+	// The same field from Kit's own loop; an empty string clears it.
+	loop, err := w.loopTool(w.admin, "update_agent", map[string]any{"agent": "Copywriter", "home_channel": ""})
+	if err != nil || !strings.Contains(loop, "Home channel: none") {
+		t.Errorf("clearing the home channel from the loop: err %v, out %s", err, loop)
+	}
+	if d, _ := w.svc.Get(w.ctx, w.admin, "Copywriter"); d.HomeChannel != "" {
+		t.Errorf("home channel = %q after clearing", d.HomeChannel)
+	}
+	if out, isErr := w.mcp(w.maya, "update_agent", map[string]any{"agent": "Copywriter", "home_channel": "C0HOME"}); !isErr {
+		t.Errorf("a non-admin set a home channel: %s", out)
+	}
+}
+
+// roleChannel sets up a Slack channel for a role to search, as
+// configure_slack_channel does.
 func (w *world) roleChannel(role, channelID string) {
 	w.t.Helper()
 	// A task in the role makes sure its scope row exists.

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -45,6 +46,9 @@ type fakeSlack struct {
 	// refuse, when set, returns the Slack error code to answer a call
 	// with, or "" to accept it.
 	refuse func(c slackCall) string
+	// people overrides what users.info says about a Slack user id; anyone
+	// not listed is an ordinary full member.
+	people map[string]map[string]any
 }
 
 func newFakeSlack(t *testing.T) *fakeSlack {
@@ -77,9 +81,15 @@ func (f *fakeSlack) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"ok": true, "ts": call.ts, "channel": call.str("channel"),
-	})
+	resp := map[string]any{"ok": true, "ts": call.ts, "channel": call.str("channel")}
+	if call.method == "users.info" {
+		user := map[string]any{"id": call.str("user")}
+		f.mu.Lock()
+		maps.Copy(user, f.people[call.str("user")])
+		f.mu.Unlock()
+		resp["user"] = user
+	}
+	_ = json.NewEncoder(w).Encode(resp)
 }
 
 func (f *fakeSlack) all() []slackCall {
@@ -206,6 +216,14 @@ func slackEventJSON(t *testing.T, fields map[string]string) json.RawMessage {
 		t.Fatalf("encoding event: %v", err)
 	}
 	return b
+}
+
+// homeChannel gives an agent a home channel, as an admin would.
+func (w *world) homeChannel(a *AgentDetail, channel string) {
+	w.t.Helper()
+	if _, err := w.svc.Update(w.ctx, w.admin, a.Name, UpdateInput{HomeChannel: &channel}); err != nil {
+		w.t.Fatalf("setting home channel: %v", err)
+	}
 }
 
 // persona gives an agent an icon, as an admin would.

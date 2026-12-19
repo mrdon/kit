@@ -266,8 +266,8 @@ func (s *AgentService) checkLimits(ctx context.Context, tx pgx.Tx, tenant *model
 
 // runJobConfig is what an agent_task job carries besides its policy.
 // OriginChannel and OriginThread are where the run replies (replyTarget):
-// the thread the task was asked in, or the role's channel with no thread
-// yet.
+// the thread the task was asked in, or the agent's home channel with no
+// thread yet.
 type runJobConfig struct {
 	RunID         uuid.UUID  `json:"run_id"`
 	TaskID        *uuid.UUID `json:"task_id,omitempty"`
@@ -285,7 +285,7 @@ const (
 func (c runJobConfig) canReply() bool { return c.OriginChannel != "" }
 
 // replyTarget is where this stretch of the run replies. The thread a run
-// started in its role's channel is on the task by the time a later stretch
+// started in its home channel is on the task by the time a later stretch
 // runs; the job's config, written when the run was queued, still has none.
 func (c runJobConfig) replyTarget(t *task.Task) replyTarget {
 	r := replyTarget{Channel: c.OriginChannel, ThreadTS: c.OriginThread}
@@ -314,10 +314,7 @@ func (s *AgentService) insertRunJob(ctx context.Context, tx pgx.Tx, tenant *mode
 	if err != nil {
 		return nil, err
 	}
-	reply, err := replyTargetFor(ctx, tx, t)
-	if err != nil {
-		return nil, err
-	}
+	reply := replyTargetFor(a, t)
 	runCfg := runJobConfig{
 		RunID: runID, TaskID: &t.ID,
 		OriginChannel: reply.Channel, OriginThread: reply.ThreadTS,

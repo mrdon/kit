@@ -246,8 +246,8 @@ func TestSweep_FailsRunsLeftRunningByAKilledProcess(t *testing.T) {
 	if err != nil || n != 1 {
 		t.Fatalf("FailStuckRuns = %d, %v; want exactly the stuck one", n, err)
 	}
-	if StuckRunAfter != time.Hour {
-		t.Errorf("StuckRunAfter = %s, want an hour", StuckRunAfter)
+	if StuckRunAfter != 15*time.Minute {
+		t.Errorf("StuckRunAfter = %s, want 15 minutes", StuckRunAfter)
 	}
 
 	after, _ := getRun(w.ctx, w.pool, w.tenant.ID, byTask[stuck.ID.String()].ID)

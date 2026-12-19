@@ -202,6 +202,13 @@ func (a *Agent) Run(ctx context.Context, in RunInput) error {
 // RunWithResult is Run for callers that need to know how the loop ended.
 func (a *Agent) RunWithResult(ctx context.Context, in RunInput) (RunResult, error) {
 	start := time.Now()
+	if in.Job == nil {
+		// Someone is waiting on this run (a Slack message, a console or
+		// card chat). A rate-limited model call may retry for a few
+		// seconds, not for minutes: past that, say so. Jobs and agent
+		// runs keep the client's longer limits.
+		ctx = anthropic.WithRetryBudget(ctx, anthropic.InteractiveRetryBudget)
+	}
 	st := a.prepareRun(ctx, &in)
 	if st.status != nil {
 		defer st.status.cleanup(ctx)

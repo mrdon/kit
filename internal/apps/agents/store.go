@@ -30,9 +30,12 @@ type Agent struct {
 	// Name is users.display_name, unique among the tenant's agents.
 	Name string
 	// Description is the charter: what the agent is for and how it works.
-	Description    string
-	DefaultModel   string
-	IconEmoji      string
+	Description  string
+	DefaultModel string
+	IconEmoji    string
+	// HomeChannel is the Slack channel ID the agent may post in when its
+	// task has no thread of its own. Empty: nowhere.
+	HomeChannel    string
 	Enabled        bool
 	MaxTurnsPerRun int
 	MaxRunsPerTask int
@@ -46,7 +49,7 @@ type Agent struct {
 
 const agentColumns = `p.tenant_id, p.user_id, COALESCE(u.display_name, ''), p.description,
 	p.default_model, p.icon_emoji, p.enabled, p.max_turns_per_run, p.max_runs_per_task,
-	p.daily_budget_usd::float8, p.created_by, p.deleted_at, p.created_at, p.updated_at, u.slack_user_id`
+	p.daily_budget_usd::float8, p.created_by, p.deleted_at, p.created_at, p.updated_at, u.slack_user_id, p.home_channel`
 
 const agentFrom = ` FROM agent_profiles p JOIN users u ON u.id = p.user_id AND u.tenant_id = p.tenant_id `
 
@@ -54,7 +57,7 @@ func scanAgent(row pgx.Row) (*Agent, error) {
 	a := &Agent{}
 	err := row.Scan(&a.TenantID, &a.UserID, &a.Name, &a.Description, &a.DefaultModel,
 		&a.IconEmoji, &a.Enabled, &a.MaxTurnsPerRun, &a.MaxRunsPerTask, &a.DailyBudgetUSD,
-		&a.CreatedBy, &a.DeletedAt, &a.CreatedAt, &a.UpdatedAt, &a.SlackUserID)
+		&a.CreatedBy, &a.DeletedAt, &a.CreatedAt, &a.UpdatedAt, &a.SlackUserID, &a.HomeChannel)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil //nolint:nilnil // not found is not an error
 	}
@@ -115,10 +118,10 @@ func insertAgent(ctx context.Context, tx pgx.Tx, a *Agent, timezone string) erro
 	}
 	_, err = tx.Exec(ctx, `
 		INSERT INTO agent_profiles (tenant_id, user_id, description, default_model, icon_emoji,
-			enabled, max_turns_per_run, max_runs_per_task, daily_budget_usd, created_by)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+			enabled, max_turns_per_run, max_runs_per_task, daily_budget_usd, created_by, home_channel)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
 		a.TenantID, a.UserID, a.Description, a.DefaultModel, a.IconEmoji, a.Enabled,
-		a.MaxTurnsPerRun, a.MaxRunsPerTask, a.DailyBudgetUSD, a.CreatedBy)
+		a.MaxTurnsPerRun, a.MaxRunsPerTask, a.DailyBudgetUSD, a.CreatedBy, a.HomeChannel)
 	if err != nil {
 		return fmt.Errorf("creating agent profile: %w", err)
 	}
@@ -136,10 +139,10 @@ func updateAgent(ctx context.Context, tx pgx.Tx, a *Agent) error {
 	_, err = tx.Exec(ctx, `
 		UPDATE agent_profiles SET description = $3, default_model = $4, icon_emoji = $5,
 			enabled = $6, max_turns_per_run = $7, max_runs_per_task = $8,
-			daily_budget_usd = $9, updated_at = now()
+			daily_budget_usd = $9, home_channel = $10, updated_at = now()
 		WHERE tenant_id = $1 AND user_id = $2 AND deleted_at IS NULL`,
 		a.TenantID, a.UserID, a.Description, a.DefaultModel, a.IconEmoji, a.Enabled,
-		a.MaxTurnsPerRun, a.MaxRunsPerTask, a.DailyBudgetUSD)
+		a.MaxTurnsPerRun, a.MaxRunsPerTask, a.DailyBudgetUSD, a.HomeChannel)
 	if err != nil {
 		return fmt.Errorf("updating agent profile: %w", err)
 	}
@@ -241,4 +244,39 @@ func agentRoles(ctx context.Context, q querier, tenantID, agentID uuid.UUID) (id
 		names = append(names, name)
 	}
 	return ids, names, rows.Err()
+}
+
+// listUsableAgents returns the tenant's enabled agents with the roles each
+// was explicitly given, in one query: it runs every time Kit's loop builds
+// its tools for a person. roleIDs nil means every enabled agent (an
+// admin); otherwise only agents holding at least one of those roles.
+func listUsableAgents(ctx context.Context, q querier, tenantID uuid.UUID, roleIDs []uuid.UUID) ([]usableAgent, error) {
+	rows, err := q.Query(ctx, `
+		SELECT `+agentColumns+`,
+			COALESCE(array_agg(r.id ORDER BY r.name) FILTER (WHERE r.id IS NOT NULL), '{}'),
+			COALESCE(array_agg(r.name ORDER BY r.name) FILTER (WHERE r.id IS NOT NULL), '{}')
+		`+agentFrom+`
+		LEFT JOIN user_roles ur ON ur.user_id = p.user_id AND ur.tenant_id = p.tenant_id
+		LEFT JOIN roles r ON r.id = ur.role_id AND r.tenant_id = p.tenant_id
+		WHERE p.tenant_id = $1 AND p.deleted_at IS NULL AND p.enabled
+		GROUP BY p.tenant_id, p.user_id, u.id
+		HAVING $2::uuid[] IS NULL OR bool_or(ur.role_id = ANY($2))
+		ORDER BY lower(u.display_name)`, tenantID, roleIDs)
+	if err != nil {
+		return nil, fmt.Errorf("listing usable agents: %w", err)
+	}
+	defer rows.Close()
+	var out []usableAgent
+	for rows.Next() {
+		var a usableAgent
+		err := rows.Scan(&a.TenantID, &a.UserID, &a.Name, &a.Description, &a.DefaultModel,
+			&a.IconEmoji, &a.Enabled, &a.MaxTurnsPerRun, &a.MaxRunsPerTask, &a.DailyBudgetUSD,
+			&a.CreatedBy, &a.DeletedAt, &a.CreatedAt, &a.UpdatedAt, &a.SlackUserID, &a.HomeChannel,
+			&a.RoleIDs, &a.RoleNames)
+		if err != nil {
+			return nil, fmt.Errorf("scanning usable agent: %w", err)
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
 }

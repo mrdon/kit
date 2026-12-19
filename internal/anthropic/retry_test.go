@@ -3,6 +3,7 @@ package anthropic
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -127,16 +128,52 @@ func TestCreateMessage_DoesNotRetryOtherErrorsOrLongWaits(t *testing.T) {
 	}
 }
 
+// A wait that is cut short by the context reports the context's error,
+// not the 429 that started the wait.
 func TestCreateMessage_StopsWaitingWhenContextEnds(t *testing.T) {
 	c, calls := apiStub(t, "30", http.StatusTooManyRequests)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	_, err := c.CreateMessage(ctx, &Request{Model: "m", MaxTokens: 1})
-	if err == nil {
-		t.Fatal("want an error from a cancelled context")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
 	}
 	if calls.Load() > 1 {
 		t.Errorf("API calls = %d, want at most 1", calls.Load())
+	}
+}
+
+// With a person waiting, the waits together stay inside the budget the
+// caller put on the context, and the 429 comes back once they would not.
+func TestCreateMessage_RetryBudgetCapsTheTotalWait(t *testing.T) {
+	waits := fakeSleep(t)
+	c, calls := apiStub(t, "4", http.StatusTooManyRequests, http.StatusTooManyRequests, http.StatusTooManyRequests)
+	ctx := WithRetryBudget(context.Background(), InteractiveRetryBudget)
+
+	_, err := c.CreateMessage(ctx, &Request{Model: "m", MaxTokens: 1})
+	if !IsRateLimit(err) {
+		t.Fatalf("err = %v, want the rate limit once the budget is spent", err)
+	}
+	// 4s + 4s fit in 10s; a third 4s would not.
+	if len(*waits) != 2 || calls.Load() != 3 {
+		t.Errorf("waits = %v over %d calls, want two 4s waits and three calls", *waits, calls.Load())
+	}
+
+	// One wait longer than the whole budget is not started at all.
+	waits = fakeSleep(t)
+	c, calls = apiStub(t, "30", http.StatusTooManyRequests)
+	if _, err := c.CreateMessage(ctx, &Request{Model: "m", MaxTokens: 1}); !IsRateLimit(err) {
+		t.Fatalf("err = %v, want the rate limit", err)
+	}
+	if len(*waits) != 0 || calls.Load() != 1 {
+		t.Errorf("waits = %v over %d calls, want no wait and one call", *waits, calls.Load())
+	}
+
+	// Without a budget the same 30s is worth waiting for.
+	waits = fakeSleep(t)
+	c, _ = apiStub(t, "30", http.StatusTooManyRequests)
+	if _, err := ask(c); err != nil || len(*waits) != 1 {
+		t.Errorf("unbudgeted call: err %v, waits %v; want one 30s wait and success", err, *waits)
 	}
 }
 
@@ -156,8 +193,8 @@ func TestRetryAfterHeader(t *testing.T) {
 		if v != "" {
 			h.Set("Retry-After", v)
 		}
-		if got := retryAfter(h, now); got != want {
-			t.Errorf("retryAfter(%q) = %v, want %v", v, got, want)
+		if got := ParseRetryAfter(h, now); got != want {
+			t.Errorf("ParseRetryAfter(%q) = %v, want %v", v, got, want)
 		}
 	}
 }

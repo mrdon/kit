@@ -13,11 +13,14 @@ import (
 
 // AgentView is a named agent as the admin tools show it.
 type AgentView struct {
-	ID             string
-	Name           string
-	Description    string
-	Model          string
-	IconEmoji      string
+	ID          string
+	Name        string
+	Description string
+	Model       string
+	IconEmoji   string
+	// HomeChannel is the Slack channel it may post in outside the thread
+	// a task was asked in; empty for none.
+	HomeChannel    string
 	Enabled        bool
 	MaxTurnsPerRun int
 	MaxRunsPerTask int
@@ -86,6 +89,11 @@ func FormatAgentDetail(a AgentView) string {
 	fmt.Fprintf(&b, "Model: %s\n", a.Model)
 	if a.IconEmoji != "" {
 		fmt.Fprintf(&b, "Icon: %s\n", a.IconEmoji)
+	}
+	if a.HomeChannel != "" {
+		fmt.Fprintf(&b, "Home channel: %s (where it posts when a task was not asked for in a Slack thread)\n", a.HomeChannel)
+	} else {
+		b.WriteString("Home channel: none (it posts in Slack only in the thread a task was asked in)\n")
 	}
 	fmt.Fprintf(&b, "Limits: %d turns per run, %d runs per task, $%.2f per day\n",
 		a.MaxTurnsPerRun, a.MaxRunsPerTask, a.DailyBudgetUSD)

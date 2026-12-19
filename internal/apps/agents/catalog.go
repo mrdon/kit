@@ -27,7 +27,7 @@ const (
 //
 // reply_in_thread is internal because in an agent run it can only post
 // where the run path points it: the thread the task was asked in, or
-// failing that the Slack channel an admin set up for the task's role
+// failing that the home channel an admin set on the agent
 // (replyTargetFor). The run path enables it only when there is such a
 // place. It is never granted: see EffectiveTools.
 var registryOnlyEffects = map[string]services.ToolEffect{

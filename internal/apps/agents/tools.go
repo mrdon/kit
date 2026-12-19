@@ -164,6 +164,7 @@ func (s *AgentService) toolCreate(ctx context.Context, c *services.Caller, args 
 		Description:    args.str("description"),
 		Model:          args.str("model"),
 		IconEmoji:      args.str("icon_emoji"),
+		HomeChannel:    args.str("home_channel"),
 		MaxTurnsPerRun: args.intOr("max_turns_per_run", 0),
 		MaxRunsPerTask: args.intOr("max_runs_per_task", 0),
 		DailyBudgetUSD: args.num("daily_budget_usd"),
@@ -180,6 +181,7 @@ func (s *AgentService) toolUpdate(ctx context.Context, c *services.Caller, args 
 		Description:    args.strPtr("description"),
 		Model:          args.strPtr("model"),
 		IconEmoji:      args.strPtr("icon_emoji"),
+		HomeChannel:    args.strPtr("home_channel"),
 		Enabled:        args.boolPtr("enabled"),
 		MaxTurnsPerRun: args.intPtr("max_turns_per_run"),
 		MaxRunsPerTask: args.intPtr("max_runs_per_task"),
@@ -340,7 +342,7 @@ func (s *AgentService) GetRun(ctx context.Context, c *services.Caller, runID uui
 func agentView(d *AgentDetail) services.AgentView {
 	return services.AgentView{
 		ID: d.UserID.String(), Name: d.Name, Description: d.Description,
-		Model: d.DefaultModel, IconEmoji: d.IconEmoji, Enabled: d.Enabled,
+		Model: d.DefaultModel, IconEmoji: d.IconEmoji, HomeChannel: d.HomeChannel, Enabled: d.Enabled,
 		MaxTurnsPerRun: d.MaxTurnsPerRun, MaxRunsPerTask: d.MaxRunsPerTask,
 		DailyBudgetUSD: d.DailyBudgetUSD, Roles: d.Roles, Tools: d.Granted,
 		NeedsApproval: d.NeedsApproval,

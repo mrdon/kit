@@ -277,7 +277,7 @@ func (c *Client) createMessageOnce(ctx context.Context, req *Request) (*Response
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, &APIError{StatusCode: resp.StatusCode, Body: string(respBody), RetryAfter: retryAfter(resp.Header, time.Now())}
+		return nil, &APIError{StatusCode: resp.StatusCode, Body: string(respBody), RetryAfter: ParseRetryAfter(resp.Header, time.Now())}
 	}
 
 	var result Response

@@ -53,6 +53,10 @@ type scriptedLLM struct {
 	// calls arrive in no fixed order. It returns false to fall back to the
 	// queue.
 	route func(req anthropic.Request) (anthropic.Response, bool)
+	// refuse, when set, can answer a request with an API error instead:
+	// it returns the HTTP status (0 to answer normally) and the
+	// retry-after header to send with it.
+	refuse func(req anthropic.Request) (status int, retryAfter string)
 }
 
 func newScriptedLLM(t *testing.T) *scriptedLLM {
@@ -80,8 +84,18 @@ func (l *scriptedLLM) serve(w http.ResponseWriter, r *http.Request) {
 		Type: "message", Role: "assistant", StopReason: "end_turn",
 		Content: []anthropic.Content{{Type: "text", Text: "(script exhausted)"}},
 	}
-	route := l.route
+	route, refuse := l.route, l.refuse
 	l.mu.Unlock()
+	if refuse != nil {
+		if status, after := refuse(req); status != 0 {
+			if after != "" {
+				w.Header().Set("Retry-After", after)
+			}
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(`{"type":"error","error":{"type":"rate_limit_error","message":"slow down"}}`))
+			return
+		}
+	}
 	routed := false
 	if route != nil {
 		if r, ok := route(req); ok {
