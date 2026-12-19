@@ -1,0 +1,73 @@
+// Package agents holds named, single-job agents that run Kit tasks.
+package agents
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+// ErrNoRunner is returned by Sandbox.Open when the tenant has no sandbox
+// runner online with a free slot. Callers fail the tool call and block the
+// task; they never fall back to running code on Kit's server.
+var ErrNoRunner = errors.New("no sandbox runner online")
+
+// Sandbox opens isolated workspaces for agent runs. It is the one seam
+// between the agents app and the sandbox track (docs/agent-sandbox.md):
+// production uses the kit-runner protocol, tests use the in-process fake.
+type Sandbox interface {
+	// Open starts a fresh session. One session per run, opened lazily on
+	// the first workspace-tool call.
+	Open(ctx context.Context, req SandboxOpenRequest) (SandboxSession, error)
+}
+
+// SandboxOpenRequest says who the session is for and how long it may live.
+type SandboxOpenRequest struct {
+	TenantID uuid.UUID
+	// RunID is the agent_runs row the session belongs to; uuid.Nil for
+	// sessions with no run (scheduled scripts).
+	RunID uuid.UUID
+	// Image is the sandbox image version; empty means the runner default.
+	Image string
+	// TTL is the longest the session may live; zero means the default.
+	TTL time.Duration
+}
+
+// SandboxSession is one live workspace. Paths are relative to /workspace;
+// implementations reject absolute paths and any path that escapes it.
+type SandboxSession interface {
+	// ID identifies the session for logs and resume.
+	ID() string
+	// Exec runs cmd through a shell with /workspace/tmp as the working
+	// directory. A non-zero exit is a result, not an error; err is for
+	// transport failures and timeouts.
+	Exec(ctx context.Context, cmd string, timeout time.Duration) (SandboxExecResult, error)
+	ReadFile(ctx context.Context, path string) ([]byte, error)
+	WriteFile(ctx context.Context, path string, data []byte) error
+	// ChangedFiles lists regular files under dir (relative to /workspace,
+	// e.g. "keep") with their sha256, so the caller fetches only what
+	// changed.
+	ChangedFiles(ctx context.Context, dir string) ([]SandboxFile, error)
+	// Close destroys the session and wipes its files. Safe to call twice.
+	Close(ctx context.Context) error
+}
+
+// SandboxExecResult keeps stdout and stderr separate.
+type SandboxExecResult struct {
+	ExitCode int
+	Stdout   string
+	Stderr   string
+	// TimedOut is set when the command was killed at its timeout.
+	TimedOut bool
+}
+
+// SandboxFile is one file in a session, as reported by ChangedFiles.
+type SandboxFile struct {
+	Path   string // relative to /workspace
+	SHA256 string // hex
+	Size   int64
+	// Symlink is set for symbolic links, which sync-back must refuse.
+	Symlink bool
+}
