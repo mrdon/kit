@@ -84,7 +84,11 @@ body .fx-pop { font-family: var(--k-display); font-weight: 400; color: var(--k-c
 #maker .hatbtn .no { font-size: 11px; font-weight: 800; color: #5e3a1c; line-height: 1; }
 #maker .picked { animation: picked 0.4s; }
 
-#maker .mk-go { margin-top: auto; padding-top: 16px; display: flex; gap: 10px; align-items: stretch; }
+/* Join stays pinned to the bottom of the screen: the hat grid is long enough
+   to push it off the fold on a phone. The fade lets the hats scroll under it. */
+#maker .mk-go { position: sticky; bottom: 0; z-index: 2; margin: auto -16px 0; padding: 28px 16px max(12px, env(safe-area-inset-bottom));
+  display: flex; gap: 10px; align-items: stretch;
+  background: linear-gradient(to bottom, transparent, var(--k-navy-2) 26px); }
 #maker #randomAll { flex: 0 0 auto; width: auto; padding: 0 14px; font-size: 15px; line-height: 1.05; }
 #maker #randomAll span { display: block; font-size: 24px; }
 #maker #done { flex: 1; font-size: 22px; }
