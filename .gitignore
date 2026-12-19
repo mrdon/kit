@@ -81,3 +81,6 @@ stack-*.png
 
 # Pinned toolchains fetched by the Makefile (Node for the poster renderer)
 /.tools/
+
+# Local dev sandbox runner state (scripts/dev-runner.sh): its key and sessions
+/.dev-runner/

@@ -1,4 +1,4 @@
-.PHONY: help build test lint format clean up down db db-reset dev run stop restart prepush postpull init docker-build app-init app-dev app-build app-clean console-init console-dev console-build console-clean kiosk-reload renderer-init renderer-node renderer-build renderer-test renderer-typecheck renderer-clean hopsim hopcrowd hoppers-long-test dev-setup serve
+.PHONY: help build test lint format clean up down db db-reset dev run stop restart prepush postpull init docker-build app-init app-dev app-build app-clean console-init console-dev console-build console-clean kiosk-reload renderer-init renderer-node renderer-build renderer-test renderer-typecheck renderer-clean hopsim hopcrowd hoppers-long-test dev-setup serve runner-dist runner-image dev-runner
 
 # Load .env so PG_PORT, REDIS_PORT, DATABASE_URL etc. are available to
 # both Make recipes and child processes (go test reads DATABASE_URL).
@@ -260,9 +260,22 @@ stop: ## Stop the app and tunnel
 
 restart: stop run ## Restart everything
 
-dev: up build ## Start Postgres + hot reload (requires air)
+dev: up build ## Start Postgres + hot reload (requires air) + a local sandbox runner
 	@which air > /dev/null || go install github.com/cosmtrek/air@latest
-	@air
+	@./scripts/dev-runner.sh & runner=$$!; trap 'kill $$runner 2>/dev/null; true' EXIT INT TERM; air
+
+# Sandbox runners (docs/agent-sandbox.md). kit-runner is the single binary
+# an office machine runs; Kit serves it from /runner/kit-runner.
+RUNNER_DIST_DIR=$(BUILD_DIR)/runner
+
+runner-dist: ## Cross-compile kit-runner (linux amd64+arm64) with checksums into dist/runner; signs when KIT_RUNNER_SIGNING_KEY is set
+	@./scripts/build-runner-dist.sh $(RUNNER_DIST_DIR)
+
+runner-image: ## Build the sandbox root image tarball into dist/runner-images (needs Docker): make runner-image [IMAGE_VERSION=2026.01.01]
+	@./scripts/build-runner-image.sh $(IMAGE_VERSION)
+
+dev-runner: ## Run only the local dev sandbox runner against an already running dev Kit (make dev starts one itself)
+	@./scripts/dev-runner.sh
 
 docker-build: ## Build Docker image
 	@echo "Building Docker image..."
