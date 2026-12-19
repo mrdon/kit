@@ -197,6 +197,7 @@ clean: ## Clean build artifacts
 
 # Docker Compose targets
 up: ## Start Postgres via Docker Compose
+	@./scripts/dev-env.sh
 	@docker compose up -d
 	@echo "Waiting for Postgres..."
 	@for i in $$(seq 1 30); do docker compose exec postgres pg_isready -U kit -q && exit 0; sleep 1; done; \

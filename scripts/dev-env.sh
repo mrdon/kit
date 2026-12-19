@@ -2,12 +2,9 @@
 # Creates .env for local development from .env.example: a fresh encryption
 # key, KIT_ENV=dev, and ports that aren't already taken on this machine (so
 # a second checkout, or another project's Postgres, doesn't collide).
-# Does nothing if .env already exists.
+# An existing .env is kept, but a port setting added since it was made is
+# filled in, so an older checkout doesn't land on a taken default.
 set -euo pipefail
-
-if [ -f .env ]; then
-	exit 0
-fi
 
 # in_use reports whether something is listening on localhost:$1.
 in_use() {
@@ -23,6 +20,24 @@ free_port() {
 	done
 	echo "$p"
 }
+
+# backfill adds $1=<free port from $2> and its URL line ($3, with %s for
+# the port) to an existing .env that has neither.
+backfill() {
+	grep -q "^$1=" .env && return
+	local port url
+	port=$(free_port "$2")
+	url=$(printf "$3" "$port")
+	printf '%s=%s\n' "$1" "$port" >>.env
+	grep -q "^${url%%=*}=" .env || printf '%s\n' "$url" >>.env
+	echo "Added $1=$port to .env"
+}
+
+if [ -f .env ]; then
+	backfill PG_PORT 5489 'DATABASE_URL=postgres://kit:kit@localhost:%s/kit?sslmode=disable'
+	backfill REDIS_PORT 6389 'REDIS_URL=redis://localhost:%s'
+	exit 0
+fi
 
 pg=$(free_port 5489)
 redis=$(free_port 6389)
