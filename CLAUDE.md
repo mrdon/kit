@@ -21,6 +21,7 @@ make lint        # Run golangci-lint
 make format      # Format code + tidy modules
 make prepush     # format + lint + test + build
 make renderer-test  # poster renderer's own tests (offline, Node)
+make runner-dist    # cross-compile kit-runner (linux amd64+arm64) into dist/runner
 make db          # Connect to local Postgres
 make db-reset    # Wipe and restart Postgres
 ```
@@ -73,6 +74,7 @@ make db-reset    # Wipe and restart Postgres
 ## Architecture
 
 - `cmd/kit/` — Entrypoint: config, DB, migrations, HTTP server, route wiring
+- `cmd/kit-runner/` — The sandbox runner: one static binary a tenant installs on a Linux machine of theirs (`install`, `register`, `run`, `check`). Imports only `internal/sandbox/runner` and `internal/sandbox/proto`. `make runner-dist` cross-compiles it; Kit serves it at `/runner/kit-runner`. See `docs/agent-sandbox-operations.md`
 - `internal/agent/` — Agent loop, context assembly, tool registry + implementations
 - `internal/anthropic/` — Claude Messages API client (thin HTTP wrapper)
 - `internal/app.go` — Core application: Slack event dispatch, file ingestion orchestration
@@ -82,6 +84,7 @@ make db-reset    # Wipe and restart Postgres
 - `internal/ingest/` — File upload processing (PDF via pdftotext, DOCX, markdown, ZIP)
 - `internal/models/` — Data access layer. One file per table group (tenant, user, role, skill, rule, memory, job, session, session_event, scope)
 - `internal/apps/` — Modular feature apps (self-registering via init). Each app contributes tools, system prompt, and routes. Recurring work is declared with `scheduler.RegisterScheduledTask` from the app's `Init` (conventionally in the app's `schedule.go`) — never a goroutine ticker.
+- `internal/sandbox/` — Kit's side of sandbox runners: single-use registration tokens, the `/runner/stream` WebSocket (JSON-RPC 2.0), routing a session to a free runner of the same tenant, presence in Redis, revocation, runner downloads, the admin tools and console page, and `sandbox.Default()`, the `agents.Sandbox` agent runs use. `runner/` is the runner's own logic (bubblewrap, sessions, files, self-update) and `proto/` the wire contract both sides share. A runner started with `--host-root` is development only; production runners mount a versioned root image
 - `internal/scheduler/` — The one place scheduled work runs. Every scheduled thing is a `jobs` row, so it has run history, `last_error`, and audit. Code-defined tasks are declared via `RegisterScheduledTask` (`registry.go`) with a stable `builtin_key`; a reconciler converges them into per-tenant rows, creating where `AppliesTo` holds and retiring (never deleting) where it stops. Rows are claimed in **lanes** (`lane.go`): `agent` is serialized because everything in it shares one Anthropic rate limit — mark a task `LLMBound` to land there — while `function` runs native work several wide.
 - `internal/slack/` — Slack integration: event handler, OAuth flow, API client
 - `internal/sse/` — Server-Sent Events writer (used by card chat today; reusable for future ambient-feed pushes)
