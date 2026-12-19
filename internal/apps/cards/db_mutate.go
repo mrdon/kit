@@ -630,4 +630,7 @@ var (
 	// human in the loop (swipe UI, MCP admin, interactive Slack block) —
 	// the agent's resolve_decision tool must not double as an approval.
 	ErrGatedResolveFromAgent = errors.New("gated tool resolves must be approved by the user, not the agent")
+	// ErrAgentCannotResolve is returned by ResolveDecision when the caller
+	// is a named agent: decision cards are resolved by people.
+	ErrAgentCannotResolve = errors.New("agents can't resolve decision cards; a person has to")
 )

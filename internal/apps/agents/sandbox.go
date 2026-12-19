@@ -61,6 +61,9 @@ type SandboxExecResult struct {
 	Stderr   string
 	// TimedOut is set when the command was killed at its timeout.
 	TimedOut bool
+	// Killed says why the sandbox killed the command for a reason other
+	// than its timeout (e.g. "disk budget exceeded"); empty otherwise.
+	Killed string
 }
 
 // SandboxFile is one file in a session, as reported by ChangedFiles.
@@ -70,4 +73,10 @@ type SandboxFile struct {
 	Size   int64
 	// Symlink is set for symbolic links, which sync-back must refuse.
 	Symlink bool
+	// Oversize is set for a file over the transfer cap: Size is real,
+	// SHA256 is empty, and the file cannot be read back.
+	Oversize bool
+	// Unsyncable is set for a file whose name cannot be carried (not
+	// valid UTF-8); Path is then a sanitized rendering for messages only.
+	Unsyncable bool
 }

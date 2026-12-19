@@ -19,6 +19,7 @@ import (
 	"github.com/mrdon/kit/internal/anthropic"
 	"github.com/mrdon/kit/internal/apps"
 	_ "github.com/mrdon/kit/internal/apps/admin"
+	"github.com/mrdon/kit/internal/apps/agents"
 	attachmentapp "github.com/mrdon/kit/internal/apps/attachment"
 	_ "github.com/mrdon/kit/internal/apps/calendar"
 	"github.com/mrdon/kit/internal/apps/cards"
@@ -348,6 +349,10 @@ func main() {
 	// the retention purge nightly. Registered here rather than in the app's
 	// Init because the handlers read the cards singleton's pool.
 	cards.RegisterScheduledTasks()
+
+	// Named agents: their runs are agent_task jobs this scheduler claims,
+	// so the app needs the loop and the scheduler before the first claim.
+	agents.Configure(app.Agent, enc, sched)
 
 	sched.Start(ctx)
 	// Let ResolveDecision wake the scheduler immediately on resume so

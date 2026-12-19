@@ -79,11 +79,13 @@ var calendarTools = []services.ToolMeta{
 	},
 	{
 		Name:        "list_calendars",
+		Effect:      services.EffectRead,
 		Description: "List configured calendars you have access to, including last-sync status and event counts.",
 		Schema:      services.Props(map[string]any{}),
 	},
 	{
 		Name:        "get_calendar_events",
+		Effect:      services.EffectRead,
 		Description: "Look up events on configured calendars. Defaults to today through the next 7 days. Supports keyword search and date filtering.",
 		Schema: services.Props(map[string]any{
 			"calendar_id": services.Field("string", "Optional calendar UUID. Omit to search all calendars you can see."),

@@ -1,0 +1,232 @@
+package task
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/mrdon/kit/internal/services"
+	"github.com/mrdon/kit/internal/tools"
+)
+
+// AgentWorkKind says what happened to a task that a named agent may care
+// about (docs/agent-swarm.md).
+type AgentWorkKind string
+
+const (
+	// AgentWorkAssigned: the task's assignee became an agent.
+	AgentWorkAssigned AgentWorkKind = "assigned"
+	// AgentWorkComment: someone other than the assignee commented.
+	AgentWorkComment AgentWorkKind = "comment"
+	// AgentWorkClosed: the task went to done or cancelled.
+	AgentWorkClosed AgentWorkKind = "closed"
+	// AgentWorkReopened: someone other than the assignee put a blocked or
+	// closed task back into play (open or in progress).
+	AgentWorkReopened AgentWorkKind = "reopened"
+)
+
+// AgentWork is one such event. Task is the row after the change.
+type AgentWork struct {
+	Kind   AgentWorkKind
+	Caller *services.Caller
+	Task   *Task
+}
+
+// AgentWorkHooks is how the agents app hears about tasks. It is a pair of
+// package-level funcs rather than an import because the agents app imports
+// this package (to comment on and close tasks), so the dependency can only
+// point one way.
+type AgentWorkHooks struct {
+	// CheckAssign is asked before a task in the role behind roleID is
+	// assigned to assigneeID. It returns isAgent=false for a person, and
+	// an error when the assignee is an agent the caller may not give this
+	// task to. The error text is shown to the caller.
+	CheckAssign func(ctx context.Context, c *services.Caller, roleID, assigneeID uuid.UUID) (isAgent bool, err error)
+	// Notify is told after the change has been written. It must not fail
+	// the caller's request: whatever goes wrong is the hook's to record.
+	Notify func(ctx context.Context, ev AgentWork)
+}
+
+// OnAgentWork is installed by the agents app at Init. The zero value (no
+// agents app, most tests) makes every task behave as it always has.
+var OnAgentWork AgentWorkHooks
+
+// checkAgentAssign runs the assignment check when the assignee is changing
+// to someone else. A caller assigning a task to themself (an agent picking
+// up work by setting in_progress) is never a wake.
+func checkAgentAssign(ctx context.Context, c *services.Caller, scopeID uuid.UUID, current, next *uuid.UUID) (bool, error) {
+	if next == nil || OnAgentWork.CheckAssign == nil {
+		return false, nil
+	}
+	if (current != nil && *current == *next) || *next == c.UserID {
+		return false, nil
+	}
+	roleID, err := ScopeRoleID(ctx, c.TenantID, scopeID)
+	if err != nil {
+		return false, err
+	}
+	return OnAgentWork.CheckAssign(ctx, c, roleID, *next)
+}
+
+func notifyAgentWork(ctx context.Context, kind AgentWorkKind, c *services.Caller, t *Task) {
+	if OnAgentWork.Notify == nil {
+		return
+	}
+	OnAgentWork.Notify(ctx, AgentWork{Kind: kind, Caller: c, Task: t})
+}
+
+// notifyAgentsOfUpdate fires the hooks an Update can trigger: a new agent
+// assignee, and a task that just closed.
+func notifyAgentsOfUpdate(ctx context.Context, c *services.Caller, before, after *Task, toAgent bool) {
+	switch {
+	case toAgent:
+		notifyAgentWork(ctx, AgentWorkAssigned, c, after)
+	case wasParked(before.Status) && !wasParked(after.Status) &&
+		after.AssigneeUserID != nil && *after.AssigneeUserID != c.UserID:
+		// Unblocking a task is how a person says "carry on" without
+		// writing a comment. Not when the assignee did it themself.
+		notifyAgentWork(ctx, AgentWorkReopened, c, after)
+	}
+	if isClosed(after.Status) && !isClosed(before.Status) {
+		notifyAgentWork(ctx, AgentWorkClosed, c, after)
+	}
+}
+
+func isClosed(status string) bool { return status == "done" || status == "cancelled" }
+
+// wasParked reports a status nobody is expected to be working from.
+func wasParked(status string) bool { return status == "blocked" || isClosed(status) }
+
+// checkUpdateAssign runs the assignment check for an update: for a new
+// assignee, in the role the task will be in afterwards; and for an
+// assignee who is staying while the task moves to another role, because
+// an agent must hold the role of every task on its desk.
+func checkUpdateAssign(ctx context.Context, c *services.Caller, t *Task, u UpdateInput, newScope *uuid.UUID) (toAgent bool, err error) {
+	scope := t.ScopeID
+	if newScope != nil {
+		scope = *newScope
+	}
+	toAgent, err = checkAgentAssign(ctx, c, scope, t.AssigneeUserID, u.NewAssigneeUserID)
+	if err != nil || scope == t.ScopeID {
+		return toAgent, err
+	}
+	staying := u.NewAssigneeUserID == nil && !u.ClearAssignee && t.AssigneeUserID != nil
+	if !staying || OnAgentWork.CheckAssign == nil {
+		return toAgent, nil
+	}
+	roleID, err := ScopeRoleID(ctx, c.TenantID, scope)
+	if err != nil {
+		return false, err
+	}
+	_, err = OnAgentWork.CheckAssign(ctx, c, roleID, *t.AssigneeUserID)
+	return false, err
+}
+
+// AddCommentAnswering writes a comment by c without checking that c can
+// see the task. It is for a person answering a card an agent drafted about
+// this task: the card's own scope is what let them answer, and an admin
+// outside the task's role may be the one who did. The normal wake rules
+// apply.
+func (s *TaskService) AddCommentAnswering(ctx context.Context, c *services.Caller, taskID uuid.UUID, content string) error {
+	t, err := s.GetUnscoped(ctx, c.TenantID, taskID)
+	if err != nil {
+		return err
+	}
+	return s.addComment(ctx, c, t, content)
+}
+
+// IsClosed reports whether a task status is terminal (done or cancelled).
+func IsClosed(status string) bool { return isClosed(status) }
+
+// ScopeRoleID returns the role that owns a task scope. Every task scope is
+// a role scope, so a missing role is an error rather than a nil.
+func ScopeRoleID(ctx context.Context, tenantID, scopeID uuid.UUID) (uuid.UUID, error) {
+	if instance == nil || instance.svc == nil {
+		return uuid.Nil, errors.New("task app not initialised")
+	}
+	row, err := getScopeRow(ctx, instance.svc.pool, tenantID, scopeID)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	if row.RoleID == nil {
+		return uuid.Nil, fmt.Errorf("task scope %s is not a role scope", scopeID)
+	}
+	return *row.RoleID, nil
+}
+
+// Service returns the app's TaskService, for apps that act on tasks
+// through the same authorization everyone else goes through.
+func Service() *TaskService {
+	if instance == nil {
+		return nil
+	}
+	return instance.svc
+}
+
+// GetUnscoped loads a task by id with no caller check. For trusted
+// internal paths that already hold the task's id from their own rows (an
+// agent run's task_id); never hand its result to a user-facing surface
+// without checking access.
+func (s *TaskService) GetUnscoped(ctx context.Context, tenantID, taskID uuid.UUID) (*Task, error) {
+	t, err := getTask(ctx, s.pool, tenantID, taskID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, services.ErrNotFound
+	}
+	return t, err
+}
+
+// History returns a task's activity log, oldest first, if the caller can
+// read the task. An agent's run reads the whole log: it is the memory
+// between runs.
+func (s *TaskService) History(ctx context.Context, c *services.Caller, taskID uuid.UUID, limit int) ([]TaskEvent, error) {
+	t, err := s.GetUnscoped(ctx, c.TenantID, taskID)
+	if err != nil {
+		return nil, err
+	}
+	if !s.canRead(ctx, c, t) {
+		return nil, services.ErrNotFound
+	}
+	events, err := getRecentEvents(ctx, s.pool, c.TenantID, taskID, limit)
+	if err != nil {
+		return nil, err
+	}
+	for i, j := 0, len(events)-1; i < j; i, j = i+1, j-1 {
+		events[i], events[j] = events[j], events[i]
+	}
+	return events, nil
+}
+
+// RoleName returns the name of the role that owns a task.
+func (s *TaskService) RoleName(ctx context.Context, t *Task) (string, error) {
+	roleID, err := ScopeRoleID(ctx, t.TenantID, t.ScopeID)
+	if err != nil {
+		return "", err
+	}
+	var name string
+	err = s.pool.QueryRow(ctx,
+		`SELECT name FROM roles WHERE tenant_id = $1 AND id = $2`, t.TenantID, roleID,
+	).Scan(&name)
+	if err != nil {
+		return "", fmt.Errorf("loading task role: %w", err)
+	}
+	return name, nil
+}
+
+// originThread returns the Slack thread a task is being created from, so
+// an agent later assigned the task can reply where the work was asked for.
+// Only a live Slack conversation has one: a scheduled job's session
+// channel is not a thread anyone asked in, and the web chat has no Slack
+// thread at all.
+func originThread(ec *tools.ExecContext) (channel, threadTS string) {
+	if ec.Session == nil || ec.Session.BotInitiated || ec.TaskID != nil {
+		return "", ""
+	}
+	if ec.Channel == "" || ec.ThreadTS == "" || strings.HasPrefix(ec.Channel, "web:") {
+		return "", ""
+	}
+	return ec.Channel, ec.ThreadTS
+}

@@ -15,7 +15,7 @@ import (
 
 const (
 	defaultBaseURL = "https://api.anthropic.com"
-	apiURL         = defaultBaseURL + "/v1/messages"
+	messagesPath   = "/v1/messages"
 )
 
 // APIError is returned by CreateMessage when the API responds with a
@@ -53,6 +53,14 @@ func NewClient(apiKey string) *Client {
 		// A full 16k-token agent reply runs past two minutes.
 		httpClient: &http.Client{Timeout: 300 * time.Second},
 	}
+}
+
+// NewClientAt is NewClient against another base URL: a local stand-in for
+// the API in tests that script the model's replies.
+func NewClientAt(apiKey, baseURL string) *Client {
+	c := NewClient(apiKey)
+	c.baseURL = strings.TrimRight(baseURL, "/")
+	return c
 }
 
 // CacheControl marks a content block for prompt caching.
@@ -245,7 +253,7 @@ func (c *Client) CreateMessage(ctx context.Context, req *Request) (*Response, er
 		return nil, fmt.Errorf("marshaling request: %w", err)
 	}
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, apiURL, bytes.NewReader(body))
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+messagesPath, bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("creating request: %w", err)
 	}

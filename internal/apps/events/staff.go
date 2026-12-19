@@ -106,6 +106,10 @@ func setStaffMapping(ctx context.Context, a *App, tenantID uuid.UUID, teamMember
 		return StaffMapping{}, errors.New("a Slack user is required")
 	}
 
+	// A named agent works no shifts and can't be DM'd a shift notice.
+	if models.IsAgentSlackID(slackUserID) {
+		return StaffMapping{}, errors.New("that is an agent, not a person; pick a Slack user")
+	}
 	user, err := models.EnsureUserBySlackID(ctx, a.pool, tenantID, slackUserID)
 	if err != nil {
 		return StaffMapping{}, fmt.Errorf("resolving slack user %s: %w", slackUserID, err)

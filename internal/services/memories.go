@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"errors"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -11,13 +12,13 @@ import (
 
 // MemoryTools defines the shared tool metadata for memory operations.
 var MemoryTools = []ToolMeta{
-	{Name: "save_memory", Description: "Save a fact for future conversations. Pass an optional `key` to make it a single mutable value (re-saving with the same key+scope overwrites in place) — use this for cursors/watermarks instead of accumulating duplicate facts.", Schema: propsReq(map[string]any{
+	{Name: "save_memory", Effect: EffectInternal, Description: "Save a fact for future conversations. Pass an optional `key` to make it a single mutable value (re-saving with the same key+scope overwrites in place) — use this for cursors/watermarks instead of accumulating duplicate facts.", Schema: propsReq(map[string]any{
 		"content": field("string", "The fact to remember"),
 		"scope":   field("string", "Scope: 'user' (default), 'tenant', or a role name"),
 		"key":     field("string", "Optional dedup key. When set, re-saving with the same key and scope overwrites the existing memory in place instead of appending a new one. Read it back with get_memory."),
 	}, "content")},
-	{Name: "search_memories", Description: "Search saved memories for relevant facts.", Schema: propsReq(map[string]any{"query": field("string", "Search query")}, "query")},
-	{Name: "get_memory", Description: "Fetch a single memory by its exact dedup key (the `key` passed to save_memory). Returns the current value, or nothing if unset. Use for deterministic cursor/watermark lookups rather than fuzzy search_memories.", Schema: propsReq(map[string]any{"key": field("string", "The exact dedup key the memory was saved under")}, "key")},
+	{Name: "search_memories", Effect: EffectRead, Description: "Search saved memories for relevant facts.", Schema: propsReq(map[string]any{"query": field("string", "Search query")}, "query")},
+	{Name: "get_memory", Effect: EffectRead, Description: "Fetch a single memory by its exact dedup key (the `key` passed to save_memory). Returns the current value, or nothing if unset. Use for deterministic cursor/watermark lookups rather than fuzzy search_memories.", Schema: propsReq(map[string]any{"key": field("string", "The exact dedup key the memory was saved under")}, "key")},
 	{Name: "forget_memory", Description: "Delete a specific memory.", Schema: propsReq(map[string]any{"memory_id": field("string", "The memory UUID")}, "memory_id"), AdminOnly: true},
 }
 
@@ -25,6 +26,10 @@ var MemoryTools = []ToolMeta{
 type MemoryService struct {
 	pool *pgxpool.Pool
 }
+
+// ErrAgentTenantMemory is returned when a named agent tries to save a
+// tenant-wide memory.
+var ErrAgentTenantMemory = errors.New("an agent can't save a tenant-wide memory; use scope 'user' or one of your roles")
 
 // Save creates a memory with scope resolution.
 // scope: "user" (default), "tenant", or a role name.
@@ -39,7 +44,12 @@ func (s *MemoryService) Save(ctx context.Context, c *Caller, content, scope, key
 	case string(models.ScopeTypeUser):
 		userID = &c.UserID
 	case string(models.ScopeTypeTenant):
-		// both nil → tenant-wide
+		// both nil → tenant-wide. Not for a named agent: tenant memory is
+		// read into everyone's context, so one agent could steer every
+		// other agent and assistant in the workspace with it.
+		if c.AgentUser {
+			return ErrAgentTenantMemory
+		}
 	default:
 		if !c.IsAdmin && !hasRole(c, scope) {
 			return ErrForbidden

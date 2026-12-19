@@ -13,10 +13,10 @@ import (
 
 // SkillTools defines the shared tool metadata for skill operations.
 var SkillTools = []ToolMeta{
-	{Name: "search_skills", Description: "Search knowledge base for relevant skills using full-text search.", Schema: propsReq(map[string]any{"query": field("string", "Search query")}, "query")},
-	{Name: "load_skill", Description: "Load the full content of a specific skill by ID or name.", Schema: propsReq(map[string]any{"skill_id": field("string", "The skill UUID or built-in skill name")}, "skill_id")},
-	{Name: "load_skill_file", Description: "Load a file attached to a skill by its ID.", Schema: propsReq(map[string]any{"file_id": field("string", "The file UUID")}, "file_id")},
-	{Name: "list_skills", Description: "List skills you have access to, with scope info. Admins see all skills.", Schema: props(map[string]any{"search": field("string", "Optional search filter on name or description")})},
+	{Name: "search_skills", Effect: EffectRead, Description: "Search knowledge base for relevant skills using full-text search.", Schema: propsReq(map[string]any{"query": field("string", "Search query")}, "query")},
+	{Name: "load_skill", Effect: EffectRead, Description: "Load the full content of a specific skill by ID or name.", Schema: propsReq(map[string]any{"skill_id": field("string", "The skill UUID or built-in skill name")}, "skill_id")},
+	{Name: "load_skill_file", Effect: EffectRead, Description: "Load a file attached to a skill by its ID.", Schema: propsReq(map[string]any{"file_id": field("string", "The file UUID")}, "file_id")},
+	{Name: "list_skills", Effect: EffectRead, Description: "List skills you have access to, with scope info. Admins see all skills.", Schema: props(map[string]any{"search": field("string", "Optional search filter on name or description")})},
 	{Name: "create_skill", Description: "Create a new skill (knowledge article). Updates if name already exists.", Schema: propsReq(map[string]any{
 		"name": field("string", "Skill name"), "description": field("string", "Brief description"),
 		"content": field("string", "Full content (markdown)"), "scope": field("string", "Scope: 'tenant' for everyone, or a role name"),

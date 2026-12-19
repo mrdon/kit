@@ -153,6 +153,7 @@ func defaultSignature(dc integrations.DefaultContext) string {
 var emailTools = []services.ToolMeta{
 	{
 		Name:        "search_emails",
+		Effect:      services.EffectRead,
 		Description: "Search the current user's inbox (or another folder). Empty query returns the newest messages. On Gmail accounts, pass Gmail query syntax (e.g. \"has:attachment from:boss newer_than:7d\") — it's evaluated server-side. On non-Gmail accounts, supports `from:`, `to:`, `subject:`, `since:YYYY-MM-DD`, and `is:unread`; anything else falls back to full-text search.",
 		Schema: services.Props(map[string]any{
 			"query":       services.Field("string", "Search criteria. Empty returns newest messages."),
@@ -164,6 +165,7 @@ var emailTools = []services.ToolMeta{
 	},
 	{
 		Name:        "read_email",
+		Effect:      services.EffectRead,
 		Description: "Fetch the full plaintext body, headers, and attachment filenames for one message by UID.",
 		Schema: services.PropsReq(map[string]any{
 			"uid":    map[string]any{"type": "integer", "description": "The IMAP UID from search_emails."},
@@ -181,6 +183,7 @@ var emailTools = []services.ToolMeta{
 	},
 	{
 		Name:        "send_email",
+		Effect:      services.EffectExternal,
 		Description: "Send an email from the current user's configured account. Body is markdown — rendered to both plain text and sanitized HTML at send time. REQUIRES HUMAN APPROVAL via a decision card; the call returns HALTED until the user approves.",
 		Schema: services.PropsReq(map[string]any{
 			"to":          map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Recipient addresses."},

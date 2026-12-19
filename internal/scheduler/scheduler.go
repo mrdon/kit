@@ -198,6 +198,10 @@ func (s *Scheduler) syncTenantProfiles(ctx context.Context, tenant models.Tenant
 
 	var synced, skipped int
 	for _, user := range dbUsers {
+		// A named agent has no Slack profile; its name is set in Kit.
+		if user.IsAgent {
+			continue
+		}
 		info, ok := slackByID[user.SlackUserID]
 		if !ok {
 			skipped++

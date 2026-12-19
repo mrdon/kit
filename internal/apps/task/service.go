@@ -71,6 +71,13 @@ type CreateInput struct {
 	// inserting a duplicate. Set by the email-intake path (derived from the
 	// source email); empty for hand/MCP/console creates.
 	DedupKey string
+
+	// OriginSlackChannel and OriginSlackThreadTS record the Slack thread
+	// the work was asked in, so an agent assigned the task replies there.
+	OriginSlackChannel  string
+	OriginSlackThreadTS string
+	// OnBehalfOf is the task's subject user, carried into agent runs.
+	OnBehalfOf *uuid.UUID
 }
 
 // UpdateInput mirrors CreateInput but is sparse — set only the fields you
@@ -105,15 +112,9 @@ func (s *TaskService) ResolveAssignee(ctx context.Context, c *services.Caller, r
 	return &u.ID, ""
 }
 
-// Create creates a new task. Every task lives in a role; if RoleName is
-// empty the resolver falls back to the caller's primary role (or their
-// only role if they hold exactly one).
-func (s *TaskService) Create(ctx context.Context, c *services.Caller, in CreateInput) (*Task, error) {
-	scopeID, err := s.resolveTaskRole(ctx, c, in.RoleName)
-	if err != nil {
-		return nil, err
-	}
-
+// newTask builds the row for Create, applying the status and priority
+// defaults.
+func newTask(c *services.Caller, in CreateInput, scopeID uuid.UUID) (*Task, error) {
 	t := &Task{
 		TenantID:       c.TenantID,
 		Title:          in.Title,
@@ -125,6 +126,10 @@ func (s *TaskService) Create(ctx context.Context, c *services.Caller, in CreateI
 		AssigneeUserID: in.AssigneeUserID,
 		DueDate:        in.DueDate,
 		DedupKey:       in.DedupKey,
+
+		OriginSlackChannel:  in.OriginSlackChannel,
+		OriginSlackThreadTS: in.OriginSlackThreadTS,
+		OnBehalfOf:          in.OnBehalfOf,
 	}
 	if t.Status == "" {
 		t.Status = "open"
@@ -134,6 +139,26 @@ func (s *TaskService) Create(ctx context.Context, c *services.Caller, in CreateI
 	}
 	if !ValidPriority(t.Priority) {
 		return nil, fmt.Errorf("%q: %w", t.Priority, ErrInvalidPriority)
+	}
+	return t, nil
+}
+
+// Create creates a new task. Every task lives in a role; if RoleName is
+// empty the resolver falls back to the caller's primary role (or their
+// only role if they hold exactly one).
+func (s *TaskService) Create(ctx context.Context, c *services.Caller, in CreateInput) (*Task, error) {
+	scopeID, err := s.resolveTaskRole(ctx, c, in.RoleName)
+	if err != nil {
+		return nil, err
+	}
+
+	t, err := newTask(c, in, scopeID)
+	if err != nil {
+		return nil, err
+	}
+	toAgent, err := checkAgentAssign(ctx, c, scopeID, nil, in.AssigneeUserID)
+	if err != nil {
+		return nil, err
 	}
 
 	existed, err := createTask(ctx, s.pool, t)
@@ -148,6 +173,9 @@ func (s *TaskService) Create(ctx context.Context, c *services.Caller, in CreateI
 	}
 
 	_ = appendEvent(ctx, s.pool, c.TenantID, t.ID, &c.UserID, "comment", "Created task", "", "")
+	if toAgent {
+		notifyAgentWork(ctx, AgentWorkAssigned, c, t)
+	}
 
 	// Fire the resolution suggester asynchronously. Detached context
 	// because the request context may cancel before Haiku finishes; the
@@ -254,22 +282,9 @@ func (s *TaskService) Get(ctx context.Context, c *services.Caller, taskID uuid.U
 	return t, events, nil
 }
 
-// Update updates a task. Checks both read and write access.
-func (s *TaskService) Update(ctx context.Context, c *services.Caller, taskID uuid.UUID, u UpdateInput) (*Task, error) {
-	t, err := getTask(ctx, s.pool, c.TenantID, taskID)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, services.ErrNotFound
-		}
-		return nil, err
-	}
-	if !s.canRead(ctx, c, t) {
-		return nil, services.ErrNotFound
-	}
-	if !s.canWrite(ctx, c, t) {
-		return nil, services.ErrForbidden
-	}
-
+// validateUpdate checks an update's inputs and resolves the new role
+// scope, if the task is being moved to another role.
+func (s *TaskService) validateUpdate(ctx context.Context, c *services.Caller, u UpdateInput) (*uuid.UUID, error) {
 	// Re-scope to a different role if requested. "" / "none" are explicit
 	// errors — every task must belong to a role.
 	var newScope *uuid.UUID
@@ -294,6 +309,19 @@ func (s *TaskService) Update(ctx context.Context, c *services.Caller, taskID uui
 	if u.Priority != nil && !ValidPriority(*u.Priority) {
 		return nil, fmt.Errorf("%q: %w", *u.Priority, ErrInvalidPriority)
 	}
+	return newScope, nil
+}
+
+// Update updates a task. Checks both read and write access.
+func (s *TaskService) Update(ctx context.Context, c *services.Caller, taskID uuid.UUID, u UpdateInput) (*Task, error) {
+	t, err := s.loadForWrite(ctx, c, taskID)
+	if err != nil {
+		return nil, err
+	}
+	newScope, err := s.validateUpdate(ctx, c, u)
+	if err != nil {
+		return nil, err
+	}
 
 	// "I'm on it": claiming a task (status → in_progress) on an unassigned
 	// task stamps the caller as assignee. Assignment isn't set up front in
@@ -306,7 +334,47 @@ func (s *TaskService) Update(ctx context.Context, c *services.Caller, taskID uui
 		u.NewAssigneeUserID = &caller
 	}
 
-	dbUpdates := TaskUpdates{
+	toAgent, err := checkUpdateAssign(ctx, c, t, u, newScope)
+	if err != nil {
+		return nil, err
+	}
+
+	s.appendUpdateEvents(ctx, c, taskID, t, u, newScope)
+
+	if err := updateTask(ctx, s.pool, c.TenantID, taskID, u.dbUpdates(newScope)); err != nil {
+		return nil, err
+	}
+
+	updated, err := getTask(ctx, s.pool, c.TenantID, taskID)
+	if err != nil {
+		return nil, err
+	}
+	notifyAgentsOfUpdate(ctx, c, t, updated, toAgent)
+	return updated, nil
+}
+
+// loadForWrite loads a task the caller is about to change. A task the
+// caller can't see reads as missing, not forbidden.
+func (s *TaskService) loadForWrite(ctx context.Context, c *services.Caller, taskID uuid.UUID) (*Task, error) {
+	t, err := getTask(ctx, s.pool, c.TenantID, taskID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, services.ErrNotFound
+		}
+		return nil, err
+	}
+	if !s.canRead(ctx, c, t) {
+		return nil, services.ErrNotFound
+	}
+	if !s.canWrite(ctx, c, t) {
+		return nil, services.ErrForbidden
+	}
+	return t, nil
+}
+
+// dbUpdates maps an UpdateInput onto the columns it writes.
+func (u UpdateInput) dbUpdates(newScope *uuid.UUID) TaskUpdates {
+	return TaskUpdates{
 		Title:          u.Title,
 		Description:    u.Description,
 		Status:         u.Status,
@@ -321,14 +389,6 @@ func (s *TaskService) Update(ctx context.Context, c *services.Caller, taskID uui
 		SnoozedUntil:   u.SnoozedUntil,
 		ClearSnooze:    u.ClearSnooze,
 	}
-
-	s.appendUpdateEvents(ctx, c, taskID, t, u, newScope)
-
-	if err := updateTask(ctx, s.pool, c.TenantID, taskID, dbUpdates); err != nil {
-		return nil, err
-	}
-
-	return getTask(ctx, s.pool, c.TenantID, taskID)
 }
 
 // appendUpdateEvents writes the audit-log entries for whichever fields an
@@ -378,178 +438,6 @@ func (s *TaskService) Cancel(ctx context.Context, c *services.Caller, taskID uui
 	return s.Update(ctx, c, taskID, UpdateInput{Status: &cancelled})
 }
 
-// snoozeHourLocal is the clock hour (local to the tenant's timezone) a
-// snoozed task reappears at. 03:00 keeps the task off the feed through
-// the overnight window regardless of how late the user is working;
-// anything on the snoozer's desk for the next morning shows up before
-// they wake up, not in the middle of the night.
-const snoozeHourLocal = 3
-
-// snoozeMonthHourLocal is the wake hour for the "1 month" option. We use
-// 07:00 (not 03:00) because a month-out snooze is closer to "I'll think
-// about this next month" than "wake me before the workday" — landing at
-// the start of business is the right rhythm for that intent.
-const snoozeMonthHourLocal = 7
-
-// SnoozeDaysToUntil validates a snooze duration (between 1 and 365 days)
-// and returns the snoozed_until timestamp: N calendar days from today
-// (in tz), clock set to snoozeHourLocal local, converted to UTC. Shared
-// by the card action handler, agent tool, and MCP tool so the bounds
-// and time calculation live in one place. The UI exposes a curated set
-// of options; this validator only catches typos and abuse.
-func SnoozeDaysToUntil(days int, tz string) (time.Time, error) {
-	if days < 1 || days > 365 {
-		return time.Time{}, fmt.Errorf("snooze days must be between 1 and 365 (got %d)", days)
-	}
-	return snoozeUntilAt(time.Now(), days, tz)
-}
-
-// snoozeUntilAt is the pure computation behind SnoozeDaysToUntil,
-// exposed to the test package so the "advance N days then set to
-// 03:00 local" rule can be verified without freezing wall time.
-func snoozeUntilAt(now time.Time, days int, tz string) (time.Time, error) {
-	if tz == "" {
-		tz = "UTC"
-	}
-	loc, err := time.LoadLocation(tz)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("loading timezone %q: %w", tz, err)
-	}
-	local := now.In(loc)
-	advanced := time.Date(local.Year(), local.Month(), local.Day()+days,
-		snoozeHourLocal, 0, 0, 0, loc)
-	return advanced.UTC(), nil
-}
-
-// SnoozeDays looks up the tenant timezone and snoozes the task until
-// snoozeHourLocal (03:00) local time N days from today. Thin wrapper
-// around Snooze so callers don't have to fetch the tenant row
-// themselves.
-func (s *TaskService) SnoozeDays(ctx context.Context, c *services.Caller, taskID uuid.UUID, days int) (*Task, error) {
-	tz, err := s.tenantTimezone(ctx, c.TenantID)
-	if err != nil {
-		return nil, err
-	}
-	until, err := SnoozeDaysToUntil(days, tz)
-	if err != nil {
-		return nil, err
-	}
-	return s.Snooze(ctx, c, taskID, until)
-}
-
-// SnoozeUntilNextMonday snoozes the task until the upcoming Monday at
-// snoozeHourLocal (03:00) in the tenant timezone. If today is Monday,
-// "next" means a full week out — the user tapped "Monday" knowing today
-// is Monday, so they mean the one after this.
-func (s *TaskService) SnoozeUntilNextMonday(ctx context.Context, c *services.Caller, taskID uuid.UUID) (*Task, error) {
-	tz, err := s.tenantTimezone(ctx, c.TenantID)
-	if err != nil {
-		return nil, err
-	}
-	until, err := snoozeUntilNextMondayAt(time.Now(), tz)
-	if err != nil {
-		return nil, err
-	}
-	return s.Snooze(ctx, c, taskID, until)
-}
-
-func (s *TaskService) tenantTimezone(ctx context.Context, tenantID uuid.UUID) (string, error) {
-	tenant, err := models.GetTenantByID(ctx, s.pool, tenantID)
-	if err != nil {
-		return "", fmt.Errorf("looking up tenant: %w", err)
-	}
-	if tenant == nil || tenant.Timezone == "" {
-		return "UTC", nil
-	}
-	return tenant.Timezone, nil
-}
-
-// SnoozeOneMonth snoozes the task until 30 calendar days from now,
-// snapped forward to the first Monday at or after that date, at
-// snoozeMonthHourLocal (07:00) in the tenant timezone. The "month then
-// Monday" rhythm matches the cards-side action so all surfaces wake on
-// the same beat.
-func (s *TaskService) SnoozeOneMonth(ctx context.Context, c *services.Caller, taskID uuid.UUID) (*Task, error) {
-	tz, err := s.tenantTimezone(ctx, c.TenantID)
-	if err != nil {
-		return nil, err
-	}
-	until, err := snoozeMonthThenMondayAt(time.Now(), tz)
-	if err != nil {
-		return nil, err
-	}
-	return s.Snooze(ctx, c, taskID, until)
-}
-
-// snoozeMonthThenMondayAt is the pure computation behind SnoozeOneMonth.
-// Advance 30 days, then advance further to land on a Monday (offset 0 if
-// already a Monday).
-func snoozeMonthThenMondayAt(now time.Time, tz string) (time.Time, error) {
-	if tz == "" {
-		tz = "UTC"
-	}
-	loc, err := time.LoadLocation(tz)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("loading timezone %q: %w", tz, err)
-	}
-	local := now.In(loc)
-	plus30 := time.Date(local.Year(), local.Month(), local.Day()+30,
-		snoozeMonthHourLocal, 0, 0, 0, loc)
-	offset := (int(time.Monday) - int(plus30.Weekday()) + 7) % 7
-	return plus30.AddDate(0, 0, offset).UTC(), nil
-}
-
-// snoozeUntilNextMondayAt is the pure computation behind
-// SnoozeUntilNextMonday. "Next Monday" is the nearest future Monday
-// counting today's calendar day as not-Monday — so tapping on Monday
-// lands you seven days out, not back to 03:00 that same morning.
-func snoozeUntilNextMondayAt(now time.Time, tz string) (time.Time, error) {
-	if tz == "" {
-		tz = "UTC"
-	}
-	loc, err := time.LoadLocation(tz)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("loading timezone %q: %w", tz, err)
-	}
-	local := now.In(loc)
-	// Weekday(): Sunday=0, Monday=1, ..., Saturday=6. We want the offset
-	// to the next Monday strictly after today; if today is Monday the
-	// user means the following week.
-	offset := (int(time.Monday) - int(local.Weekday()) + 7) % 7
-	if offset == 0 {
-		offset = 7
-	}
-	advanced := time.Date(local.Year(), local.Month(), local.Day()+offset,
-		snoozeHourLocal, 0, 0, 0, loc)
-	return advanced.UTC(), nil
-}
-
-// Snooze hides the task from the caller's swipe feed until `until`. Re-snooze
-// overwrites the timestamp. A comment event records the action for the audit
-// log — we reuse the existing comment type rather than a new event_type so
-// the CHECK constraint stays narrow.
-func (s *TaskService) Snooze(ctx context.Context, c *services.Caller, taskID uuid.UUID, until time.Time) (*Task, error) {
-	t, err := getTask(ctx, s.pool, c.TenantID, taskID)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, services.ErrNotFound
-		}
-		return nil, err
-	}
-	if !s.canRead(ctx, c, t) {
-		return nil, services.ErrNotFound
-	}
-	if !s.canWrite(ctx, c, t) {
-		return nil, services.ErrForbidden
-	}
-	if err := updateTask(ctx, s.pool, c.TenantID, taskID, TaskUpdates{SnoozedUntil: &until}); err != nil {
-		return nil, err
-	}
-	_ = appendEvent(ctx, s.pool, c.TenantID, taskID, &c.UserID, "comment",
-		"Snoozed until "+until.Format(time.RFC3339), "", "")
-	return getTask(ctx, s.pool, c.TenantID, taskID)
-}
-
 // AddComment appends a comment to the activity log.
 func (s *TaskService) AddComment(ctx context.Context, c *services.Caller, taskID uuid.UUID, content string) error {
 	t, err := getTask(ctx, s.pool, c.TenantID, taskID)
@@ -562,7 +450,19 @@ func (s *TaskService) AddComment(ctx context.Context, c *services.Caller, taskID
 	if !s.canRead(ctx, c, t) {
 		return services.ErrNotFound
 	}
-	return appendEvent(ctx, s.pool, c.TenantID, taskID, &c.UserID, "comment", content, "", "")
+	return s.addComment(ctx, c, t, content)
+}
+
+func (s *TaskService) addComment(ctx context.Context, c *services.Caller, t *Task, content string) error {
+	if err := appendEvent(ctx, s.pool, c.TenantID, t.ID, &c.UserID, "comment", content, "", ""); err != nil {
+		return err
+	}
+	// A comment on someone else's desk wakes them if they are an agent.
+	// Never the author's own: an agent's summary must not wake itself.
+	if t.AssigneeUserID != nil && *t.AssigneeUserID != c.UserID {
+		notifyAgentWork(ctx, AgentWorkComment, c, t)
+	}
+	return nil
 }
 
 // canRead and canWrite collapse to the same check now that visibility is
@@ -581,82 +481,4 @@ func (s *TaskService) canRead(ctx context.Context, c *services.Caller, t *Task) 
 
 func (s *TaskService) canWrite(ctx context.Context, c *services.Caller, t *Task) bool {
 	return s.canRead(ctx, c, t)
-}
-
-// FormatTask formats a task for display.
-func FormatTask(t *Task) string {
-	return formatTaskLine(t, true)
-}
-
-func formatTaskLine(t *Task, truncateDesc bool) string {
-	var status string
-	switch t.Status {
-	case "open":
-		status = "Open"
-	case "in_progress":
-		status = "In Progress"
-	case "blocked":
-		status = "Blocked"
-	case "done":
-		status = "Done"
-	case "cancelled":
-		status = "Cancelled"
-	default:
-		status = t.Status
-	}
-
-	var b strings.Builder
-	fmt.Fprintf(&b, "[%s] %s — %s (priority: %s)", t.ID, t.Title, status, t.Priority)
-
-	if t.AssigneeUserID == nil {
-		b.WriteString(" [unassigned]")
-	}
-	if t.DueDate != nil {
-		fmt.Fprintf(&b, " [due: %s]", t.DueDate.Format("2006-01-02"))
-	}
-	if t.BlockedReason != "" {
-		b.WriteString("\n  Blocked: ")
-		b.WriteString(t.BlockedReason)
-	}
-	if t.Description != "" {
-		desc := t.Description
-		if truncateDesc && len(desc) > 100 {
-			desc = desc[:100] + "..."
-		}
-		b.WriteString("\n  ")
-		b.WriteString(desc)
-	}
-	return b.String()
-}
-
-// FormatTaskDetailed formats a task with its events for display.
-func FormatTaskDetailed(t *Task, events []TaskEvent) string {
-	var b strings.Builder
-	b.WriteString(formatTaskLine(t, false))
-	if t.ClosedAt != nil {
-		b.WriteString("\n  Closed: ")
-		b.WriteString(t.ClosedAt.Format(time.RFC3339))
-	}
-	if len(events) > 0 {
-		b.WriteString("\n\nRecent activity:")
-		for _, e := range events {
-			ts := e.CreatedAt.Format("2006-01-02 15:04")
-			switch e.EventType {
-			case "comment":
-				fmt.Fprintf(&b, "\n  [%s] %s", ts, e.Content)
-			case "status_change":
-				fmt.Fprintf(&b, "\n  [%s] Status: %s → %s", ts, e.OldValue, e.NewValue)
-				if e.Content != "" {
-					fmt.Fprintf(&b, " (%s)", e.Content)
-				}
-			case "assignment":
-				fmt.Fprintf(&b, "\n  [%s] Re-scoped: %s → %s", ts, e.OldValue, e.NewValue)
-			case "assignee_change":
-				fmt.Fprintf(&b, "\n  [%s] Assignee: %s → %s", ts, e.OldValue, e.NewValue)
-			case "priority_change":
-				fmt.Fprintf(&b, "\n  [%s] Priority: %s → %s", ts, e.OldValue, e.NewValue)
-			}
-		}
-	}
-	return b.String()
 }

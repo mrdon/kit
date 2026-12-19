@@ -49,6 +49,10 @@ func snapshotToolPolicies(ctx context.Context) map[string]tools.Policy {
 // makes the PolicyGate check pass; the resolve token threads through
 // to the handler as the idempotency key.
 //
+// The call runs as the approver, with the workspace's plain Slack client,
+// whoever asked for it. P2 of docs/agent-swarm.md posts under the agent's
+// persona here when the card's origin job is an agent_task.
+//
 // We load tenant + user from the pool to populate ExecContext.
 // Session is nil — handlers for PolicyGate tools shouldn't depend on
 // per-session state (they're approved one-shots). If a future gated

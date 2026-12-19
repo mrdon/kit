@@ -43,6 +43,7 @@ var hoursTools = []services.ToolMeta{
 	},
 	{
 		Name:        "list_holiday_hours",
+		Effect:      services.EffectRead,
 		Description: "List the holiday hours set from today on.",
 		Schema:      services.Props(map[string]any{}),
 	},

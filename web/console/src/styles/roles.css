@@ -44,6 +44,17 @@
   white-space: nowrap;
 }
 
+/* Marks a named agent's row: not a person, and never an admin. */
+.roles-agent-badge {
+  margin-left: 0.4rem;
+  padding: 0.05rem 0.35rem;
+  border: 1px solid var(--line);
+  border-radius: 0.6rem;
+  font-size: 0.7rem;
+  font-weight: 500;
+  color: var(--muted);
+}
+
 .roles-cell {
   text-align: center;
 }

@@ -1,0 +1,315 @@
+package agents
+
+// The wake path: a task event that concerns an agent becomes a queued run.
+// The task app calls in through task.OnAgentWork; nothing here calls the
+// model.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/mrdon/kit/internal/apps/cards"
+	"github.com/mrdon/kit/internal/apps/task"
+	"github.com/mrdon/kit/internal/models"
+	"github.com/mrdon/kit/internal/services"
+)
+
+// checkAssign is task.OnAgentWork.CheckAssign. Assigning a task to an
+// agent is what makes it work, so it is checked before the task is
+// written: the task's role has to be one of the agent's, and whoever is
+// assigning has to be an admin or share a role with it.
+func (s *AgentService) checkAssign(ctx context.Context, c *services.Caller, roleID, assigneeID uuid.UUID) (bool, error) {
+	a, err := getAgent(ctx, s.pool, c.TenantID, assigneeID)
+	if err != nil {
+		return false, err
+	}
+	if a == nil {
+		return false, nil // a person
+	}
+	if a.DeletedAt != nil {
+		return true, errors.New("that agent has been deleted; pick another assignee")
+	}
+	if !a.Enabled {
+		return true, fmt.Errorf("%s is disabled and can't take work; pick another assignee", a.Name)
+	}
+	explicit, _, err := agentRoles(ctx, s.pool, c.TenantID, a.UserID)
+	if err != nil {
+		return true, err
+	}
+	// The task's role may be the implicit member role, which every user
+	// (agents included) holds. The caller's side of the check may not:
+	// member is not something anyone decided about this agent.
+	held, err := models.GetUserRoleIDs(ctx, s.pool, c.TenantID, a.UserID)
+	if err != nil {
+		return true, err
+	}
+	if !slices.Contains(held, roleID) {
+		return true, fmt.Errorf("%s doesn't work in the role that owns this task; give it that role (set_agent_roles) or pick another assignee", a.Name)
+	}
+	if c.IsAdmin {
+		return true, nil
+	}
+	for _, id := range explicit {
+		if slices.Contains(c.RoleIDs, id) {
+			return true, nil
+		}
+	}
+	return true, fmt.Errorf("you can only give work to %s if you are an admin or share one of its roles", a.Name)
+}
+
+// onTaskEvent is task.OnAgentWork.Notify. It must not fail the task write
+// that triggered it, so everything that goes wrong is logged here.
+func (s *AgentService) onTaskEvent(ctx context.Context, ev task.AgentWork) {
+	t := ev.Task
+	if t == nil || ev.Caller == nil {
+		return
+	}
+	var err error
+	switch ev.Kind {
+	case task.AgentWorkAssigned:
+		err = s.wake(ctx, t, TriggerTask, ev.Caller.UserID)
+	case task.AgentWorkComment:
+		if !task.IsClosed(t.Status) {
+			err = s.wake(ctx, t, TriggerComment, ev.Caller.UserID)
+		}
+	case task.AgentWorkReopened:
+		if !task.IsClosed(t.Status) {
+			err = s.wake(ctx, t, TriggerTask, ev.Caller.UserID)
+		}
+	case task.AgentWorkClosed:
+		err = s.onTaskClosed(ctx, t)
+	}
+	if err != nil {
+		slog.Error("agent wake hook failed", "kind", ev.Kind, "task_id", t.ID, "tenant_id", t.TenantID, "error", err)
+	}
+}
+
+// wake queues a run for the task's assignee if that is a live agent.
+func (s *AgentService) wake(ctx context.Context, t *task.Task, trigger string, requestedBy uuid.UUID) error {
+	if t.AssigneeUserID == nil {
+		return nil
+	}
+	a, err := getAgent(ctx, s.pool, t.TenantID, *t.AssigneeUserID)
+	if err != nil || a == nil {
+		return err
+	}
+	_, err = s.Enqueue(ctx, a.UserID, t, trigger, &requestedBy)
+	return err
+}
+
+// onTaskClosed ends runs that were waiting on an approval for a task that
+// is now closed, and cancels their cards: nobody should be asked to
+// approve work on a finished task.
+func (s *AgentService) onTaskClosed(ctx context.Context, t *task.Task) error {
+	runs, err := liveRunsForTask(ctx, s.pool, t.TenantID, t.ID)
+	if err != nil {
+		return err
+	}
+	for _, r := range runs {
+		if r.Status != StatusWaitingDecision {
+			continue // a queued or running run notices for itself
+		}
+		if err := s.endForClosedTask(ctx, &r); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// endForClosedTask cancels a run's pending cards and ends it, because its
+// task is closed: nothing it was waiting to do should happen now.
+func (s *AgentService) endForClosedTask(ctx context.Context, r *Run) error {
+	if r.JobID != nil {
+		if _, err := cards.CancelPendingForJob(ctx, r.TenantID, *r.JobID); err != nil {
+			return err
+		}
+	}
+	_, err := endRun(ctx, s.pool, r.TenantID, r.ID, StatusCompleted,
+		"The task was closed while this run was waiting for approval, so the approval card was cancelled.", "")
+	return err
+}
+
+// EnqueueResult says what Enqueue did.
+type EnqueueResult struct {
+	// Run is the run that was written: queued, or refused (skipped_*).
+	// Nil when nothing was queued: the agent is switched off, or the task
+	// already has a live run (which then has the wake recorded on it).
+	Run *Run
+}
+
+// refusal is why a run was not queued.
+type refusal struct {
+	status string
+	note   string
+}
+
+// Enqueue queues one run of an agent on a task. In one transaction it
+// checks the agent is enabled, that it has runs left on this task and
+// budget left today, then writes the agent_runs row and the run-once jobs
+// row that carries it. A run refused by a limit is recorded as skipped,
+// and the task gets a comment and is blocked so a person sees why nothing
+// happened.
+func (s *AgentService) Enqueue(ctx context.Context, agentID uuid.UUID, t *task.Task, trigger string, requestedBy *uuid.UUID) (EnqueueResult, error) {
+	tenant, err := models.GetTenantByID(ctx, s.pool, t.TenantID)
+	if err != nil || tenant == nil {
+		return EnqueueResult{}, fmt.Errorf("loading tenant: %w", errors.Join(err, services.ErrNotFound))
+	}
+	var run *Run
+	var why *refusal
+	err = s.inTx(ctx, func(tx pgx.Tx) error {
+		var txErr error
+		run, why, txErr = s.enqueueTx(ctx, tx, tenant, agentID, t, trigger, requestedBy)
+		return txErr
+	})
+	if isLiveRunConflict(err) {
+		// Lost a race with another wake for the same task. That run has
+		// not started, so it will read whatever this one would have.
+		return EnqueueResult{}, nil
+	}
+	if err != nil {
+		return EnqueueResult{}, err
+	}
+	switch {
+	case why != nil:
+		s.noteAndBlock(ctx, t.TenantID, agentID, t.ID, why.note, "Agent run refused: "+why.status)
+	case run != nil && s.kicker != nil:
+		s.kicker.Kick()
+	}
+	return EnqueueResult{Run: run}, nil
+}
+
+func (s *AgentService) enqueueTx(
+	ctx context.Context, tx pgx.Tx, tenant *models.Tenant, agentID uuid.UUID,
+	t *task.Task, trigger string, requestedBy *uuid.UUID,
+) (*Run, *refusal, error) {
+	// Lock the profile so two wakes for one agent count runs and spend one
+	// after the other, not both against the same snapshot.
+	if _, err := tx.Exec(ctx,
+		`SELECT 1 FROM agent_profiles WHERE tenant_id = $1 AND user_id = $2 FOR UPDATE`,
+		tenant.ID, agentID); err != nil {
+		return nil, nil, fmt.Errorf("locking agent profile: %w", err)
+	}
+	a, err := getAgent(ctx, tx, tenant.ID, agentID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if a == nil || a.DeletedAt != nil || !a.Enabled {
+		return nil, nil, nil
+	}
+	live, err := liveRunsForTask(ctx, tx, tenant.ID, t.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(live) > 0 {
+		// The task's one live slot is taken. Leave a note on that run: if
+		// it starts a stretch after this it will read the task and see
+		// what this wake was about, and if it ends first a follow-up run
+		// is queued (followUp).
+		return nil, nil, requestWake(ctx, tx, tenant.ID, live[0].ID, requestedBy)
+	}
+	run := &Run{
+		ID: uuid.New(), TenantID: tenant.ID, AgentUserID: a.UserID, TaskID: &t.ID,
+		Trigger: trigger, RequestedBy: requestedBy, OnBehalfOf: t.OnBehalfOf,
+		Model: a.DefaultModel, Status: StatusQueued,
+	}
+	why, err := s.checkLimits(ctx, tx, tenant, a, t.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if why != nil {
+		now := time.Now()
+		run.Status, run.Summary, run.FinishedAt = why.status, why.note, &now
+		return run, why, insertRun(ctx, tx, run)
+	}
+	job, err := s.insertRunJob(ctx, tx, tenant, a, t, run.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	run.JobID = &job.ID
+	return run, nil, insertRun(ctx, tx, run)
+}
+
+// checkLimits returns why the agent may not run on this task right now, or
+// nil if it may.
+func (s *AgentService) checkLimits(ctx context.Context, tx pgx.Tx, tenant *models.Tenant, a *Agent, taskID uuid.UUID) (*refusal, error) {
+	n, err := countRunsOnTask(ctx, tx, tenant.ID, a.UserID, taskID)
+	if err != nil {
+		return nil, err
+	}
+	if n >= a.MaxRunsPerTask {
+		return &refusal{StatusSkippedRuns, fmt.Sprintf(
+			"%s has already run %d times on this task, which is its limit, so it did not run again. Someone needs to pick this up, or an admin can raise the limit (update_agent max_runs_per_task).",
+			a.Name, n)}, nil
+	}
+	spent, err := spendSince(ctx, tx, tenant.ID, a.UserID, localMidnight(tenant.Timezone, time.Now()))
+	if err != nil {
+		return nil, err
+	}
+	if spent >= a.DailyBudgetUSD {
+		return &refusal{StatusSkippedBudget, fmt.Sprintf(
+			"%s has spent $%.2f today, which reaches its daily budget of $%.2f, so it did not run. It can run again tomorrow, or an admin can raise the budget (update_agent daily_budget_usd).",
+			a.Name, spent, a.DailyBudgetUSD)}, nil
+	}
+	return nil, nil //nolint:nilnil // no refusal and no error: the agent may run
+}
+
+// runJobConfig is what an agent_task job carries besides its policy.
+type runJobConfig struct {
+	RunID         uuid.UUID  `json:"run_id"`
+	TaskID        *uuid.UUID `json:"task_id,omitempty"`
+	OriginChannel string     `json:"origin_channel,omitempty"`
+	OriginThread  string     `json:"origin_thread,omitempty"`
+}
+
+// insertRunJob writes the jobs row for a run, with the policy compiled
+// from the agent's grants as they stand now. A later grant or revoke
+// rewrites it for as long as the run is live (refreshLivePolicies).
+func (s *AgentService) insertRunJob(ctx context.Context, tx pgx.Tx, tenant *models.Tenant, a *Agent, t *task.Task, runID uuid.UUID) (*models.Job, error) {
+	granted, err := listGrantedTools(ctx, tx, tenant.ID, a.UserID)
+	if err != nil {
+		return nil, err
+	}
+	hasThread := t.OriginSlackChannel != "" && t.OriginSlackThreadTS != ""
+	cfg, err := json.Marshal(runJobConfig{
+		RunID: runID, TaskID: &t.ID,
+		OriginChannel: t.OriginSlackChannel, OriginThread: t.OriginSlackThreadTS,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("encoding run config: %w", err)
+	}
+	cfg, err = models.SetConfigPolicy(cfg, compilePolicy(granted, hasThread))
+	if err != nil {
+		return nil, fmt.Errorf("encoding run policy: %w", err)
+	}
+	tz := tenant.Timezone
+	if tz == "" {
+		tz = "UTC"
+	}
+	return models.CreateAgentTaskJobTx(ctx, tx, tenant.ID, a.UserID,
+		fmt.Sprintf("%s: %s", a.Name, t.Title), tz, t.OriginSlackChannel, cfg)
+}
+
+// localMidnight is the start of today in the tenant's timezone.
+func localMidnight(tz string, now time.Time) time.Time {
+	loc, err := time.LoadLocation(tz)
+	if err != nil || tz == "" {
+		loc = time.UTC
+	}
+	local := now.In(loc)
+	return time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, loc)
+}
+
+// isLiveRunConflict reports a violation of the one-live-run-per-task index.
+func isLiveRunConflict(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "agent_runs_one_live_per_task"
+}

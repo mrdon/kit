@@ -35,6 +35,11 @@ type Caller struct {
 	Roles    []string    // role names the user holds (display + permission checks by name)
 	RoleIDs  []uuid.UUID // role IDs the user holds (used by scope-table joins)
 	IsAdmin  bool
+	// AgentUser is true when UserID is a named agent (users.is_agent)
+	// rather than a person. Human-only actions, such as resolving a
+	// decision card, refuse it. Not to be confused with Kind ==
+	// CallerAgent, which is any scheduled job acting for its owner.
+	AgentUser bool
 	// Timezone is the IANA tz of the caller, resolved as user.Timezone with
 	// fallback to tenant.Timezone, then "UTC". Always populated.
 	Timezone string
@@ -87,7 +92,28 @@ type ToolMeta struct {
 	Schema         map[string]any // JSON Schema for input
 	AdminOnly      bool
 	VisibleToRoles []string
+	// Effect says where the tool's result lands; see ToolEffect. Empty
+	// means unclassified, and an unclassified tool can't be granted to a
+	// named agent.
+	Effect ToolEffect
 }
+
+// ToolEffect classifies a tool by where its effect lands. Named agents
+// (internal/apps/agents) run without asking inside Kit and ask a person
+// only for what leaves it, so this is what decides whether a granted
+// tool's call files an approval card.
+type ToolEffect string
+
+const (
+	// EffectRead changes nothing.
+	EffectRead ToolEffect = "read"
+	// EffectInternal writes something that stays in Kit: a task, a
+	// comment, a memory, a briefing, a drafted decision card.
+	EffectInternal ToolEffect = "internal"
+	// EffectExternal leaves Kit: a post to a channel, an email, a write to
+	// Square. A named agent's call to one always goes through approval.
+	EffectExternal ToolEffect = "external"
+)
 
 // Common service errors.
 var (

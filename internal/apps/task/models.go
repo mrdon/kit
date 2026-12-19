@@ -62,6 +62,16 @@ type Task struct {
 	// from the source email) so repeated scans never spawn duplicate tasks.
 	// Not selected back by list/get queries — it is write-only provenance.
 	DedupKey string `json:"dedup_key,omitempty"`
+
+	// OriginSlackChannel and OriginSlackThreadTS are the Slack thread the
+	// work was asked in, when there was one: an agent assigned the task
+	// replies there. Empty for tasks made anywhere else.
+	OriginSlackChannel  string `json:"origin_slack_channel,omitempty"`
+	OriginSlackThreadTS string `json:"origin_slack_thread_ts,omitempty"`
+	// OnBehalfOf is the task's subject user, carried into every agent run
+	// on it. Nil for most tasks: asking for work doesn't make you its
+	// subject.
+	OnBehalfOf *uuid.UUID `json:"on_behalf_of,omitempty"`
 }
 
 // TaskEvent represents an entry in the activity log.
@@ -131,12 +141,13 @@ type TaskUpdates struct {
 // taskColumns is the SELECT list for app_tasks, always aliased as t. in the
 // query — the alias is required because list queries JOIN scopes which has
 // its own id/tenant_id columns.
-const taskColumns = `t.id, t.tenant_id, t.title, t.description, t.status, t.priority, t.category, t.blocked_reason, t.scope_id, t.assignee_user_id, t.due_date, t.snoozed_until, t.resolutions, t.created_at, t.updated_at, t.closed_at`
+const taskColumns = `t.id, t.tenant_id, t.title, t.description, t.status, t.priority, t.category, t.blocked_reason, t.scope_id, t.assignee_user_id, t.due_date, t.snoozed_until, t.resolutions, t.created_at, t.updated_at, t.closed_at, t.origin_slack_channel, t.origin_slack_thread_ts, t.on_behalf_of`
 
 func scanTask(row interface{ Scan(...any) error }) (*Task, error) {
 	var t Task
 	var description, category, blockedReason *string
 	var dueDate, snoozedUntil *time.Time
+	var originChannel, originThread *string
 	var resolutionsJSON []byte
 	err := row.Scan(
 		&t.ID, &t.TenantID, &t.Title, &description,
@@ -144,9 +155,16 @@ func scanTask(row interface{ Scan(...any) error }) (*Task, error) {
 		&t.ScopeID, &t.AssigneeUserID, &dueDate, &snoozedUntil,
 		&resolutionsJSON,
 		&t.CreatedAt, &t.UpdatedAt, &t.ClosedAt,
+		&originChannel, &originThread, &t.OnBehalfOf,
 	)
 	if err != nil {
 		return nil, err
+	}
+	if originChannel != nil {
+		t.OriginSlackChannel = *originChannel
+	}
+	if originThread != nil {
+		t.OriginSlackThreadTS = *originThread
 	}
 	if description != nil {
 		t.Description = *description
@@ -175,12 +193,14 @@ func scanTask(row interface{ Scan(...any) error }) (*Task, error) {
 // instead of creating a duplicate. Tasks without a key are never constrained.
 func createTask(ctx context.Context, pool *pgxpool.Pool, t *Task) (existed bool, err error) {
 	err = pool.QueryRow(ctx, `
-		INSERT INTO app_tasks (tenant_id, title, description, status, priority, scope_id, assignee_user_id, due_date, dedup_key)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		INSERT INTO app_tasks (tenant_id, title, description, status, priority, scope_id, assignee_user_id, due_date, dedup_key,
+			origin_slack_channel, origin_slack_thread_ts, on_behalf_of)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 		ON CONFLICT (tenant_id, dedup_key) WHERE dedup_key IS NOT NULL DO NOTHING
 		RETURNING id, created_at, updated_at`,
 		t.TenantID, t.Title, nilIfEmpty(t.Description), t.Status, t.Priority,
 		t.ScopeID, t.AssigneeUserID, t.DueDate, nilIfEmpty(t.DedupKey),
+		nilIfEmpty(t.OriginSlackChannel), nilIfEmpty(t.OriginSlackThreadTS), t.OnBehalfOf,
 	).Scan(&t.ID, &t.CreatedAt, &t.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// DO NOTHING suppressed the insert: a task with this dedup_key already

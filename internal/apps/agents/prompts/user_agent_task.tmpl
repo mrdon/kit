@@ -1,0 +1,33 @@
+{{ if eq .Trigger "comment" -}}
+There is a new comment on a task assigned to you. Read the activity log, newest last, and carry on from where the task stands.
+{{- else if gt .RunNumber 1 -}}
+A task you worked on before is back on your desk: it was reopened or handed back to you. Read the activity log, newest last, and carry on from where the task stands.
+{{- else -}}
+A task has been assigned to you.
+{{- end }}
+
+Task: {{ .Title }}
+Task ID: {{ .TaskID }}
+Role: {{ .Role }}
+Status: {{ .Status }}
+Priority: {{ .Priority }}
+{{- if .DueDate }}
+Due: {{ .DueDate }}
+{{- end }}
+{{- if .RequestedBy }}
+Asked by: {{ .RequestedBy }}
+{{- end }}
+{{- if .OnBehalfOf }}
+On behalf of: {{ .OnBehalfOf }}
+{{- end }}
+{{- if .BlockedReason }}
+Blocked because: {{ .BlockedReason }}
+{{- end }}
+
+Description:
+{{ if .Description }}{{ .Description }}{{ else }}(none){{ end }}
+
+Activity log, oldest first:
+{{ if .History }}{{ .History }}{{ else }}(nothing yet){{ end }}
+
+Run {{ .RunNumber }} of at most {{ .MaxRuns }} on this task. Finish with finish_task_run.

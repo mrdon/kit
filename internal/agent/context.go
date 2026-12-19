@@ -26,6 +26,20 @@ type JobContext struct {
 	// enforces allow-list / force-gate / pinned_args on every tool call
 	// in this run. Nil means "no restrictions" — today's behaviour.
 	Policy *models.Policy
+
+	// Label names the job for attribution. Empty derives one from
+	// Description, which suits a prompt but not a named agent.
+	Label string
+
+	// SkipTaskPrompt leaves the scheduled-job block (description and
+	// author) out of the system prompt. A named agent's run brings its own
+	// suffix and has no author to credit.
+	SkipTaskPrompt bool
+
+	// GateRoleScopes and GateResumeOnSkip are copied onto the ExecContext;
+	// see tools.ExecContext for what they do to approval cards.
+	GateRoleScopes   []string
+	GateResumeOnSkip bool
 }
 
 // BuildSystemPrompt assembles the system prompt from platform rules, tenant info,
@@ -80,7 +94,7 @@ func BuildSystemPrompt(ctx context.Context, pool *pgxpool.Pool, baseURL string, 
 	}
 
 	// Scheduled job context
-	if taskCtx != nil {
+	if taskCtx != nil && !taskCtx.SkipTaskPrompt {
 		parts = append(parts, mustRender("system_task_execution.tmpl", map[string]any{
 			"Description":   taskCtx.Description,
 			"AuthorName":    taskCtx.AuthorName,

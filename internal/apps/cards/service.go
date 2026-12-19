@@ -57,6 +57,7 @@ type CardService struct {
 	toolExec     ToolExecutor      // set by CardsApp.ConfigureToolExecutor; required for resolve-with-tool
 	baseURL      string            // set by CardsApp.Configure; used to build HALTED card URLs
 	pushNotifier PushNotifier      // set by CardsApp.ConfigurePushNotifier; optional out-of-band alerting
+	agentAnswer  AgentAnswerHook   // set by SetAgentAnswerHook; nil without the agents app
 }
 
 // PushNotifier is the small slice of Messenger CardService uses to send
@@ -113,6 +114,9 @@ func (s *CardService) policyOf(toolName string) tools.Policy {
 // approval time (see §4a and §5 of the plan).
 func (s *CardService) CreateDecision(ctx context.Context, c *services.Caller, in CardCreateInput) (*Card, error) {
 	if err := s.enforceScopeAccess(c, in.RoleScopes, in.UserScopes); err != nil {
+		return nil, err
+	}
+	if err := refuseUnscopedAgentCard(c, in); err != nil {
 		return nil, err
 	}
 	return s.createDecisionImpl(ctx, c.TenantID, in)
@@ -182,6 +186,9 @@ func (s *CardService) CreateBriefing(ctx context.Context, c *services.Caller, in
 	if err := s.enforceScopeAccess(c, in.RoleScopes, in.UserScopes); err != nil {
 		return nil, err
 	}
+	if err := refuseUnscopedAgentCard(c, in); err != nil {
+		return nil, err
+	}
 	return s.createBriefingImpl(ctx, c.TenantID, in)
 }
 
@@ -245,6 +252,23 @@ func (s *CardService) maybePushUrgent(ctx context.Context, card *Card, in CardCr
 	}
 }
 
+// checkScopeUpdate applies the scope rules to an update that changes who
+// a card is for.
+func (s *CardService) checkScopeUpdate(c *services.Caller, u CardUpdates) error {
+	if u.RoleScopes == nil && u.UserScopes == nil {
+		return nil
+	}
+	var roles []string
+	var users []uuid.UUID
+	if u.RoleScopes != nil {
+		roles = *u.RoleScopes
+	}
+	if u.UserScopes != nil {
+		users = *u.UserScopes
+	}
+	return s.enforceScopeAccess(c, roles, users)
+}
+
 // Update applies a CardUpdates. Caller must have write access on the card.
 //
 // On pending decision cards, `options` replacement is refused — all
@@ -260,6 +284,9 @@ func (s *CardService) Update(ctx context.Context, c *services.Caller, cardID uui
 	}
 	if !canWrite(c, existing) {
 		return nil, services.ErrForbidden
+	}
+	if c.AgentUser && existing.Kind == CardKindDecision {
+		return nil, ErrAgentCannotEdit
 	}
 	// Validate enum fields on updates.
 	if u.State != nil && !u.State.Valid() {
@@ -289,18 +316,8 @@ func (s *CardService) Update(ctx context.Context, c *services.Caller, cardID uui
 	if u.Briefing != nil && u.Briefing.Severity != nil && !u.Briefing.Severity.Valid() {
 		return nil, fmt.Errorf("invalid severity %q", *u.Briefing.Severity)
 	}
-	if u.RoleScopes != nil || u.UserScopes != nil {
-		var roles []string
-		var users []uuid.UUID
-		if u.RoleScopes != nil {
-			roles = *u.RoleScopes
-		}
-		if u.UserScopes != nil {
-			users = *u.UserScopes
-		}
-		if err := s.enforceScopeAccess(c, roles, users); err != nil {
-			return nil, err
-		}
+	if err := s.checkScopeUpdate(c, u); err != nil {
+		return nil, err
 	}
 	card, err := updateCardTx(ctx, s.pool, c.TenantID, cardID, u)
 	if err != nil {

@@ -77,7 +77,17 @@ func handleCreateDecision(svc *CardService) tools.HandlerFunc {
 			sid := ec.Session.ID
 			originSessionID = &sid
 		}
-		card, err := svc.CreateDecision(ec.Ctx, ec.Caller(), CardCreateInput{
+		caller := ec.Caller()
+		if caller.AgentUser {
+			scopes, err := agentCardInput(ec, inp.Options)
+			if err != nil {
+				return "", err
+			}
+			// No session: only a gate card resumes an agent's run. The
+			// answer to this one comes back as a comment on the task.
+			inp.RoleScopes, originSessionID = scopes, nil
+		}
+		card, err := svc.CreateDecision(ec.Ctx, caller, CardCreateInput{
 			Title:      inp.Title,
 			Body:       inp.Context,
 			RoleScopes: inp.RoleScopes,
@@ -111,7 +121,15 @@ func handleCreateBriefing(svc *CardService) tools.HandlerFunc {
 		if err := json.Unmarshal(input, &inp); err != nil {
 			return "", fmt.Errorf("parsing input: %w", err)
 		}
-		card, err := svc.CreateBriefing(ec.Ctx, ec.Caller(), CardCreateInput{
+		caller := ec.Caller()
+		if caller.AgentUser {
+			scopes, err := agentCardInput(ec, nil)
+			if err != nil {
+				return "", err
+			}
+			inp.RoleScopes = scopes
+		}
+		card, err := svc.CreateBriefing(ec.Ctx, caller, CardCreateInput{
 			Title:      inp.Title,
 			Body:       inp.Body,
 			RoleScopes: inp.RoleScopes,

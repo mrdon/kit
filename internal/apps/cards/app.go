@@ -211,7 +211,8 @@ const (
 // LLM gets strong hints about valid enum values.
 var cardsTools = []services.ToolMeta{
 	{
-		Name: ToolCreateDecision,
+		Name:   ToolCreateDecision,
+		Effect: services.EffectInternal,
 		Description: "Create a decision card. The user will see this in their swipe stack and pick an option. " +
 			"An option can carry a concrete tool call (tool_name + tool_arguments) that Kit runs with the user's approved input " +
 			"when they tap Approve. It can also carry a 'prompt' — but note: prompt is a POST-execution follow-up, fed to the agent " +
@@ -259,6 +260,7 @@ var cardsTools = []services.ToolMeta{
 	},
 	{
 		Name:        ToolCreateBriefing,
+		Effect:      services.EffectInternal,
 		Description: "Create a briefing card — an informational update. Put any links in the markdown body for now. Use severity info (default), notable, or important.",
 		Schema: services.PropsReq(map[string]any{
 			"title":    services.Field("string", "Short heading"),
@@ -329,6 +331,7 @@ var cardsTools = []services.ToolMeta{
 	},
 	{
 		Name:        ToolListDecisions,
+		Effect:      services.EffectRead,
 		Description: "List decisions visible to the caller, with optional state/priority filters.",
 		Schema: services.Props(map[string]any{
 			"state":    services.Field("string", "pending, resolved, cancelled"),
@@ -337,6 +340,7 @@ var cardsTools = []services.ToolMeta{
 	},
 	{
 		Name:        ToolListBriefings,
+		Effect:      services.EffectRead,
 		Description: "List briefings visible to the caller, with optional state/severity filters.",
 		Schema: services.Props(map[string]any{
 			"state":    services.Field("string", "pending, archived, dismissed, saved"),
@@ -387,7 +391,8 @@ var cardsTools = []services.ToolMeta{
 		}, "card_id", "option_id"),
 	},
 	{
-		Name: ToolGetDecisionToolResult,
+		Name:   ToolGetDecisionToolResult,
+		Effect: services.EffectRead,
 		Description: "Fetch the full tool output from a resolved decision card. Use this when the session-replay 2KB-truncated " +
 			"version is insufficient — e.g. the follow-up agent needs the full list returned by a gated tool.",
 		Schema: services.PropsReq(map[string]any{

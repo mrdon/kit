@@ -121,6 +121,10 @@ var ErrLastAdmin = errors.New("cannot remove the last admin")
 // never stored as an assignment and can't be removed.
 var ErrCannotLeaveMember = errors.New("everyone is a member; the member role can't be removed")
 
+// ErrAgentAdmin is returned when something tries to make a named agent an
+// admin. An agent's roles are its data scope; admin would be all of it.
+var ErrAgentAdmin = errors.New("an agent can't be an admin")
+
 // Assign assigns a role to a user by Slack ID. Admin only.
 func (s *RoleService) Assign(ctx context.Context, c *Caller, slackUserID, roleName string) error {
 	if !c.IsAdmin {
@@ -141,6 +145,9 @@ func (s *RoleService) Assign(ctx context.Context, c *Caller, slackUserID, roleNa
 	user, err := models.GetOrCreateUser(ctx, s.pool, c.TenantID, slackUserID, "", "")
 	if err != nil {
 		return fmt.Errorf("resolving user: %w", err)
+	}
+	if user.IsAgent && roleName == models.RoleAdmin {
+		return ErrAgentAdmin
 	}
 	return models.AssignRole(ctx, s.pool, c.TenantID, user.ID, roleName)
 }
@@ -282,6 +289,8 @@ type UserRoles struct {
 	SlackUserID string
 	DisplayName string
 	Roles       []string
+	// IsAgent marks a named agent's row, so the matrix can badge it.
+	IsAgent bool
 }
 
 // WorkspaceLister returns the workspace's people (typically the Slack
@@ -327,6 +336,7 @@ func (s *RoleService) Membership(ctx context.Context, c *Caller, lister Workspac
 		ur := UserRoles{SlackUserID: p.SlackUserID, DisplayName: p.DisplayName}
 		if ku, ok := bySlack[p.SlackUserID]; ok {
 			ur.UserID = ku.ID.String()
+			ur.IsAgent = ku.IsAgent
 			names, err := s.EffectiveRoleNames(ctx, tenant, ku.ID)
 			if err != nil {
 				return nil, err

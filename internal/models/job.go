@@ -30,6 +30,10 @@ type JobType string
 const (
 	JobTypeAgent   JobType = "agent"
 	JobTypeBuiltin JobType = "builtin"
+	// JobTypeAgentTask is one run of a named agent on a task (the agents
+	// app owns the runner). These rows are plumbing, not something a person
+	// scheduled, so the job listings leave them out.
+	JobTypeAgentTask JobType = "agent_task"
 )
 
 // JobLane is the execution pool a job is claimed into. Deliberately not
@@ -244,6 +248,7 @@ func ListJobsForContext(ctx context.Context, pool *pgxpool.Pool, tenantID, userI
 		JOIN job_scopes ts ON ts.job_id = t.id AND ts.tenant_id = t.tenant_id
 		JOIN scopes sc ON sc.id = ts.scope_id
 		WHERE t.tenant_id = $1
+		AND t.job_type <> '`+string(JobTypeAgentTask)+`'
 		AND (`+scopeSQL+`)
 		ORDER BY t.created_at
 	`, args...)
@@ -261,9 +266,9 @@ func ListAllJobs(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID) ([
 	rows, err := pool.Query(ctx, `
 		SELECT `+jobColumns+`
 		FROM jobs
-		WHERE tenant_id = $1
+		WHERE tenant_id = $1 AND job_type <> $2
 		ORDER BY created_at
-	`, tenantID)
+	`, tenantID, JobTypeAgentTask)
 	if err != nil {
 		return nil, fmt.Errorf("listing all jobs: %w", err)
 	}

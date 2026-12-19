@@ -40,7 +40,8 @@ func (n *cardsPushNotifier) PushUrgent(ctx context.Context, tenantID, userID uui
 	if err != nil {
 		return fmt.Errorf("loading user for push: %w", err)
 	}
-	if user == nil || user.SlackUserID == "" {
+	// A named agent has no Slack account to DM.
+	if user == nil || user.SlackUserID == "" || user.IsAgent {
 		return nil
 	}
 	body := "*" + title + "*"

@@ -81,6 +81,8 @@ func handleCreateTask(svc *TaskService) tools.HandlerFunc {
 			in.DedupKey = fmt.Sprintf("email:%s:%d", ec.Caller().UserID.String(), inp.SourceEmailUID)
 		}
 
+		in.OriginSlackChannel, in.OriginSlackThreadTS = originThread(ec)
+
 		if inp.Assignee != "" {
 			id, msg := svc.ResolveAssignee(ec.Ctx, ec.Caller(), inp.Assignee)
 			if msg != "" {

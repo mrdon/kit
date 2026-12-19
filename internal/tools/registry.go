@@ -123,6 +123,18 @@ type ExecContext struct {
 	// Caller() then acts as the device, with the roles assigned to it,
 	// instead of as a user; User is nil.
 	Device *models.Actor
+
+	// GateRoleScopes scopes any approval card minted in this run to these
+	// roles instead of the whole tenant. A named agent's run sets it to the
+	// role that owns its task, so only that team sees (and can approve)
+	// what the agent wants to send. Empty keeps the tenant-wide default.
+	GateRoleScopes []string
+
+	// GateResumeOnSkip makes the card's Skip option wake the originating
+	// job too, so a run waiting on the card learns it was declined and can
+	// finish. Without it only Approve resumes, which suits a scheduled job
+	// but would leave a named agent's run waiting forever.
+	GateResumeOnSkip bool
 }
 
 // Caller builds a services.Caller from the current execution context.
@@ -213,7 +225,18 @@ type Def struct {
 type Registry struct {
 	defs     []Def
 	handlers map[string]HandlerFunc
+	// allUpFront sends every tool's schema in the request instead of
+	// deferring most behind tool search; see LoadAllUpFront.
+	allUpFront bool
 }
+
+// LoadAllUpFront stops deferring tools behind tool search. For a registry
+// already narrowed to a short list (a named agent's handful of tools), a
+// search round-trip per tool costs more than sending the schemas.
+func (r *Registry) LoadAllUpFront() { r.allUpFront = true }
+
+// AllUpFront reports whether LoadAllUpFront was called.
+func (r *Registry) AllUpFront() bool { return r.allUpFront }
 
 // GateCardPreview is the human-readable framing a gated tool provides
 // for its approval card. Empty fields fall back to the generic
@@ -410,7 +433,7 @@ func (r *Registry) Definitions() []anthropic.Tool {
 			Name:         d.Name,
 			Description:  d.Description,
 			InputSchema:  d.Schema,
-			DeferLoading: !alwaysLoaded[d.Name],
+			DeferLoading: !r.allUpFront && !alwaysLoaded[d.Name],
 		})
 	}
 	return tools
@@ -432,7 +455,7 @@ func (r *Registry) DefinitionsFor(caller *services.Caller) []anthropic.Tool {
 			Name:         d.Name,
 			Description:  d.Description,
 			InputSchema:  d.Schema,
-			DeferLoading: !alwaysLoaded[d.Name],
+			DeferLoading: !r.allUpFront && !alwaysLoaded[d.Name],
 		})
 	}
 	return out

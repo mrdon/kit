@@ -63,11 +63,13 @@ var slackTools = []services.ToolMeta{
 	},
 	{
 		Name:        "list_slack_channels",
+		Effect:      services.EffectRead,
 		Description: "List Slack channels configured for message search that you have access to.",
 		Schema:      services.Props(map[string]any{}),
 	},
 	{
 		Name:        "get_slack_messages",
+		Effect:      services.EffectRead,
 		Description: "Get messages from a configured Slack channel. Supports keyword filtering, date range, and cursor-based paging.",
 		Schema: services.PropsReq(map[string]any{
 			"channel_id": services.Field("string", "Slack channel ID to read from"),

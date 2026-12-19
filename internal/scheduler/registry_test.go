@@ -311,3 +311,39 @@ func TestFirstRegistryRun_GracePeriod(t *testing.T) {
 		t.Errorf("daily first run = %v, want %v (grace must not skip a whole day)", daily, want)
 	}
 }
+
+// System rows are attributed to a person. A named agent is a users row
+// too, but notifyJobOutcome DMs the owner of a failing row, and an agent
+// has no Slack account.
+func TestRegistryCreator_NeverPicksAnAgent(t *testing.T) {
+	pool := testdb.Open(t)
+	ctx := context.Background()
+	teamID := "T_regagent_" + uuid.NewString()
+	tenant, err := models.UpsertTenant(ctx, pool, teamID, "registry-agent-test", "encrypted-placeholder",
+		models.SanitizeSlug("regagent-"+uuid.NewString(), teamID), nil, nil)
+	if err != nil {
+		t.Fatalf("creating tenant: %v", err)
+	}
+	t.Cleanup(func() { _, _ = pool.Exec(ctx, "DELETE FROM tenants WHERE id = $1", tenant.ID) })
+	s := &Scheduler{pool: pool}
+
+	// The agent is the tenant's first (and only) user.
+	agentID := uuid.New()
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO users (id, tenant_id, slack_user_id, display_name, timezone, is_agent, created_at)
+		VALUES ($1, $2, $3, 'Promo Writer', 'UTC', true, now() - interval '1 day')`,
+		agentID, tenant.ID, models.AgentSlackID(agentID)); err != nil {
+		t.Fatalf("creating agent user: %v", err)
+	}
+	if got, err := s.registryCreator(ctx, tenant.ID); err != nil || got != uuid.Nil {
+		t.Errorf("with only an agent: creator = %s err=%v, want none", got, err)
+	}
+
+	person, err := models.GetOrCreateUser(ctx, pool, tenant.ID, "U_"+uuid.NewString()[:8], "A Person", "UTC")
+	if err != nil {
+		t.Fatalf("creating user: %v", err)
+	}
+	if got, err := s.registryCreator(ctx, tenant.ID); err != nil || got != person.ID {
+		t.Errorf("creator = %s err=%v, want the person %s", got, err, person.ID)
+	}
+}

@@ -1,0 +1,340 @@
+package agents
+
+// The runner: one claimed agent_task job becomes one stretch of an agent's
+// run, from its start (or from the approval it was waiting on) to wherever
+// it stops next.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+
+	"github.com/google/uuid"
+
+	"github.com/mrdon/kit/internal/agent"
+	"github.com/mrdon/kit/internal/anthropic"
+	"github.com/mrdon/kit/internal/apps/task"
+	"github.com/mrdon/kit/internal/models"
+	"github.com/mrdon/kit/internal/services"
+	kitslack "github.com/mrdon/kit/internal/slack"
+)
+
+// historyLimit is how many activity-log entries a run is shown.
+const historyLimit = 200
+
+// SlackFactory builds the Slack client a run posts with. Production
+// decrypts the tenant's bot token; tests hand back a capturing client.
+type SlackFactory func(ctx context.Context, tenant *models.Tenant) (*kitslack.Client, error)
+
+// runner is the scheduler.JobRunner for job_type 'agent_task'.
+type runner struct{ app *AgentsApp }
+
+func (r *runner) JobType() string { return string(models.JobTypeAgentTask) }
+
+// Run executes one claimed job. Like the other runners it owns the job
+// row's bookkeeping, and reports failures on the run and the task rather
+// than to the scheduler.
+func (r *runner) Run(ctx context.Context, job *models.Job) error {
+	var lastError *string
+	if err := r.app.execute(ctx, job); err != nil {
+		slog.Error("agent run failed", "job_id", job.ID, "tenant_id", job.TenantID, "error", err)
+		msg := err.Error()
+		lastError = &msg
+	}
+	// Detached: a shutdown cancels ctx, and a job left 'running' is only
+	// handed back by the startup recovery, long after.
+	rctx, cancel := detached(ctx)
+	defer cancel()
+	if err := models.ReleaseAgentTaskJob(rctx, r.app.pool, job.TenantID, job.ID, lastError); err != nil {
+		slog.Error("releasing agent run job", "job_id", job.ID, "error", err)
+	}
+	return nil
+}
+
+// runCtx is everything one stretch of a run needs, loaded up front.
+type runCtx struct {
+	job     *models.Job
+	run     *Run
+	tenant  *models.Tenant
+	agent   *Agent
+	user    *models.User
+	task    *task.Task
+	session *models.Session
+	resumed bool
+}
+
+// execute runs one stretch. An error return means the run could not be
+// carried out at all; outcomes of a run that did happen (finished, parked
+// on a card, out of turns) are recorded and return nil.
+func (a *AgentsApp) execute(ctx context.Context, job *models.Job) error {
+	if a.agent == nil || a.slackFor == nil {
+		return errors.New("agents app is not configured; cannot run")
+	}
+	rc, err := a.loadRun(ctx, job)
+	if err != nil || rc == nil {
+		return err
+	}
+	if stop, err := a.preflight(ctx, rc); stop || err != nil {
+		return err
+	}
+	if err := a.openSession(ctx, rc); err != nil {
+		return a.failRun(ctx, rc, "could not start: "+err.Error())
+	}
+	modelRef, err := ParseModelRef(rc.agent.DefaultModel)
+	if err != nil {
+		return a.failRun(ctx, rc, err.Error())
+	}
+	modelID := modelRef.ModelID()
+	started, err := markRunStarted(ctx, a.pool, rc.tenant.ID, rc.run.ID, rc.session.ID, modelID)
+	if err != nil || !started {
+		return err // not started: another scheduler has this run
+	}
+	in, err := a.buildRunInput(ctx, rc, modelID)
+	if err != nil {
+		return a.failRun(ctx, rc, err.Error())
+	}
+	var used usageDelta
+	in.OnUsage = func(model string, u anthropic.Usage) { used.add(rc.run.ID, model, u) }
+
+	res, runErr := a.agent.RunWithResult(ctx, in)
+	// What happened is recorded even if ctx was cancelled under the run
+	// (Kit shutting down): a run left 'running' holds its task's live
+	// slot until the stuck-run sweep finds it.
+	interrupted := ctx.Err() != nil
+	sctx, cancel := detached(ctx)
+	defer cancel()
+	if err := addRunUsage(sctx, a.pool, rc.tenant.ID, rc.run.ID, used); err != nil {
+		slog.Error("recording agent run usage", "run_id", rc.run.ID, "error", err)
+	}
+	return a.settle(sctx, rc, res, runErr, interrupted)
+}
+
+// add tallies one model response. A model Kit has no price for is charged
+// at the dearest rate it knows: the daily budget is a safety limit, and a
+// run that costs nothing on paper would never trip it.
+func (u *usageDelta) add(runID uuid.UUID, model string, x anthropic.Usage) {
+	u.In += x.InputTokens
+	u.Out += x.OutputTokens
+	u.CacheRead += x.CacheReadInputTokens
+	u.CacheWrite += x.CacheCreationInputTokens
+	usd, known := anthropic.EstimateCostOrMax(model, x)
+	u.CostUSD += usd
+	if !known && !u.warned {
+		u.warned = true
+		slog.Warn("agent run uses a model with no known price; charging it at the highest known rate",
+			"run_id", runID, "model", model)
+	}
+}
+
+// loadRun finds the run a job carries and the rows it needs. A nil runCtx
+// with a nil error means there is nothing to do.
+func (a *AgentsApp) loadRun(ctx context.Context, job *models.Job) (*runCtx, error) {
+	run, err := getRunByJob(ctx, a.pool, job.TenantID, job.ID)
+	if err != nil {
+		return nil, err
+	}
+	if run == nil {
+		return nil, fmt.Errorf("job %s has no agent run", job.ID)
+	}
+	if !run.IsLive() {
+		return nil, nil //nolint:nilnil // a finished run requeued late: nothing to do
+	}
+	rc := &runCtx{job: job, run: run}
+	if rc.tenant, err = models.GetTenantByID(ctx, a.pool, job.TenantID); err != nil || rc.tenant == nil {
+		return nil, fmt.Errorf("loading tenant: %w", errors.Join(err, services.ErrNotFound))
+	}
+	if rc.agent, err = getAgent(ctx, a.pool, job.TenantID, run.AgentUserID); err != nil || rc.agent == nil {
+		return nil, fmt.Errorf("loading agent: %w", errors.Join(err, ErrAgentNotFound))
+	}
+	if rc.user, err = models.GetUserByID(ctx, a.pool, job.TenantID, run.AgentUserID); err != nil || rc.user == nil {
+		return nil, fmt.Errorf("loading agent user: %w", errors.Join(err, services.ErrNotFound))
+	}
+	if run.TaskID != nil {
+		rc.task, err = task.Service().GetUnscoped(ctx, job.TenantID, *run.TaskID)
+		if err != nil {
+			return nil, fmt.Errorf("loading task: %w", err)
+		}
+	}
+	return rc, nil
+}
+
+// preflight ends a run that should not call the model at all. stop is true
+// when it did.
+func (a *AgentsApp) preflight(ctx context.Context, rc *runCtx) (stop bool, err error) {
+	switch {
+	case rc.run.Status == StatusRunning:
+		// Claimed while already running: the process that had it died, and
+		// the scheduler's stuck-row recovery handed the job back. What it
+		// had done is in the session; picking up mid-turn isn't safe.
+		return true, a.failRun(ctx, rc, interruptedText)
+	case rc.task == nil:
+		return true, a.failRun(ctx, rc, "the task this run was for no longer exists")
+	case task.IsClosed(rc.task.Status):
+		_, err := endRun(ctx, a.pool, rc.tenant.ID, rc.run.ID, StatusCompleted,
+			"The task was already closed, so the agent did not run.", "")
+		return true, err
+	case rc.agent.DeletedAt != nil || !rc.agent.Enabled:
+		return true, a.failRun(ctx, rc, rc.agent.Name+" was disabled before it could run")
+	}
+	return false, nil
+}
+
+// openSession continues the session a run was parked in, or starts one.
+func (a *AgentsApp) openSession(ctx context.Context, rc *runCtx) error {
+	if rc.job.ResumeSessionID != nil {
+		if err := models.ClearTaskResumeSession(ctx, a.pool, rc.tenant.ID, rc.job.ID); err != nil {
+			slog.Warn("clearing resume_session_id", "job_id", rc.job.ID, "error", err)
+		}
+	}
+	if rc.run.Status == StatusWaitingDecision {
+		if rc.run.SessionID == nil {
+			return errors.New("waiting run has no session to resume")
+		}
+		s, err := models.GetSession(ctx, a.pool, rc.tenant.ID, *rc.run.SessionID)
+		if err != nil || s == nil {
+			return fmt.Errorf("loading session to resume: %w", errors.Join(err, services.ErrNotFound))
+		}
+		rc.session, rc.resumed = s, true
+		return nil
+	}
+	s, err := models.CreateAgentSession(ctx, a.pool, rc.tenant.ID, rc.job.ChannelID,
+		"agentrun-"+rc.run.ID.String(), rc.user.ID, rc.agent.Name)
+	if err != nil {
+		return err
+	}
+	rc.session = s
+	return nil
+}
+
+// buildRunInput assembles the agent loop's input for this stretch.
+func (a *AgentsApp) buildRunInput(ctx context.Context, rc *runCtx, modelID string) (agent.RunInput, error) {
+	policy, err := models.ParseConfigPolicy(rc.job.Config)
+	if err != nil {
+		return agent.RunInput{}, fmt.Errorf("parsing run policy: %w", err)
+	}
+	if policy == nil || policy.AllowedTools == nil {
+		// Never run an agent unrestricted because its job lost its config.
+		return agent.RunInput{}, errors.New("run has no tool policy")
+	}
+	var cfg runJobConfig
+	if err := json.Unmarshal(rc.job.Config, &cfg); err != nil {
+		return agent.RunInput{}, fmt.Errorf("parsing run config: %w", err)
+	}
+	// P2 swaps this for the persona client, which posts under the agent's
+	// name and icon.
+	slack, err := a.slackFor(ctx, rc.tenant)
+	if err != nil {
+		return agent.RunInput{}, fmt.Errorf("building slack client: %w", err)
+	}
+	roleName, err := task.Service().RoleName(ctx, rc.task)
+	if err != nil {
+		return agent.RunInput{}, err
+	}
+	hasThread := cfg.OriginChannel != "" && cfg.OriginThread != ""
+	userText, err := a.runUserText(ctx, rc, roleName)
+	if err != nil {
+		return agent.RunInput{}, err
+	}
+	return agent.RunInput{
+		Slack:    slack,
+		Tenant:   rc.tenant,
+		User:     rc.user,
+		Session:  rc.session,
+		Channel:  cfg.OriginChannel,
+		ThreadTS: cfg.OriginThread,
+		UserText: userText,
+		Job: &agent.JobContext{
+			ID:             rc.job.ID,
+			Label:          rc.agent.Name,
+			SkipTaskPrompt: true,
+			Policy:         policy,
+			// Approval cards go to the team that owns the task, and a
+			// Skip has to wake this run just as an Approve does.
+			GateRoleScopes:   []string{roleName},
+			GateResumeOnSkip: true,
+		},
+		SystemSuffix:  a.runSystemSuffix(ctx, rc, hasThread),
+		Model:         modelID,
+		MaxIterations: rc.agent.MaxTurnsPerRun,
+		TerminalOnly:  []string{toolFinishTaskRun},
+		StopOnHalt:    true,
+		ThreadReply:   hasThread,
+		OnlyTools:     *policy.AllowedTools,
+		LimitPrompt:   mustRender("user_agent_limit.tmpl", map[string]any{"MaxTurns": rc.agent.MaxTurnsPerRun}),
+	}, nil
+}
+
+// settle records how a stretch ended. interrupted is true when the
+// scheduler's context was cancelled under the run.
+func (a *AgentsApp) settle(ctx context.Context, rc *runCtx, res agent.RunResult, runErr error, interrupted bool) error {
+	// finish_task_run (or the task being closed under it) may already have
+	// ended the run; then there is nothing left to record.
+	current, err := getRun(ctx, a.pool, rc.tenant.ID, rc.run.ID)
+	if err != nil {
+		return err
+	}
+	if current == nil || !current.IsLive() {
+		return nil
+	}
+	switch {
+	case res.Halted:
+		return a.park(ctx, rc)
+	case interrupted:
+		return a.failRun(ctx, rc, interruptedText)
+	case runErr != nil:
+		return a.failRun(ctx, rc, "the run hit an error: "+runErr.Error())
+	case res.HitLimit:
+		return a.stopAtLimit(ctx, rc, res.LimitSummary)
+	}
+	said := ""
+	if res.FinalText != "" {
+		said = "\n\nThe last thing it said:\n" + res.FinalText
+	}
+	return a.endWithNote(ctx, rc, StatusFailed, "", "ended without finish_task_run",
+		rc.agent.Name+" stopped without finishing this task properly, so it has been blocked for someone to look at."+said,
+		"Agent stopped without finishing")
+}
+
+// park leaves a run waiting on the approval card it just filed. If the
+// task was closed while the run was working, the close hook found nothing
+// waiting to cancel, so the card is cancelled here instead: nobody should
+// be asked to approve work on a finished task.
+func (a *AgentsApp) park(ctx context.Context, rc *runCtx) error {
+	if err := markRunWaiting(ctx, a.pool, rc.tenant.ID, rc.run.ID); err != nil {
+		return err
+	}
+	t, err := task.Service().GetUnscoped(ctx, rc.tenant.ID, rc.task.ID)
+	if err != nil {
+		return fmt.Errorf("reloading task: %w", err)
+	}
+	if !task.IsClosed(t.Status) {
+		return nil
+	}
+	return a.svc.endForClosedTask(ctx, rc.run)
+}
+
+// stopAtLimit ends a run that used all its turns: stopped_limit, with the
+// agent's own account of what is done and what is left.
+func (a *AgentsApp) stopAtLimit(ctx context.Context, rc *runCtx, summary string) error {
+	if summary == "" {
+		summary = "(It gave no summary of where it got to.)"
+	}
+	note := fmt.Sprintf("%s stopped at its limit of %d turns for one run, before finishing.\n\n%s",
+		rc.agent.Name, rc.agent.MaxTurnsPerRun, summary)
+	return a.endWithNote(ctx, rc, StatusStoppedLimit, summary, "", note, "Agent stopped at its turn limit")
+}
+
+// failRun ends a run as failed and tells the task why.
+func (a *AgentsApp) failRun(ctx context.Context, rc *runCtx, why string) error {
+	return a.endWithNote(ctx, rc, StatusFailed, "", why,
+		fmt.Sprintf("%s could not finish this task: %s", rc.agent.Name, why), "Agent run failed")
+}
+
+// endWithNote ends the run, then leaves the fallback comment and blocks
+// the task. It only writes the note if this call is what ended the run.
+func (a *AgentsApp) endWithNote(ctx context.Context, rc *runCtx, status, summary, errText, note, reason string) error {
+	_, err := a.svc.endWithNote(ctx, rc.run, status, summary, errText, note, reason)
+	return err
+}
