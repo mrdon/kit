@@ -72,6 +72,20 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
     -ldflags "-s -w -X github.com/mrdon/kit/internal/buildinfo.Version=$VERSION -X github.com/mrdon/kit/internal/buildinfo.Commit=$COMMIT -X github.com/mrdon/kit/internal/buildinfo.Date=$DATE" \
     -o /kit ./cmd/kit
 
+# Sandbox runner binaries (linux amd64 + arm64), served by Kit at
+# /runner/kit-runner so every deploy offers the runner built from the same
+# commit. The release signing key never comes near this build: if
+# RUNNER_RELEASE_URL is given (a GitHub release's download URL, e.g.
+# https://github.com/<owner>/kit/releases/download/runner-v0.1.0), the
+# signatures published there are fetched and kept only if they verify
+# against the binaries built here (the build is reproducible). Otherwise
+# the binaries ship unsigned: they install and run, but runners will not
+# self-update to them.
+ARG RUNNER_RELEASE_URL=
+RUN --mount=type=cache,target=/root/.cache/go-build \
+    --mount=type=cache,target=/go/pkg/mod \
+    KIT_RUNNER_RELEASE_URL="$RUNNER_RELEASE_URL" ./scripts/build-runner-dist.sh /runner-dist
+
 # Runtime stage. node:22-alpine rather than bare alpine because kit runs the
 # poster renderer as a Node child process; same Node ABI as the renderer
 # stage, so its compiled modules load.
@@ -82,6 +96,7 @@ FROM node:22-alpine
 RUN apk add --no-cache ca-certificates tzdata poppler-utils ffmpeg libstdc++
 
 COPY --from=builder /kit /usr/local/bin/kit
+COPY --from=builder /runner-dist /usr/local/share/kit-runner
 COPY --from=whisper /src/build/bin/whisper-cli /usr/local/bin/whisper-cli
 COPY --from=whisper /ggml-base.en.bin /models/ggml-base.en.bin
 COPY --from=renderer /renderer/dist /renderer/dist
