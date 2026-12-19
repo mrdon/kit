@@ -1,0 +1,76 @@
+name: Runner release
+
+# Builds the kit-runner binaries and attaches them to a GitHub release.
+#
+# Runs ONLY when a tag named runner-v<MAJOR>.<MINOR>.<PATCH> is pushed, e.g.
+#
+#   git tag runner-v0.1.0 && git push origin runner-v0.1.0
+#
+# It is separate from the Test workflow: a push to main never runs it, and
+# it deploys nothing. The tag must match cmd/kit-runner/VERSION, so the
+# binaries Kit builds for itself on deploy (Dockerfile) are byte-for-byte
+# the ones released here and can carry this release's signatures.
+#
+# Repository settings this needs (Settings > Secrets and variables > Actions):
+#   secret   KIT_RUNNER_SIGNING_KEY    the release private key, from
+#                                      `kit-runner release-keygen`. Without it
+#                                      the release is built UNSIGNED and
+#                                      runners will not self-update to it.
+#   variable KIT_RUNNER_UPDATE_PUBKEY  the matching public key. Optional when
+#                                      cmd/kit-runner/release.pub is committed.
+
+on:
+  push:
+    tags:
+      - 'runner-v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build and release kit-runner
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          # Same exact patch as the Makefile and the Test workflow.
+          go-version: '1.25.1'
+
+      - name: Check the tag against cmd/kit-runner/VERSION
+        run: |
+          tag_version="${GITHUB_REF_NAME#runner-}"
+          file_version="$(tr -d '[:space:]' < cmd/kit-runner/VERSION)"
+          if [ "$tag_version" != "$file_version" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match cmd/kit-runner/VERSION ($file_version)"
+            exit 1
+          fi
+          echo "RUNNER_VERSION=$tag_version" >> "$GITHUB_ENV"
+
+      - name: Test the runner
+        run: go test ./internal/sandbox/proto/ ./internal/sandbox/runner/ ./cmd/kit-runner/
+
+      - name: Build (and sign, when the key is configured)
+        env:
+          KIT_RUNNER_SIGNING_KEY: ${{ secrets.KIT_RUNNER_SIGNING_KEY }}
+          KIT_RUNNER_UPDATE_PUBKEY: ${{ vars.KIT_RUNNER_UPDATE_PUBKEY }}
+        run: make runner-dist
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist/runner
+          notes="kit-runner $RUNNER_VERSION: static Linux binaries for amd64 and arm64. Check them against SHA256SUMS."
+          if ls ./*.sig >/dev/null 2>&1; then
+            notes="$notes The .sig files are what a runner's self-update verifies."
+          else
+            notes="$notes UNSIGNED: no signing key was configured, so runners will not self-update to this release."
+          fi
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --title "kit-runner $RUNNER_VERSION" --notes "$notes" --verify-tag \
+            kit-runner-linux-* SHA256SUMS
