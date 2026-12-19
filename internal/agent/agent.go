@@ -2,11 +2,13 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mrdon/kit/internal/anthropic"
+	"github.com/mrdon/kit/internal/llmkeys"
 	"github.com/mrdon/kit/internal/models"
 	"github.com/mrdon/kit/internal/services"
 	kitslack "github.com/mrdon/kit/internal/slack"
@@ -201,6 +203,9 @@ func (a *Agent) Run(ctx context.Context, in RunInput) error {
 
 // RunWithResult is Run for callers that need to know how the loop ended.
 func (a *Agent) RunWithResult(ctx context.Context, in RunInput) (RunResult, error) {
+	// Every run is one tenant's work: its model calls, and those of the
+	// tools it runs, go out on that tenant's Anthropic key if it has one.
+	ctx = llmkeys.StampTenant(ctx, in.Tenant.ID)
 	start := time.Now()
 	if in.Job == nil {
 		// Someone is waiting on this run (a Slack message, a console or
@@ -222,9 +227,15 @@ func (a *Agent) RunWithResult(ctx context.Context, in RunInput) (RunResult, erro
 	for i := range limit {
 		stop, err := a.step(ctx, in, st, i)
 		if err != nil {
-			if anthropic.IsRateLimit(err) && !in.Session.BotInitiated {
+			if (anthropic.IsRateLimit(err) || anthropic.IsCoolingDown(err)) && !in.Session.BotInitiated {
 				a.sendRateLimitNotice(ctx, st.ec, in)
 				return st.result, nil
+			}
+			var rejected *anthropic.KeyRejectedError
+			if errors.As(err, &rejected) && !in.Session.BotInitiated {
+				// Somebody is waiting on a reply the model can't write.
+				// Tell them why, then still fail the run.
+				a.sendKeyRejectedNotice(ctx, st.ec, in, rejected)
 			}
 			return st.result, err
 		}

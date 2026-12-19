@@ -19,6 +19,7 @@ import (
 	attachmentstore "github.com/mrdon/kit/internal/attachment"
 	"github.com/mrdon/kit/internal/crypto"
 	"github.com/mrdon/kit/internal/ingest"
+	"github.com/mrdon/kit/internal/llmkeys"
 	"github.com/mrdon/kit/internal/models"
 	"github.com/mrdon/kit/internal/services"
 	"github.com/mrdon/kit/internal/services/messenger"
@@ -97,6 +98,9 @@ func (a *App) HandleSlackEvent(teamID string, rawEvent json.RawMessage, eventTyp
 		return
 	}
 	dmClient = client
+	// Everything below is this tenant's work (file ingestion, the agent
+	// run), so its model calls use the tenant's Anthropic key if it has one.
+	ctx = llmkeys.Stamp(ctx, a.Pool, a.Encryptor, tenant.ID)
 
 	evt, ok := a.parseSlackEvent(ctx, tenant.ID, rawEvent, eventType)
 	if !ok {
@@ -374,6 +378,8 @@ func (a *App) ingestFiles(ctx context.Context, client *kitslack.Client, tenantID
 
 // HandlePostInstall is called after a successful OAuth install to start onboarding.
 func (a *App) HandlePostInstall(ctx context.Context, tenant *models.Tenant, installerSlackID string) {
+	// Started from a bare context after the OAuth callback returns.
+	ctx = llmkeys.Stamp(ctx, a.Pool, a.Encryptor, tenant.ID)
 	botToken, err := a.Encryptor.Decrypt(tenant.BotToken)
 	if err != nil {
 		slog.Error("decrypting bot token for onboarding", "error", err)

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"html/template"
 	"log/slog"
+	"maps"
 	"net/http"
 	"strings"
 
@@ -54,8 +55,9 @@ type formModel struct {
 	// in the same tab, so "return here" beats "close this tab".
 	BackURL string
 	// UpdateMode is true when the submitter is editing an existing
-	// integration row. The form shows a banner and relaxes the required
-	// flag on secret fields.
+	// integration row whose secrets stay hidden. The form shows a banner
+	// saying so. A type with ReenterSecrets asks for the secret again
+	// instead, and gets no banner.
 	UpdateMode bool
 	// Header + ChromeCSS render the shared workspace header.
 	Header    chrome.Header
@@ -113,7 +115,7 @@ func (a *App) handleSetupGet(w http.ResponseWriter, r *http.Request) {
 		Token:          token,
 		Fields:         primary,
 		AdvancedFields: advanced,
-		UpdateMode:     existing != nil,
+		UpdateMode:     existing != nil && !spec.ReenterSecrets,
 	}
 	if p.Status != models.PendingStatusPending {
 		model.Error = "This setup link has already been used or is no longer valid."
@@ -158,7 +160,7 @@ func (a *App) handleSetupPost(w http.ResponseWriter, r *http.Request) {
 			Fields:         primary,
 			AdvancedFields: advanced,
 			Error:          "This setup link has already been used.",
-			UpdateMode:     existing != nil,
+			UpdateMode:     existing != nil && !spec.ReenterSecrets,
 		})
 		return
 	}
@@ -168,6 +170,7 @@ func (a *App) handleSetupPost(w http.ResponseWriter, r *http.Request) {
 		primaryEncPtr   *string
 		secondaryEncPtr *string
 		configMap       = map[string]any{}
+		submitted       = map[string]string{}
 		validationError string
 	)
 
@@ -177,7 +180,7 @@ func (a *App) handleSetupPost(w http.ResponseWriter, r *http.Request) {
 			// In update mode a blank secret means "keep the stored token" —
 			// don't error, don't set the ptr (nil flows through to the
 			// COALESCE in CompletePendingIntegration).
-			if f.Required && (!f.IsSecret() || existing == nil) {
+			if f.Required && (!f.IsSecret() || existing == nil || spec.ReenterSecrets) {
 				validationError = displayFieldLabel(f) + " is required."
 				break
 			}
@@ -189,6 +192,7 @@ func (a *App) handleSetupPost(w http.ResponseWriter, r *http.Request) {
 			}
 			continue
 		}
+		submitted[f.Name] = value
 		switch f.effectiveTarget() {
 		case TargetConfig:
 			configMap[f.Name] = value
@@ -215,6 +219,10 @@ func (a *App) handleSetupPost(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if validationError == "" {
+		validationError = runValidateHook(r.Context(), spec, tenant.ID, submitted, configMap)
+	}
+
 	if validationError != "" {
 		primary, advanced := splitFormFields(spec, defCtx, existing)
 		a.renderForm(w, r, formModel{
@@ -227,7 +235,7 @@ func (a *App) handleSetupPost(w http.ResponseWriter, r *http.Request) {
 			Fields:         primary,
 			AdvancedFields: advanced,
 			Error:          validationError,
-			UpdateMode:     existing != nil,
+			UpdateMode:     existing != nil && !spec.ReenterSecrets,
 		})
 		return
 	}
@@ -251,6 +259,9 @@ func (a *App) handleSetupPost(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to save", http.StatusInternalServerError)
 		return
 	}
+	if spec.OnChange != nil {
+		spec.OnChange(tenant.ID)
+	}
 
 	a.renderForm(w, r, formModel{
 		Title:       "Configured " + spec.DisplayName,
@@ -260,6 +271,21 @@ func (a *App) handleSetupPost(w http.ResponseWriter, r *http.Request) {
 		SuccessNote: "It's connected and ready to use.",
 		BackURL:     "/" + tenant.Slug + "/web/admin/integrations",
 	})
+}
+
+// runValidateHook runs the type's Validate hook, if it has one, and merges
+// the config it returns into configMap. It returns the message to show
+// the submitter when the hook refuses, or "".
+func runValidateHook(ctx context.Context, spec TypeSpec, tenantID uuid.UUID, submitted map[string]string, configMap map[string]any) string {
+	if spec.Validate == nil {
+		return ""
+	}
+	extra, err := spec.Validate(ctx, ValidateInput{TenantID: tenantID, Values: submitted})
+	if err != nil {
+		return err.Error()
+	}
+	maps.Copy(configMap, extra)
+	return ""
 }
 
 // encryptSecret returns ciphertext for a plaintext secret value, or a
@@ -382,96 +408,6 @@ func isServerErr(err error) bool {
 	}
 	s := err.Error()
 	return strings.HasPrefix(s, "server ")
-}
-
-// splitFormFields returns (primary, advanced) slices built from a spec's
-// Fields, preserving declaration order within each group. On update (a
-// non-nil existing integration) non-secret fields prefill from the live
-// row; secret fields are omitted entirely — one-time-use credentials
-// like Gmail app passwords can't meaningfully be prefilled and asking
-// the user to re-enter them on every edit is hostile. Changing a secret
-// requires deleting the integration and reconfiguring.
-func splitFormFields(spec TypeSpec, defCtx DefaultContext, existing *models.Integration) (primary, advanced []formField) {
-	primary = make([]formField, 0, len(spec.Fields))
-	for _, f := range spec.Fields {
-		if existing != nil && f.IsSecret() {
-			continue
-		}
-		t := f.InputType
-		if t == "" {
-			if f.IsSecret() {
-				t = "password"
-			} else {
-				t = "text"
-			}
-		}
-		label := f.Label
-		if label == "" {
-			label = f.Name
-		}
-		def := ""
-		if !f.IsSecret() {
-			if existing != nil {
-				def = existingValue(existing, f)
-			}
-			if def == "" {
-				def = fieldDefault(f, defCtx)
-			}
-		}
-		ff := formField{
-			Name:      f.Name,
-			Label:     label,
-			InputType: t,
-			Required:  f.Required,
-			Help:      f.Help,
-			Default:   def,
-			Textarea:  t == "textarea",
-		}
-		if f.Advanced {
-			advanced = append(advanced, ff)
-		} else {
-			primary = append(primary, ff)
-		}
-	}
-	return primary, advanced
-}
-
-// fieldDefault resolves a non-secret field's default via DefaultBuilder
-// (preferred — context-aware) or the static Default string.
-func fieldDefault(f FieldSpec, dc DefaultContext) string {
-	if f.DefaultBuilder != nil {
-		return f.DefaultBuilder(dc)
-	}
-	return f.Default
-}
-
-// existingValue returns the stored value of field f on integ, routed by
-// FieldSpec.Target. Returns empty string when the field isn't set.
-func existingValue(integ *models.Integration, f FieldSpec) string {
-	switch f.effectiveTarget() {
-	case TargetUsername:
-		return integ.Username
-	case TargetConfig:
-		if integ.Config == nil {
-			return ""
-		}
-		if v, ok := integ.Config[f.Name]; ok {
-			if s, ok := v.(string); ok {
-				return s
-			}
-		}
-		return ""
-	default:
-		// Tokens never prefill.
-		return ""
-	}
-}
-
-func displayFieldLabel(f FieldSpec) string {
-	if f.Label != "" {
-		return f.Label
-	}
-	return f.Name
 }
 
 func (a *App) renderForm(w http.ResponseWriter, r *http.Request, m formModel) {

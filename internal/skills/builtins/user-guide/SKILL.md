@@ -118,6 +118,19 @@ You can give work to any agent that shares a role with you (admins can use all o
 - An agent only posts in a Slack thread it was asked in. An admin can also give it a **home channel** (`update_agent` `home_channel`) for work that did not start in Slack; without one it reports on the task only.
 - **Anywhere else** (the web console, MCP), assign a task to the agent, or use `handoff`. `list_agents` shows who you can hand work to.
 
+## Your own Anthropic key
+
+By default Kit's AI runs on Kit's Anthropic account. An admin can put the workspace on its own Anthropic API key instead, so the usage shows up on your Anthropic bill.
+
+> "Set our Anthropic key."
+
+Kit replies with a one-time link to a secure form; paste the key there. It never goes through chat. Kit checks the key with Anthropic before saving it. New work for your workspace then uses it; anything already running (an agent partway through a task, say) finishes on the key it started with. The same form is on the console's **Integrations** page, under **Connect**.
+
+- It must be an API key from the Claude Console. A Claude Pro, Max or Team sign-in token (`sk-ant-oat...`) is refused: Anthropic's terms don't allow Kit to run on a subscription.
+- "What Anthropic key are we using?" shows whether you're on your own key or Kit's, and the key's last four characters. Kit never shows the whole key.
+- "Clear our Anthropic key", or **Disconnect** on the Integrations page, puts you back on Kit's key once an admin approves the card. To swap keys, just set a new one (**Reconnect**).
+- If Anthropic says your key is invalid or revoked, Kit's AI stops working for your workspace: it does not quietly switch to its own key. Anyone who messages Kit is told why, and admins get a card. Fix it on the console's **Integrations** page (Reconnect or Disconnect), since Kit can't help in chat until the key works. If the key starts working again by itself, Kit notices and carries on.
+
 ## Web console
 
 For deliberate, do-it-yourself work on a desktop, open the web console at `/<your-slug>/web`. It's a direct-manipulation UI — distinct from Slack (ask the agent) and the swipe feed (mobile triage). The launcher links to:

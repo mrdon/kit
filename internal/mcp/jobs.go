@@ -16,6 +16,7 @@ import (
 	"github.com/mrdon/kit/internal/agent"
 	"github.com/mrdon/kit/internal/anthropic"
 	"github.com/mrdon/kit/internal/crypto"
+	"github.com/mrdon/kit/internal/llmkeys"
 	"github.com/mrdon/kit/internal/mcpauth"
 	"github.com/mrdon/kit/internal/models"
 	"github.com/mrdon/kit/internal/scheduler"
@@ -221,7 +222,7 @@ func buildRunTaskTool(pool *pgxpool.Pool, svc *services.Services, a *agent.Agent
 			Model:    models.JobModelID(job.Model),
 		}
 		go func() {
-			runCtx := context.Background()
+			runCtx := llmkeys.StampTenant(context.Background(), tenant.ID)
 			runErr := a.Run(runCtx, runIn)
 			if dryRun {
 				_ = models.AppendSessionEvent(runCtx, pool, tenant.ID, session.ID,

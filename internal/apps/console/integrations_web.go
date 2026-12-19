@@ -10,6 +10,7 @@ import (
 
 	"github.com/mrdon/kit/internal/apps/integrations"
 	"github.com/mrdon/kit/internal/auth"
+	"github.com/mrdon/kit/internal/llmkeys"
 	"github.com/mrdon/kit/internal/models"
 	"github.com/mrdon/kit/internal/services"
 )
@@ -63,7 +64,8 @@ func (a *App) handleIntegrationConnect(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleIntegrationDelete removes an integration the caller owns (admins any
-// in-tenant row).
+// in-tenant row). 204 means removed; 202 means removal needs approval and a
+// card was filed for it.
 func (a *App) handleIntegrationDelete(w http.ResponseWriter, r *http.Request) {
 	caller := auth.CallerFromContext(r.Context())
 	if caller == nil {
@@ -78,6 +80,17 @@ func (a *App) handleIntegrationDelete(w http.ResponseWriter, r *http.Request) {
 	if err := integrations.DeleteIntegrationForCaller(r.Context(), caller, id); err != nil {
 		if errors.Is(err, models.ErrIntegrationForbidden) {
 			writeErr(w, http.StatusForbidden, "You can't remove that integration.")
+			return
+		}
+		var queued *integrations.DeleteQueuedError
+		if errors.As(err, &queued) {
+			// Removing this integration is a gated action: nothing was
+			// deleted, an approval card was filed instead.
+			writeJSON(w, http.StatusAccepted, map[string]any{"queued": true, "message": queued.Message})
+			return
+		}
+		if errors.Is(err, llmkeys.ErrClearNeedsApproval) {
+			writeErr(w, http.StatusConflict, "Removing the Anthropic key needs approval, and the approval card could not be filed. Try again.")
 			return
 		}
 		slog.Error("console: deleting integration", "id", id, "error", err)

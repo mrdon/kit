@@ -324,7 +324,8 @@ demand, and scopes that keep each memory where it belongs.
   ScopeTenant}` (`internal/apps/integrations/types.go`). Keep `key_suffix` in the
   non-secret config. No migration.
 - **Validation**: a `TypeSpec.Validate` hook in `handleSetupPost`
-  (`internal/apps/integrations/web.go:124`): require `sk-ant-api`, refuse `sk-ant-oat…`
+  (`internal/apps/integrations/web.go`): accept any `sk-ant-` key (real API keys also
+  begin `sk-ant-usr`, so `sk-ant-api` is not required), refuse `sk-ant-oat…`
   (subscription OAuth) citing Anthropic's terms, test with `GET /v1/models`. Never log
   the key.
 - **Tools** (both surfaces, admin-only): `set_anthropic_key` returns the setup URL (the
@@ -339,8 +340,10 @@ demand, and scopes that keep each memory where it belongs.
 - **Every AI call for a tenant** uses its key once one is set. Tenants without a key
   stay on the global key. An unstamped call uses the global key and logs `slog.Warn`
   (a bug to fix). The model resolver stays on the global key.
-- A 429 cools down only that key. A revoked key mid-run fails the run and notifies the
-  admins; never silently falls back.
+- A 429 on a tenant's key cools down only that key, for that model. The global key is
+  shared, so it is never parked locally; the client's retry loop handles its 429s. A
+  key Anthropic rejects (401 `authentication_error`) mid-run fails the run and notifies
+  the admins; never silently falls back. The mark clears on the key's next success.
 
 ## 8. First real agents (P5)
 

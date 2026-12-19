@@ -16,6 +16,7 @@ import (
 	"github.com/mrdon/kit/internal/agent"
 	"github.com/mrdon/kit/internal/anthropic"
 	"github.com/mrdon/kit/internal/apps/task"
+	"github.com/mrdon/kit/internal/llmkeys"
 	"github.com/mrdon/kit/internal/models"
 	"github.com/mrdon/kit/internal/services"
 	kitslack "github.com/mrdon/kit/internal/slack"
@@ -86,6 +87,11 @@ func (a *AgentsApp) execute(ctx context.Context, job *models.Job) error {
 			a.svc.reflectOutcome(ctx, rc.tenant.ID, rc.task.ID)
 		}
 	}()
+	// The run's model calls go out on the tenant's own Anthropic key if it
+	// has one. The scheduler stamped ctx already; stamping here as well
+	// means the key recorded on the run is the one the loop will use.
+	ctx = llmkeys.Stamp(ctx, a.pool, a.enc, rc.tenant.ID)
+	key := a.agent.LLM().KeyInfo(ctx)
 	if stop, err := a.preflight(ctx, rc); stop || err != nil {
 		return err
 	}
@@ -97,7 +103,7 @@ func (a *AgentsApp) execute(ctx context.Context, job *models.Job) error {
 		return a.failRun(ctx, rc, err.Error())
 	}
 	modelID := modelRef.ModelID()
-	started, err := markRunStarted(ctx, a.pool, rc.tenant.ID, rc.run.ID, rc.session.ID, modelID)
+	started, err := markRunStarted(ctx, a.pool, rc.tenant.ID, rc.run.ID, rc.session.ID, modelID, key)
 	if err != nil || !started {
 		rc.parked = true // not ours to report on
 		return err       // not started: another scheduler has this run

@@ -264,6 +264,10 @@ type GateCardPreview struct {
 	ApproveLabel string
 	// SkipLabel overrides the "Skip" button label. E.g. "Don't send".
 	SkipLabel string
+	// RoleScopes, when set, scopes the card to these roles whatever the
+	// run's own default is: for an action only some people may approve
+	// (e.g. admins).
+	RoleScopes []string
 }
 
 // GateCreator builds the decision card that wraps a PolicyGate tool
@@ -803,6 +807,9 @@ func (r *Registry) createGateCard(ec *ExecContext, def Def, input json.RawMessag
 		}
 		if custom.SkipLabel != "" {
 			preview.SkipLabel = custom.SkipLabel
+		}
+		if len(custom.RoleScopes) > 0 {
+			preview.RoleScopes = custom.RoleScopes
 		}
 	}
 	cardID, cardURL, err := currentGateCreator.CreateGateCard(ec.Ctx, ec, def.Name, input, preview)

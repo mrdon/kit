@@ -240,6 +240,14 @@ For every new gated tool:
 
 See `internal/apps/cards/gated_tools_test.go` for the full test pattern (uses `internal/tools/testgated`'s `_test_gated_echo` stand-in).
 
+## A gated delete with other ways in
+
+`clear_anthropic_key` deletes a row that generic code can also delete (the console's "remove integration", `models.DeleteIntegration`). Making the operation package-private wasn't possible, so it is guarded where it happens: `internal/llmkeys` registers `models.GuardIntegrationDelete("anthropic", ...)`, which every delete of that provider's rows passes through.
+
+The guard does not trust an approval token for being there: `approval.Mint` and `approval.WithToken` are exported, so any code can make one. It looks the token up. The delete goes ahead only if the token's card is, right now, a gate card of the same tenant, for `clear_anthropic_key`, in state `resolving`, with that resolve token. Only `cards.ResolveDecision` leaves a card like that, after an admin approved it. A forged token, a pending card, another tool's card and another tenant's card are all refused (`TestClearKey_AForgedApprovalDeletesNothing`).
+
+The other surfaces never run the tool. The MCP handler and the console's Disconnect button (`TypeSpec.RequestDelete`) both file the same gate card and report that approval is waiting; the card is scoped to admins (`GateCardPreview.RoleScopes`). See `internal/apps/anthropickey/tools.go`.
+
 ## Debugging pointers
 
 - **Card stuck in `resolving` forever.** Scheduler sweep runs every 60s — past `resolving_deadline` it flips back to `pending` with `last_error` set. If the sweep isn't running: check scheduler logs for "periodic sweep failed"; manual recovery is a SQL `UPDATE app_cards SET state='pending' WHERE id=$1` + clear `resolving_deadline` / `resolve_token`.

@@ -102,14 +102,23 @@ func pickLatest(models []modelInfo) map[string]string {
 	return out
 }
 
+// listModels lists the models on Kit's global key, whatever ctx is
+// stamped with: the model IDs are process state shared by every tenant,
+// so the resolver never spends a tenant's key and never counts as an
+// unstamped call.
 func (c *Client) listModels(ctx context.Context) ([]modelInfo, error) {
+	return c.listModelsWith(ctx, c.apiKey, "limit=1000")
+}
+
+// listModelsWith is GET /v1/models on an explicit key.
+func (c *Client) listModelsWith(ctx context.Context, key, query string) ([]modelInfo, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/v1/models?limit=1000", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/v1/models?"+query, nil)
 	if err != nil {
 		return nil, fmt.Errorf("creating request: %w", err)
 	}
-	req.Header.Set("x-api-key", c.apiKey)
+	req.Header.Set("x-api-key", key)
 	req.Header.Set("anthropic-version", "2023-06-01")
 	resp, err := c.httpClient.Do(req)
 	if err != nil {

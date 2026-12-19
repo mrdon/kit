@@ -12,6 +12,7 @@ import (
 	"github.com/mrdon/kit/internal/anthropic"
 	"github.com/mrdon/kit/internal/apps/agents"
 	"github.com/mrdon/kit/internal/crypto"
+	"github.com/mrdon/kit/internal/llmkeys"
 	"github.com/mrdon/kit/internal/models"
 	"github.com/mrdon/kit/internal/services"
 	kitslack "github.com/mrdon/kit/internal/slack"
@@ -89,6 +90,9 @@ func buildResolveToolExecutor(pool *pgxpool.Pool, svc *services.Services, enc *c
 		// tool that inspects ctx (future gate operations should) sees
 		// the approval marker too.
 		approvedCtx := approval.WithToken(ctx, approval.Mint(cardID, resolveToken))
+		// An approved tool may call the model (read_attachment, a poster
+		// tool): on the tenant's Anthropic key, like any other of its work.
+		approvedCtx = llmkeys.Stamp(approvedCtx, pool, enc, caller.TenantID)
 
 		botToken, err := enc.Decrypt(tenant.BotToken)
 		if err != nil {

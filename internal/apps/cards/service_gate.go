@@ -80,13 +80,18 @@ func (s *CardService) CreateGateCard(
 		skipLabel = "Skip"
 	}
 
+	// Empty keeps the tenant-wide default; a named agent's run scopes
+	// the card to the role that owns its task; a tool can insist on its
+	// own roles.
+	roleScopes := ec.GateRoleScopes
+	if len(preview.RoleScopes) > 0 {
+		roleScopes = preview.RoleScopes
+	}
 	in := CardCreateInput{
-		Kind:  CardKindDecision,
-		Title: title,
-		Body:  body,
-		// Empty keeps the tenant-wide default; a named agent's run scopes
-		// the card to the role that owns its task.
-		RoleScopes: ec.GateRoleScopes,
+		Kind:       CardKindDecision,
+		Title:      title,
+		Body:       body,
+		RoleScopes: roleScopes,
 		Decision: &DecisionCreateInput{
 			Priority:            DecisionPriorityHigh,
 			RecommendedOptionID: "approve",
