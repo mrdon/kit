@@ -40,6 +40,8 @@ var reservedSlugs = map[string]struct{}{
 	"slack": {}, "mcp": {}, "oauth": {}, "health": {}, "api": {},
 	"app": {}, "assets": {}, "admin": {}, "well-known": {},
 	"static": {}, "login": {},
+	// /runner/... is the sandbox runner protocol (internal/sandbox).
+	"runner": {},
 }
 
 // IsValidSlug reports whether s matches the slug charset and isn't reserved.
