@@ -20,6 +20,22 @@ import (
 	"github.com/mrdon/kit/internal/tools"
 )
 
+// gateSkippedPrompt is the Skip option's prompt on a card whose run waits
+// for the answer (ExecContext.GateResumeOnSkip).
+const gateSkippedPrompt = "The approver declined this action. Do not retry it; finish the run."
+
+// skipPrompt returns the Skip option's prompt. A run that waits on the
+// card (a named agent's) has to hear about a Skip as well as an Approve:
+// an option with a prompt and an origin job resumes that job with a
+// decision_resolved event. The prompt text itself is never run on that
+// path. Every other gate card keeps a silent Skip.
+func skipPrompt(ec *tools.ExecContext) string {
+	if ec.GateResumeOnSkip {
+		return gateSkippedPrompt
+	}
+	return ""
+}
+
 // CreateGateCard implements tools.GateCreator. When Registry.Execute
 // intercepts a PolicyGate tool call without an approval token, it
 // calls this to mint the decision card the user will approve. The
@@ -68,6 +84,9 @@ func (s *CardService) CreateGateCard(
 		Kind:  CardKindDecision,
 		Title: title,
 		Body:  body,
+		// Empty keeps the tenant-wide default; a named agent's run scopes
+		// the card to the role that owns its task.
+		RoleScopes: ec.GateRoleScopes,
 		Decision: &DecisionCreateInput{
 			Priority:            DecisionPriorityHigh,
 			RecommendedOptionID: "approve",
@@ -86,6 +105,7 @@ func (s *CardService) CreateGateCard(
 					OptionID:  "skip",
 					SortOrder: 1,
 					Label:     skipLabel,
+					Prompt:    skipPrompt(ec),
 				},
 			},
 		},

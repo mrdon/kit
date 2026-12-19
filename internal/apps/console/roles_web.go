@@ -33,6 +33,8 @@ type roleUserInfo struct {
 	SlackUserID string   `json:"slack_user_id"`
 	DisplayName string   `json:"display_name"`
 	Roles       []string `json:"roles"`
+	// IsAgent marks a named agent, which the page badges.
+	IsAgent bool `json:"is_agent,omitempty"`
 }
 
 // roleDeviceInfo is a paired device row in the matrix. Devices hold only
@@ -86,6 +88,7 @@ func (a *App) handleRoles(w http.ResponseWriter, r *http.Request) {
 			SlackUserID: u.SlackUserID,
 			DisplayName: u.DisplayName,
 			Roles:       roles,
+			IsAgent:     u.IsAgent,
 		})
 	}
 	for _, d := range m.Devices {
@@ -194,6 +197,8 @@ func writeRolesErr(w http.ResponseWriter, err error) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "Role does not exist."})
 	case errors.Is(err, services.ErrLastAdmin):
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "Can't remove the last admin."})
+	case errors.Is(err, services.ErrAgentAdmin):
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "An agent can't be an admin."})
 	case errors.Is(err, services.ErrDeviceAdmin):
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "A device can't be an admin."})
 	case errors.Is(err, services.ErrCannotLeaveMember):

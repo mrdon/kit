@@ -198,6 +198,18 @@ create_decision(
 
 For PolicyGate tools the agent can also just call the tool directly — `Registry.Execute` auto-creates an equivalent card. Explicit `create_decision` lets you customize title/body/prompt for richer context.
 
+## Named agents: forced gates, role scope, and who may approve
+
+A named agent's run (`internal/apps/agents`) goes through the same gate, with three differences.
+
+- **Every external tool is gated, whatever its `DefaultPolicy`.** The agent's grants compile to a `models.Policy`: `AllowedTools` is the grants plus infrastructure tools plus `finish_task_run`, and `ForceGate` is every granted tool whose `ToolMeta.Effect` is `external`. A `read` or `internal` tool never files a card. A tool with no declared `Effect` cannot be granted at all, so a new tool is unavailable to agents until someone classifies it. If you classify a `PolicyGate` tool, it must be `external` (`TestCatalog_EffectsAgreeWithGatePolicies` fails otherwise).
+- **The card is scoped to the task's role.** `ExecContext.GateRoleScopes` (set from `JobContext.GateRoleScopes`) becomes the gate card's role scopes, so the people who own the task approve what the agent does for it. Left empty, a gate card stays tenant-wide as before. Only the agents run path sets it.
+- **Skip resumes the run too.** A run halts as `waiting_decision` and nothing else will wake it, so `ExecContext.GateResumeOnSkip` gives the Skip option a prompt. A prompt-only option with an origin job appends `decision_resolved` and requeues that job, exactly like Approve; the prompt text is never run. Cards from every other path keep a silent Skip.
+
+**An agent can never resolve a decision card.** `ResolveDecision` refuses any `Caller.AgentUser` with `ErrAgentCannotResolve` before it looks at the card. Do not add another resolve entry point that skips it: an agent that can approve is an agent that can approve its own outbound calls.
+
+A run waiting on a card is expired by the agents app (`agents.expire_approvals`) after 7 days: the card is cancelled, the run fails as "approval expired" and the task is blocked. Closing the task cancels its pending cards the same way (`cards.CancelPendingForJob`).
+
 ## What NEVER to do
 
 1. **Never construct an `approval.Token`** and call `WithToken` outside `CardService.ResolveDecision` (one legitimate call site, grep-enforced).
@@ -206,6 +218,7 @@ For PolicyGate tools the agent can also just call the tool directly — `Registr
 4. **Never populate `tool_arguments`** on an option with unsanitized third-party content without wrapping in `<untrusted>` tags for the chat-revision LLM. (The chat path's `buildCardSystemSuffix` already does this.)
 5. **Never remove `is_gate_artifact` validation** from `ResolveDecision`. The re-check is the only thing catching post-creation tamper.
 6. **Never forget handler-side `resolve_token` dedupe** for a PolicyGate tool with side effects. The scheduler sweep can requeue a wedged card — without dedupe, that re-runs the tool.
+7. **Never let a named agent resolve a card**, and never mark a tool that leaves Kit as `read` or `internal`: its `Effect` is what forces the gate for agents.
 
 ## Testing checklist
 
@@ -234,7 +247,8 @@ See `internal/apps/cards/gated_tools_test.go` for the full test pattern (uses `i
 - `internal/tools/approval/approval.go` — the unforgeable `Token`.
 - `internal/apps/cards/service.go` — `CreateDecision` stamps `is_gate_artifact`, `ResolveDecision` re-checks + runs tool + records result, `ReviseDecisionOption` narrow revise path.
 - `internal/apps/cards/db_mutate.go` — `sweepStuckResolvingCards` recovery.
-- `internal/agent/agent.go` — `executeTools` short-circuits on `HaltedPrefix`; `rebuildHistory` renders the `decision_resolved` event.
+- `internal/agent/loop.go` — `executeTools` short-circuits on `HaltedPrefix`; `internal/agent/history.go` — `rebuildHistory` renders the `decision_resolved` event.
+- `internal/apps/agents/catalog.go` — `compilePolicy` turns an agent's grants into `AllowedTools` + `ForceGate`; `internal/apps/cards/service_gate.go` — `GateRoleScopes` / `GateResumeOnSkip` on the card.
 - `internal/chat/chat.go` — `buildCardSystemSuffix` surfaces options with `<untrusted>` wrapper for chat-revise; `DropGatedTools: true` drops gated tools from the chat registry.
 - `web/app/src/kinds/cards_decision.tsx` + `web/app/src/kinds/tool_previews/` — PWA preview dispatch + resolving-state UI.
 - `internal/tools/testgated/` — test-only `_test_gated_echo` stand-in tool.

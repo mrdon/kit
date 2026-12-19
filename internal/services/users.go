@@ -15,7 +15,8 @@ import (
 // UserTools defines the shared tool metadata for user lookup operations.
 var UserTools = []ToolMeta{
 	{
-		Name: "find_user",
+		Name:   "find_user",
+		Effect: EffectRead,
 		Description: "Look up a kit user by display name (e.g. 'matt'), Slack user ID (e.g. 'U09AN7KJU3G'), or kit UUID. " +
 			"Use this to resolve a human-friendly reference to a kit user UUID before passing it to tools that take 'assigned_to' or similar fields. " +
 			"Returns matching users with their kit UUID, Slack ID, display name, and admin flag. " +
@@ -90,6 +91,11 @@ func FormatUserLine(u *models.User) string {
 	name := "(no display name)"
 	if u.DisplayName != nil && *u.DisplayName != "" {
 		name = *u.DisplayName
+	}
+	if u.IsAgent {
+		// An agent has no Slack account: its slack id is a placeholder, so
+		// show the tag instead. Give it work by assigning it a task.
+		return fmt.Sprintf("%s [agent] — uuid:%s", name, u.ID)
 	}
 	return fmt.Sprintf("%s — slack:%s uuid:%s", name, u.SlackUserID, u.ID)
 }

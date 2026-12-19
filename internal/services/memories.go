@@ -11,13 +11,13 @@ import (
 
 // MemoryTools defines the shared tool metadata for memory operations.
 var MemoryTools = []ToolMeta{
-	{Name: "save_memory", Description: "Save a fact for future conversations. Pass an optional `key` to make it a single mutable value (re-saving with the same key+scope overwrites in place) — use this for cursors/watermarks instead of accumulating duplicate facts.", Schema: propsReq(map[string]any{
+	{Name: "save_memory", Effect: EffectInternal, Description: "Save a fact for future conversations. Pass an optional `key` to make it a single mutable value (re-saving with the same key+scope overwrites in place) — use this for cursors/watermarks instead of accumulating duplicate facts.", Schema: propsReq(map[string]any{
 		"content": field("string", "The fact to remember"),
 		"scope":   field("string", "Scope: 'user' (default), 'tenant', or a role name"),
 		"key":     field("string", "Optional dedup key. When set, re-saving with the same key and scope overwrites the existing memory in place instead of appending a new one. Read it back with get_memory."),
 	}, "content")},
-	{Name: "search_memories", Description: "Search saved memories for relevant facts.", Schema: propsReq(map[string]any{"query": field("string", "Search query")}, "query")},
-	{Name: "get_memory", Description: "Fetch a single memory by its exact dedup key (the `key` passed to save_memory). Returns the current value, or nothing if unset. Use for deterministic cursor/watermark lookups rather than fuzzy search_memories.", Schema: propsReq(map[string]any{"key": field("string", "The exact dedup key the memory was saved under")}, "key")},
+	{Name: "search_memories", Effect: EffectRead, Description: "Search saved memories for relevant facts.", Schema: propsReq(map[string]any{"query": field("string", "Search query")}, "query")},
+	{Name: "get_memory", Effect: EffectRead, Description: "Fetch a single memory by its exact dedup key (the `key` passed to save_memory). Returns the current value, or nothing if unset. Use for deterministic cursor/watermark lookups rather than fuzzy search_memories.", Schema: propsReq(map[string]any{"key": field("string", "The exact dedup key the memory was saved under")}, "key")},
 	{Name: "forget_memory", Description: "Delete a specific memory.", Schema: propsReq(map[string]any{"memory_id": field("string", "The memory UUID")}, "memory_id"), AdminOnly: true},
 }
 

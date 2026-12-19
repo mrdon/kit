@@ -91,6 +91,7 @@ func (a *TaskApp) RegisterRoutes(mux apps.Mux) {
 var taskTools = []services.ToolMeta{
 	{
 		Name:        "create_task",
+		Effect:      services.EffectInternal,
 		Description: "Create a new task. Every task belongs to a role (the team/project that owns it); pass role_scope or rely on the caller's primary role. Anyone in the role can see and edit; assignee is optional and orthogonal — it's just whose desk the task is on. When creating from an email-intake summary, pass source_email_uid so repeat scans don't create duplicates.",
 		Schema: services.PropsReq(map[string]any{
 			"title":            services.Field("string", "Short title for the task"),
@@ -104,6 +105,7 @@ var taskTools = []services.ToolMeta{
 	},
 	{
 		Name:        "list_tasks",
+		Effect:      services.EffectRead,
 		Description: "List tasks visible to you (in your roles). By default returns only active tasks (open, in_progress, blocked) — done and cancelled are hidden to keep results small. To see closed tasks, pass `status` (e.g. 'done') or `include_closed: true`, or use `closed_since` for a date window.",
 		Schema: services.Props(map[string]any{
 			"status":         services.Field("string", "Filter by status: open, in_progress, blocked, done, cancelled"),
@@ -122,6 +124,7 @@ var taskTools = []services.ToolMeta{
 	},
 	{
 		Name:        "get_task",
+		Effect:      services.EffectRead,
 		Description: "Get full details of a task including recent activity log.",
 		Schema: services.PropsReq(map[string]any{
 			"task_id": services.Field("string", "The task UUID"),
@@ -129,6 +132,7 @@ var taskTools = []services.ToolMeta{
 	},
 	{
 		Name:        "update_task",
+		Effect:      services.EffectInternal,
 		Description: "Update a task. Setting status to 'blocked' requires blocked_reason. Setting status to 'done' or 'cancelled' records closed_at. Use 'cancelled' as a soft delete (recoverable via DB update). Reassigning is independent of re-scoping: 'assignee' changes whose desk it's on; 'role_scope' moves the task to a different team.",
 		Schema: services.PropsReq(map[string]any{
 			"task_id":        services.Field("string", "The task UUID"),
@@ -147,6 +151,7 @@ var taskTools = []services.ToolMeta{
 	},
 	{
 		Name:        "snooze_task",
+		Effect:      services.EffectInternal,
 		Description: "Hide a task from your swipe feed for N days. The task stays active and still appears in list_tasks; it just drops out of the feed until the snooze expires (wakes at 03:00 local on the target day).",
 		Schema: services.PropsReq(map[string]any{
 			"task_id": services.Field("string", "The task UUID"),
@@ -155,6 +160,7 @@ var taskTools = []services.ToolMeta{
 	},
 	{
 		Name:        "add_task_comment",
+		Effect:      services.EffectInternal,
 		Description: "Add a comment to a task's activity log. Use this to record progress, context from conversations, or notes.",
 		Schema: services.PropsReq(map[string]any{
 			"task_id": services.Field("string", "The task UUID"),
@@ -163,6 +169,7 @@ var taskTools = []services.ToolMeta{
 	},
 	{
 		Name:        "complete_task",
+		Effect:      services.EffectInternal,
 		Description: "Mark a task as done. Shortcut for setting status to 'done'.",
 		Schema: services.PropsReq(map[string]any{
 			"task_id": services.Field("string", "The task UUID"),

@@ -55,16 +55,8 @@ type DMOpener interface {
 // the tool result; on error the card is flipped back to 'pending' with
 // last_error set.
 func (s *CardService) ResolveDecision(ctx context.Context, c *services.Caller, cardID uuid.UUID, optionID string, dm DMOpener) (*Card, error) {
-	// Visibility check first — don't leak existence to unauthorized callers.
-	card, err := s.Get(ctx, c, cardID)
-	if err != nil {
+	if _, err := s.resolvableCard(ctx, c, cardID); err != nil {
 		return nil, err
-	}
-	if card.Kind != CardKindDecision {
-		return nil, fmt.Errorf("card %s is not a decision", cardID)
-	}
-	if !canWrite(c, card) {
-		return nil, services.ErrForbidden
 	}
 
 	// Transaction 1: lock, pick the option, re-check policy, flip to
@@ -113,6 +105,28 @@ func (s *CardService) ResolveDecision(ctx context.Context, c *services.Caller, c
 	}
 
 	return s.resolvePromptOnly(ctx, tx, c, cardID, opt, locked, hasPrompt, dm)
+}
+
+// resolvableCard loads the card for a resolve and refuses callers who may
+// not resolve it. A decision card is where a person signs off: a named
+// agent that could resolve one could approve its own (or another
+// agent's) outbound call, so agents are refused outright.
+func (s *CardService) resolvableCard(ctx context.Context, c *services.Caller, cardID uuid.UUID) (*Card, error) {
+	if c.AgentUser {
+		return nil, ErrAgentCannotResolve
+	}
+	// Visibility check first — don't leak existence to unauthorized callers.
+	card, err := s.Get(ctx, c, cardID)
+	if err != nil {
+		return nil, err
+	}
+	if card.Kind != CardKindDecision {
+		return nil, fmt.Errorf("card %s is not a decision", cardID)
+	}
+	if !canWrite(c, card) {
+		return nil, services.ErrForbidden
+	}
+	return card, nil
 }
 
 // resolvePromptOnly finishes Branch C (prompt-only) inside the caller's

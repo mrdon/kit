@@ -196,7 +196,7 @@ func CountRoleDeletionImpact(ctx context.Context, pool *pgxpool.Pool, tenantID u
 // ListRoleMembers returns all users assigned to a role by name.
 func ListRoleMembers(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID, roleName string) ([]User, error) {
 	rows, err := pool.Query(ctx, `
-		SELECT u.id, u.tenant_id, u.slack_user_id, u.display_name, u.timezone, u.created_at
+		SELECT u.id, u.tenant_id, u.slack_user_id, u.display_name, u.timezone, u.created_at, u.is_agent
 		FROM users u
 		JOIN user_roles ur ON ur.user_id = u.id AND ur.tenant_id = u.tenant_id
 		JOIN roles r ON r.id = ur.role_id AND r.tenant_id = ur.tenant_id
@@ -211,7 +211,7 @@ func ListRoleMembers(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID
 	var users []User
 	for rows.Next() {
 		var u User
-		if err := rows.Scan(&u.ID, &u.TenantID, &u.SlackUserID, &u.DisplayName, &u.Timezone, &u.CreatedAt); err != nil {
+		if err := rows.Scan(&u.ID, &u.TenantID, &u.SlackUserID, &u.DisplayName, &u.Timezone, &u.CreatedAt, &u.IsAgent); err != nil {
 			return nil, err
 		}
 		users = append(users, u)
@@ -225,7 +225,7 @@ func ListRoleMembers(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID
 func FindAdminUser(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID) (*User, error) {
 	u := &User{}
 	err := pool.QueryRow(ctx, `
-		SELECT u.id, u.tenant_id, u.slack_user_id, u.display_name, u.timezone, u.created_at
+		SELECT u.id, u.tenant_id, u.slack_user_id, u.display_name, u.timezone, u.created_at, u.is_agent
 		FROM users u
 		JOIN user_roles ur ON ur.user_id = u.id AND ur.tenant_id = u.tenant_id
 		JOIN roles r ON r.id = ur.role_id AND r.tenant_id = ur.tenant_id
@@ -233,7 +233,7 @@ func FindAdminUser(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID) 
 		ORDER BY u.created_at
 		LIMIT 1
 	`, tenantID, RoleAdmin).Scan(
-		&u.ID, &u.TenantID, &u.SlackUserID, &u.DisplayName, &u.Timezone, &u.CreatedAt,
+		&u.ID, &u.TenantID, &u.SlackUserID, &u.DisplayName, &u.Timezone, &u.CreatedAt, &u.IsAgent,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {

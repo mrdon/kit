@@ -54,8 +54,10 @@ func NewUserCaller(tenant *models.Tenant, user *models.User, cr CallerRoles) *Ca
 		Identity: user.SlackUserID,
 		Roles:    cr.Names,
 		RoleIDs:  cr.IDs,
-		IsAdmin:  slices.Contains(cr.Names, models.RoleAdmin),
-		Timezone: ResolveTimezone(user.Timezone, tenant.Timezone),
+		// An agent is never an admin, whatever rows it has been given.
+		IsAdmin:   !user.IsAgent && slices.Contains(cr.Names, models.RoleAdmin),
+		AgentUser: user.IsAgent,
+		Timezone:  ResolveTimezone(user.Timezone, tenant.Timezone),
 	}
 }
 

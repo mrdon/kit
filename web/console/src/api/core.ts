@@ -88,6 +88,8 @@ export interface RoleUser {
   slack_user_id: string;
   display_name: string;
   roles: string[];
+  // A named agent rather than a person. It can't be an admin.
+  is_agent?: boolean;
 }
 
 // A paired device row. Devices hold only the roles ticked for them: no

@@ -1,0 +1,189 @@
+package services
+
+// Text rendering for named agents and their runs, shared by the agent and
+// MCP tool surfaces so both say the same thing. The view structs are
+// plain data: the agents app (which imports this package, not the other
+// way round) fills them in.
+
+import (
+	"fmt"
+	"strings"
+	"time"
+)
+
+// AgentView is a named agent as the admin tools show it.
+type AgentView struct {
+	ID             string
+	Name           string
+	Description    string
+	Model          string
+	IconEmoji      string
+	Enabled        bool
+	MaxTurnsPerRun int
+	MaxRunsPerTask int
+	DailyBudgetUSD float64
+	// Roles are the roles it was explicitly given.
+	Roles []string
+	// Tools are its granted tools; NeedsApproval is the subset whose calls
+	// file an approval card.
+	Tools         []string
+	NeedsApproval []string
+}
+
+// AgentRunView is one run as the admin tools show it.
+type AgentRunView struct {
+	ID        string
+	AgentName string
+	TaskID    string
+	Trigger   string
+	Status    string
+	Model     string
+	CostUSD   float64
+	TokensIn  int64
+	TokensOut int64
+	Summary   string
+	Error     string
+	CreatedAt time.Time
+	Finished  *time.Time
+}
+
+// FormatAgentLine renders one agent on a line, for lists.
+func FormatAgentLine(a AgentView) string {
+	state := ""
+	if !a.Enabled {
+		state = " (disabled)"
+	}
+	roles := "no roles"
+	if len(a.Roles) > 0 {
+		roles = "roles: " + strings.Join(a.Roles, ", ")
+	}
+	return fmt.Sprintf("%s%s — %s; %d tools; %s; uuid:%s",
+		a.Name, state, roles, len(a.Tools), a.Model, a.ID)
+}
+
+// FormatAgentList renders every agent, or says there are none.
+func FormatAgentList(agents []AgentView) string {
+	if len(agents) == 0 {
+		return "No agents yet. Create one with create_agent."
+	}
+	var b strings.Builder
+	for _, a := range agents {
+		b.WriteString(FormatAgentLine(a))
+		b.WriteByte('\n')
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+// FormatAgentDetail renders one agent in full.
+func FormatAgentDetail(a AgentView) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s (agent, uuid:%s)\n", a.Name, a.ID)
+	if a.Enabled {
+		b.WriteString("Status: enabled\n")
+	} else {
+		b.WriteString("Status: disabled\n")
+	}
+	fmt.Fprintf(&b, "Model: %s\n", a.Model)
+	if a.IconEmoji != "" {
+		fmt.Fprintf(&b, "Icon: %s\n", a.IconEmoji)
+	}
+	fmt.Fprintf(&b, "Limits: %d turns per run, %d runs per task, $%.2f per day\n",
+		a.MaxTurnsPerRun, a.MaxRunsPerTask, a.DailyBudgetUSD)
+	if len(a.Roles) == 0 {
+		b.WriteString("Roles: none yet, so it can't be given any task outside the member role. Set them with set_agent_roles.\n")
+	} else {
+		fmt.Fprintf(&b, "Roles: %s (plus member, which everyone has)\n", strings.Join(a.Roles, ", "))
+	}
+	if len(a.Tools) == 0 {
+		b.WriteString("Tools: none granted. Grant them with grant_agent_tool.\n")
+	} else {
+		fmt.Fprintf(&b, "Tools: %s\n", strings.Join(a.Tools, ", "))
+	}
+	if len(a.NeedsApproval) > 0 {
+		fmt.Fprintf(&b, "Needs approval on every call: %s\n", strings.Join(a.NeedsApproval, ", "))
+	}
+	b.WriteString("\nCharter:\n")
+	if a.Description == "" {
+		b.WriteString("(none)")
+	} else {
+		b.WriteString(a.Description)
+	}
+	return b.String()
+}
+
+// FormatAgentRunLine renders one run on a line, for lists.
+func FormatAgentRunLine(r AgentRunView) string {
+	line := fmt.Sprintf("[%s] %s — %s (%s) $%.4f run:%s",
+		r.CreatedAt.UTC().Format("2006-01-02 15:04"), r.AgentName, r.Status, r.Trigger, r.CostUSD, r.ID)
+	if r.TaskID != "" {
+		line += " task:" + r.TaskID
+	}
+	if r.Error != "" {
+		line += " — " + r.Error
+	}
+	return line
+}
+
+// FormatAgentRunList renders runs newest first, or says there are none.
+func FormatAgentRunList(runs []AgentRunView) string {
+	if len(runs) == 0 {
+		return "No agent runs yet."
+	}
+	var b strings.Builder
+	for _, r := range runs {
+		b.WriteString(FormatAgentRunLine(r))
+		b.WriteByte('\n')
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+// FormatAgentRunDetail renders one run with its transcript. transcript is
+// the output of FormatSessionEvents, or "" once it has been pruned.
+func FormatAgentRunDetail(r AgentRunView, transcript string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Run %s\nAgent: %s\nStatus: %s\nTrigger: %s\nModel: %s\n",
+		r.ID, r.AgentName, r.Status, r.Trigger, r.Model)
+	if r.TaskID != "" {
+		fmt.Fprintf(&b, "Task: %s\n", r.TaskID)
+	}
+	fmt.Fprintf(&b, "Started: %s\n", r.CreatedAt.UTC().Format(time.RFC3339))
+	if r.Finished != nil {
+		fmt.Fprintf(&b, "Finished: %s\n", r.Finished.UTC().Format(time.RFC3339))
+	}
+	fmt.Fprintf(&b, "Cost: $%.4f (%d tokens in, %d out)\n", r.CostUSD, r.TokensIn, r.TokensOut)
+	if r.Summary != "" {
+		fmt.Fprintf(&b, "\nSummary:\n%s\n", r.Summary)
+	}
+	if r.Error != "" {
+		fmt.Fprintf(&b, "\nError: %s\n", r.Error)
+	}
+	b.WriteString("\nTranscript:\n")
+	if strings.TrimSpace(transcript) == "" {
+		b.WriteString("(none: the run made no model calls, or its transcript has been pruned)")
+	} else {
+		b.WriteString(transcript)
+	}
+	return b.String()
+}
+
+// FormatGrantableTools renders the tool picker: every tool an agent can be
+// granted, grouped by where its effect lands. byEffect maps an effect to
+// its tool names, already sorted.
+func FormatGrantableTools(byEffect map[ToolEffect][]string) string {
+	var b strings.Builder
+	sections := []struct {
+		effect ToolEffect
+		title  string
+	}{
+		{EffectRead, "Read only"},
+		{EffectInternal, "Writes inside Kit (no approval)"},
+		{EffectExternal, "Leaves Kit (asks for approval on every call)"},
+	}
+	for _, s := range sections {
+		if len(byEffect[s.effect]) == 0 {
+			continue
+		}
+		fmt.Fprintf(&b, "%s: %s\n", s.title, strings.Join(byEffect[s.effect], ", "))
+	}
+	return strings.TrimRight(b.String(), "\n")
+}

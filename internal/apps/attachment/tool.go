@@ -26,7 +26,8 @@ import (
 // attachmentTools is the shared metadata for the agent + MCP surfaces.
 var attachmentTools = []services.ToolMeta{
 	{
-		Name: "read_attachment",
+		Name:   "read_attachment",
+		Effect: services.EffectRead,
 		Description: `Read the contents of a file the user attached to this conversation.
 
 The conversation lists available attachments inline (filename, type, id).

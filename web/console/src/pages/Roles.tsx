@@ -57,6 +57,7 @@ export default function Roles() {
     <tr key={row.key}>
       <th className="roles-user" scope="row">
         <span className="roles-user-name">{row.name}</span>
+        {row.agent && <span className="roles-agent-badge">agent</span>}
       </th>
       {data!.roles.map((r) => {
         const had = row.roles.includes(r.name);
@@ -143,6 +144,8 @@ interface Row {
   name: string;
   roles: string[];
   target: RoleTarget;
+  // A named agent: badged, and never an admin.
+  agent?: boolean;
 }
 
 // Key on Slack id — workspace members without a Kit record yet have no
@@ -153,6 +156,7 @@ const userRow = (u: RolesMatrix['users'][number]): Row => ({
   name: u.display_name,
   roles: u.roles,
   target: { slack_user_id: u.slack_user_id },
+  agent: u.is_agent,
 });
 
 const deviceRow = (d: RolesMatrix['devices'][number]): Row => ({
@@ -168,6 +172,7 @@ const deviceRow = (d: RolesMatrix['devices'][number]): Row => ({
 function lockReason(row: Row, role: RoleInfo): string | null {
   if (row.kind === 'user' && role.catchall) return 'Everyone is a member';
   if (row.kind === 'device' && role.name === 'admin') return "A device can't be an admin";
+  if (row.agent && role.name === 'admin') return "An agent can't be an admin";
   return null;
 }
 

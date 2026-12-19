@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/mrdon/kit/internal/models"
@@ -242,6 +243,10 @@ func dmUserHandler(ec *ExecContext, input json.RawMessage) (string, error) {
 	}
 	if inp.Text == "" {
 		return "error: text is required", nil
+	}
+	// A named agent has no Slack account. It takes work through tasks.
+	if models.IsAgentSlackID(inp.UserID) {
+		return "", errors.New("that user is an agent and can't be DM'd; assign it a task instead (create_task or update_task with assignee)")
 	}
 	dm, err := ec.Slack.OpenConversation(ec.Ctx, inp.UserID)
 	if err != nil {

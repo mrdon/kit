@@ -213,7 +213,8 @@ var eventsTools = []services.ToolMeta{
 		}, "event_id"),
 	},
 	{
-		Name: "list_events",
+		Name:   "list_events",
+		Effect: services.EffectRead,
 		Description: "List events, soonest first. Rule-based repeating events are always included regardless of " +
 			"date range, because their stored start is the first occurrence and may be long past. An event with a " +
 			"list of set dates is included while any of those dates is still ahead.",
@@ -238,6 +239,7 @@ var eventsTools = []services.ToolMeta{
 	},
 	{
 		Name:        "get_event",
+		Effect:      services.EffectRead,
 		Description: "Show one event in full, including its upcoming occurrences if it repeats.",
 		Schema: services.Props(map[string]any{
 			"event_id": services.Field("string", "Event id."),
@@ -353,7 +355,8 @@ var eventsTools = []services.ToolMeta{
 		}, "channel"),
 	},
 	{
-		Name: "events_promo_list",
+		Name:   "events_promo_list",
+		Effect: services.EffectRead,
 		Description: "Show what still needs posting where, in the order it wants doing. " +
 			"Ordered by each destination's own deadline rather than the event date, so a calendar wanting a fortnight's notice comes first. " +
 			"Reminders whose window has closed are already gone rather than piling up.",

@@ -23,6 +23,23 @@ type User struct {
 	DisplayName *string
 	Timezone    string
 	CreatedAt   time.Time
+	// IsAgent marks a named agent (docs/agent-swarm.md): a users row that
+	// is not a person. It has an agent_profiles row, a synthetic
+	// slack_user_id (see AgentSlackID) and no Slack account.
+	IsAgent bool
+}
+
+// agentSlackPrefix starts every agent's synthetic slack_user_id.
+const agentSlackPrefix = "agent:"
+
+// AgentSlackID is the synthetic slack_user_id an agent's users row carries,
+// since the column is NOT NULL and an agent has no Slack account.
+func AgentSlackID(userID uuid.UUID) string { return agentSlackPrefix + userID.String() }
+
+// IsAgentSlackID reports whether a slack_user_id is an agent's synthetic
+// one. Paths that would talk to Slack about a user check it first.
+func IsAgentSlackID(slackUserID string) bool {
+	return strings.HasPrefix(slackUserID, agentSlackPrefix)
 }
 
 // UserEnricher resolves missing profile fields (display_name, timezone)
@@ -53,7 +70,9 @@ func RegisterUserEnricher(e UserEnricher) {
 // enrichment entirely — so this is "fetch from Slack once ever per
 // user", not "every request."
 func hydrateUser(ctx context.Context, pool *pgxpool.Pool, u *User) *User {
-	if u == nil || userEnricher == nil {
+	// An agent has no Slack profile to fetch; asking would be a wasted call
+	// on every read of a row with an empty timezone.
+	if u == nil || userEnricher == nil || u.IsAgent {
 		return u
 	}
 	needName := u.DisplayName == nil || *u.DisplayName == ""
@@ -111,10 +130,10 @@ func GetOrCreateUser(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID
 		DO UPDATE SET
 			display_name = COALESCE(NULLIF(EXCLUDED.display_name, ''), users.display_name),
 			timezone = CASE WHEN users.timezone = '' THEN EXCLUDED.timezone ELSE users.timezone END
-		RETURNING id, tenant_id, slack_user_id, display_name, timezone, created_at
+		RETURNING id, tenant_id, slack_user_id, display_name, timezone, created_at, is_agent
 	`, uuid.New(), tenantID, slackUserID, nilIfEmpty(displayName), timezone).Scan(
 		&user.ID, &user.TenantID, &user.SlackUserID, &user.DisplayName,
-		&user.Timezone, &user.CreatedAt,
+		&user.Timezone, &user.CreatedAt, &user.IsAgent,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("get or create user: %w", err)
@@ -131,11 +150,11 @@ func GetOrCreateUser(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID
 func GetUserBySlackID(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID, slackUserID string) (*User, error) {
 	user := &User{}
 	err := pool.QueryRow(ctx, `
-		SELECT id, tenant_id, slack_user_id, display_name, timezone, created_at
+		SELECT id, tenant_id, slack_user_id, display_name, timezone, created_at, is_agent
 		FROM users WHERE tenant_id = $1 AND slack_user_id = $2
 	`, tenantID, slackUserID).Scan(
 		&user.ID, &user.TenantID, &user.SlackUserID, &user.DisplayName,
-		&user.Timezone, &user.CreatedAt,
+		&user.Timezone, &user.CreatedAt, &user.IsAgent,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil //nolint:nilnil // not found is not an error
@@ -152,11 +171,11 @@ func GetUserBySlackID(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUI
 func GetUserByID(ctx context.Context, pool *pgxpool.Pool, tenantID, userID uuid.UUID) (*User, error) {
 	user := &User{}
 	err := pool.QueryRow(ctx, `
-		SELECT id, tenant_id, slack_user_id, display_name, timezone, created_at
+		SELECT id, tenant_id, slack_user_id, display_name, timezone, created_at, is_agent
 		FROM users WHERE tenant_id = $1 AND id = $2
 	`, tenantID, userID).Scan(
 		&user.ID, &user.TenantID, &user.SlackUserID, &user.DisplayName,
-		&user.Timezone, &user.CreatedAt,
+		&user.Timezone, &user.CreatedAt, &user.IsAgent,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil //nolint:nilnil // not found is not an error
@@ -224,7 +243,7 @@ func EnsureUserBySlackID(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.
 // An empty query returns all users.
 func SearchUsers(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID, query string) ([]User, error) {
 	rows, err := pool.Query(ctx, `
-		SELECT id, tenant_id, slack_user_id, display_name, timezone, created_at
+		SELECT id, tenant_id, slack_user_id, display_name, timezone, created_at, is_agent
 		FROM users
 		WHERE tenant_id = $1
 		  AND ($2 = ''
@@ -241,7 +260,7 @@ func SearchUsers(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID, qu
 	for rows.Next() {
 		var u User
 		if err := rows.Scan(&u.ID, &u.TenantID, &u.SlackUserID, &u.DisplayName,
-			&u.Timezone, &u.CreatedAt); err != nil {
+			&u.Timezone, &u.CreatedAt, &u.IsAgent); err != nil {
 			return nil, fmt.Errorf("scanning user: %w", err)
 		}
 		users = append(users, u)
@@ -300,7 +319,7 @@ func ResolveUserRef(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID,
 // ListUsersByTenant returns all users for a tenant.
 func ListUsersByTenant(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID) ([]User, error) {
 	rows, err := pool.Query(ctx, `
-		SELECT id, tenant_id, slack_user_id, display_name, timezone, created_at
+		SELECT id, tenant_id, slack_user_id, display_name, timezone, created_at, is_agent
 		FROM users WHERE tenant_id = $1
 	`, tenantID)
 	if err != nil {
@@ -312,7 +331,7 @@ func ListUsersByTenant(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UU
 	for rows.Next() {
 		var u User
 		if err := rows.Scan(&u.ID, &u.TenantID, &u.SlackUserID, &u.DisplayName,
-			&u.Timezone, &u.CreatedAt); err != nil {
+			&u.Timezone, &u.CreatedAt, &u.IsAgent); err != nil {
 			return nil, fmt.Errorf("scanning user: %w", err)
 		}
 		users = append(users, u)

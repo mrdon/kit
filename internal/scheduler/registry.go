@@ -201,8 +201,15 @@ func (s *Scheduler) registryCreator(ctx context.Context, tenantID uuid.UUID) (uu
 		return admin.ID, nil
 	}
 	users, err := models.ListUsersByTenant(ctx, s.pool, tenantID)
-	if err != nil || len(users) == 0 {
+	if err != nil {
 		return uuid.Nil, err
 	}
-	return users[0].ID, nil
+	// Never a named agent: system rows belong to a person, and
+	// notifyJobOutcome DMs whoever owns a failing one.
+	for _, u := range users {
+		if !u.IsAgent {
+			return u.ID, nil
+		}
+	}
+	return uuid.Nil, nil
 }

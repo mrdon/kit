@@ -9,13 +9,15 @@ import "github.com/mrdon/kit/internal/services"
 // content (MCP) so the model can look at what it made.
 var posterTools = []services.ToolMeta{
 	{
-		Name: "list_posters",
+		Name:   "list_posters",
+		Effect: services.EffectRead,
 		Description: "List this workspace's event posters: id, event, status (on the event, draft, out of date) and when it changed. " +
 			"A poster is TSX source rendered by Kit; see get_poster for one.",
 		Schema: services.Props(map[string]any{}),
 	},
 	{
-		Name: "get_poster",
+		Name:   "get_poster",
+		Effect: services.EffectRead,
 		Description: "Read a poster: its current version's TSX source, the content it was made from, the canvas, " +
 			"the photos it uses, and the problems of its last render. Read before editing.",
 		Schema: services.PropsReq(map[string]any{
@@ -23,7 +25,8 @@ var posterTools = []services.ToolMeta{
 		}, "poster_id"),
 	},
 	{
-		Name: "edit_poster_source",
+		Name:   "edit_poster_source",
+		Effect: services.EffectInternal,
 		Description: "Replace a poster's TSX source. The renderer validates it against the brand (token colors only, approved pairings, " +
 			"one accent element, numbers in the mono face, no gradients or effects, type inside the safe margins) and renders it. " +
 			"Simple vector shapes are allowed as inline <svg> (rect, circle, ellipse, line, polyline, polygon, path, g) in token colors; " +
@@ -39,7 +42,8 @@ var posterTools = []services.ToolMeta{
 		}, "poster_id", "source", "summary"),
 	},
 	{
-		Name: "patch_poster_source",
+		Name:   "patch_poster_source",
+		Effect: services.EffectInternal,
 		Description: "Change a few lines of a poster's TSX source without resending the file: a list of find-and-replace edits, applied in " +
 			"order. Each find must match exactly once (quote it verbatim, whitespace included; add surrounding lines to make it unique). " +
 			"Then the same checks and save as edit_poster_source, with the render attached. Prefer this for any change smaller than a " +
@@ -63,7 +67,8 @@ var posterTools = []services.ToolMeta{
 		}, "poster_id", "edits", "summary"),
 	},
 	{
-		Name: "set_poster_fields",
+		Name:   "set_poster_fields",
+		Effect: services.EffectInternal,
 		Description: "Quick edits to a poster without rewriting its code: swap the template (layout), the ground, the hero photo, " +
 			"or the hero's zoom and focus point. Renders and saves a new version like edit_poster_source. " +
 			"Only works while the poster still carries the inlined content block a picked option starts with.",
@@ -89,7 +94,8 @@ var posterTools = []services.ToolMeta{
 		}, "poster_id", "from_poster_id"),
 	},
 	{
-		Name: "render_poster_formats",
+		Name:   "render_poster_formats",
+		Effect: services.EffectInternal,
 		Description: "Render the poster's current version at other canvases the brand defines (story, screen, feed, website hero...). " +
 			"Returns each render as an image plus any safe-area problems. Downloads are on the poster page.",
 		Schema: services.PropsReq(map[string]any{
@@ -102,7 +108,8 @@ var posterTools = []services.ToolMeta{
 		}, "poster_id"),
 	},
 	{
-		Name: "search_photos",
+		Name:   "search_photos",
+		Effect: services.EffectRead,
 		Description: "Full-text search over the indexed photo library (descriptions, tags, folder, notes). Returns ids to use in " +
 			"<Photo id=\"…\" />, each with its description, orientation and focus point. Only indexed photos are offered; " +
 			"a photo whose provenance says it was generated is never returned. If nothing fits, say so rather than using a photo of something else.",
