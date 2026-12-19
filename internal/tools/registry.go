@@ -305,6 +305,7 @@ func NewRegistry(ctx context.Context, caller *services.Caller, botInitiated bool
 	registerWebTools(r)
 	registerJobTools(r, isAdmin)
 	registerUserTools(r)
+	registerFileTools(r)
 
 	// App tools — skip apps disabled for this tenant so the agent can't call
 	// them. caller may be nil in tests; IsEnabled treats the zero tenant as

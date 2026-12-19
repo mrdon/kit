@@ -131,6 +131,7 @@ type Services struct {
 	Tenants         *TenantService
 	Users           *UserService
 	Sessions        *SessionService
+	Files           *FileService
 	WidgetTokens    *WidgetTokenService
 	WidgetAnalytics *WidgetAnalyticsService
 	Enc             *crypto.Encryptor
@@ -151,6 +152,7 @@ func New(pool *pgxpool.Pool, enc *crypto.Encryptor, baseURL string, teamInfo Sla
 		Tenants:         &TenantService{pool: pool, enc: enc, teamInfo: teamInfo},
 		Users:           &UserService{pool: pool},
 		Sessions:        &SessionService{pool: pool},
+		Files:           NewFileService(pool),
 		WidgetTokens:    NewWidgetTokenService(pool, baseURL),
 		WidgetAnalytics: NewWidgetAnalyticsService(pool),
 		Enc:             enc,

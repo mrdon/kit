@@ -112,6 +112,7 @@ func buildAllTools(pool *pgxpool.Pool, svc *services.Services, a *agent.Agent, e
 		{services.TenantTools, wrap(tenantMCPHandler)},
 		{services.UserTools, wrap(userMCPHandler)},
 		{services.SessionTools, wrap(sessionMCPHandler)},
+		{services.FileTools, wrap(fileMCPHandler)},
 	}
 
 	var out []mcpserver.ServerTool
@@ -204,7 +205,7 @@ func collectToolVisibility() (adminOnly map[string]bool, roleGated map[string][]
 	groups := [][]services.ToolMeta{
 		services.SkillTools, services.RuleTools, services.MemoryTools,
 		services.RoleTools, services.JobTools, services.TenantTools,
-		services.UserTools, services.SessionTools,
+		services.UserTools, services.SessionTools, services.FileTools,
 	}
 	record := func(m services.ToolMeta) {
 		if m.AdminOnly {
