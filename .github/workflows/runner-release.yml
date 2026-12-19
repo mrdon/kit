@@ -9,7 +9,9 @@ name: Runner release
 # It is separate from the Test workflow: a push to main never runs it, and
 # it deploys nothing. The tag must match cmd/kit-runner/VERSION, so the
 # binaries Kit builds for itself on deploy (Dockerfile) are byte-for-byte
-# the ones released here and can carry this release's signatures.
+# the ones released here and can carry this release's signatures. Bump
+# VERSION in the commit you tag; every other build of that source calls
+# itself <VERSION>-dev.<commit> and takes no part in self-update.
 #
 # Repository settings this needs (Settings > Secrets and variables > Actions):
 #   secret   KIT_RUNNER_SIGNING_KEY    the release private key, from
@@ -38,8 +40,9 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v7
         with:
-          # Same exact patch as the Makefile and the Test workflow.
-          go-version: '1.25.1'
+          # go.mod's `go` line is the one place the version is written;
+          # the Docker build of the same runner reads it from there too.
+          go-version-file: go.mod
 
       - name: Check the tag against cmd/kit-runner/VERSION
         run: |
