@@ -428,3 +428,29 @@ func TestDelegatedRun_DraftedCardsArePrivate(t *testing.T) {
 		t.Errorf("Maya could not open her own card: %v", err)
 	}
 }
+
+// The model's in_reply_to and references are one <id> each: a line break in
+// one cannot start another header (a Bcc, say) on the person's mail.
+func TestDelegatedRun_ThreadingHeadersCannotInjectHeaders(t *testing.T) {
+	m, events := delegatedWorld(t)
+	m.delegate("Events", delegations.MailRead, delegations.MailSend)
+	m.subjectTask(events.UserID, danaID)
+	call := sendCall()
+	call["in_reply_to"] = "<a@b.test>\r\nBcc: evil@x.test"
+	call["references"] = []string{"<c@d.test>\nBcc: evil@x.test", "<ok@d.test>"}
+	m.llm.script(callTool("send_email", call))
+	m.runDue()
+	if _, err := cards.ServiceForGating().ResolveDecision(m.ctx, m.maya, m.cardIDs()[0], "approve", nil); err != nil {
+		t.Fatal(err)
+	}
+	sent := m.imap.Sent()
+	if len(sent) != 1 {
+		t.Fatalf("%d messages sent", len(sent))
+	}
+	if strings.Contains(string(sent[0].Raw), "evil@x.test") || sent[0].Header.Get("Bcc") != "" {
+		t.Errorf("a header was injected through the threading fields:\n%s", sent[0].Raw)
+	}
+	if got := sent[0].Header.Get("References"); got != "<ok@d.test>" {
+		t.Errorf("References = %q, want only the valid id", got)
+	}
+}

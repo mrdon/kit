@@ -111,11 +111,19 @@ func smtpSend(ctx context.Context, acct *Account, args SendArgs) (string, error)
 	}
 
 	msg.Subject(args.Subject)
-	if args.InReplyTo != "" {
-		msg.SetGenHeader(mail.HeaderInReplyTo, args.InReplyTo)
+	// Threading headers are the model's words: each must be one <id> token,
+	// so a value with a line break can never start another header.
+	if id := CleanMessageID(args.InReplyTo); id != "" {
+		msg.SetGenHeader(mail.HeaderInReplyTo, id)
 	}
-	if len(args.References) > 0 {
-		msg.SetGenHeader(mail.HeaderReferences, strings.Join(args.References, " "))
+	var refs []string
+	for _, r := range args.References {
+		if id := CleanMessageID(r); id != "" {
+			refs = append(refs, id)
+		}
+	}
+	if len(refs) > 0 {
+		msg.SetGenHeader(mail.HeaderReferences, strings.Join(refs, " "))
 	}
 
 	msg.SetMessageID()
