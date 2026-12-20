@@ -41,11 +41,12 @@ func JobScheduleRefusal(err error) (string, bool) {
 // link to its run or schedule; editing or deleting it here would go
 // round the agent's own checks and its version history.
 var errAgentJob = &JobScheduleError{Reason: "This job belongs to an agent, so update_job can't change or delete it. " +
-	"Use update_agent_schedule for a schedule and update_agent for the agent itself."}
+	"Use update_agent_schedule for a schedule, update_trigger_binding for a schedule trigger, and update_agent for the agent itself."}
 
 // refuseAgentJob returns errAgentJob for an agent's schedule or run.
 func refuseAgentJob(job *models.Job) error {
-	if job != nil && (job.JobType == models.JobTypeAgentTask || job.JobType == models.JobTypeAgentCron) {
+	if job != nil && (job.JobType == models.JobTypeAgentTask || job.JobType == models.JobTypeAgentCron ||
+		job.JobType == models.JobTypeTriggerSchedule) {
 		return errAgentJob
 	}
 	return nil

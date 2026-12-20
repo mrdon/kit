@@ -11,6 +11,7 @@ package agents
 import (
 	"context"
 	"errors"
+	"log/slog"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	mcpserver "github.com/mark3labs/mcp-go/server"
@@ -18,6 +19,7 @@ import (
 	"github.com/mrdon/kit/internal/agent"
 	"github.com/mrdon/kit/internal/apps"
 	"github.com/mrdon/kit/internal/apps/agents/agenthooks"
+	"github.com/mrdon/kit/internal/apps/agents/schedkind"
 	"github.com/mrdon/kit/internal/apps/cards"
 	"github.com/mrdon/kit/internal/apps/task"
 	"github.com/mrdon/kit/internal/auth"
@@ -108,6 +110,10 @@ func (a *AgentsApp) Init(pool *pgxpool.Pool) {
 	services.OnAgentRolesChanged = a.svc.onRolesChanged
 	scheduler.RegisterJobRunner(&runner{app: a})
 	scheduler.RegisterJobRunner(&cronRunner{app: a})
+	scheduler.RegisterJobRunner(&scheduleRunner{app: a})
+	if err := schedkind.Register(); err != nil && !errors.Is(err, agenthooks.ErrKindRegistered) {
+		slog.Error("registering the schedule trigger", "error", err)
+	}
 	onRunEnded = a.svc.settleRun
 	a.registerTriggerKinds()
 	a.registerSchedule()

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 // DefaultPollCron is how often a poll kind runs unless it says otherwise.
@@ -46,6 +47,18 @@ type TriggerKind struct {
 	// Poll looks for work for one binding and opens tasks with in.Open.
 	// Kinds with no Poll (a schedule) fire some other way.
 	Poll func(ctx context.Context, in PollInput) error
+	// Fire, for a kind that is not polled: what one firing of a binding
+	// does, when whatever drives the kind (a jobs row) says it is time.
+	// PollInput.At is the instant the firing stands for.
+	Fire func(ctx context.Context, in PollInput) error
+	// Saved, when set, runs inside the transaction that creates or changes
+	// a binding, with the binding as it will be and whether it is on, so
+	// a kind that keeps a row of its own (a schedule's job) can never be
+	// out of step with it. An error rolls the change back.
+	Saved func(ctx context.Context, tx pgx.Tx, b Binding, enabled bool) error
+	// Removed is Saved's counterpart: it runs inside the transaction that
+	// deletes a binding.
+	Removed func(ctx context.Context, tx pgx.Tx, b Binding) error
 	// Payload, when set, builds the data a run on one of the kind's tasks
 	// starts from. The task itself holds only ids.
 	Payload func(ctx context.Context, b Binding, t TaskRef) (string, error)
@@ -79,6 +92,10 @@ type TaskRef struct {
 // PollInput is what one poll of one binding gets.
 type PollInput struct {
 	Binding Binding
+	// At is the instant a Fire stands for (the scheduled time, which is
+	// earlier than now when a firing is made up after downtime), in the
+	// workspace's timezone. Zero for a poll.
+	At time.Time
 	// People are the people who opted in to the binding. Always nil for a
 	// kind that is not Personal.
 	People []uuid.UUID

@@ -63,7 +63,13 @@ func (s *AgentService) CreateBinding(ctx context.Context, c *services.Caller, in
 	if err := s.applyBinding(ctx, c, b, kind, in, true); err != nil {
 		return nil, err
 	}
-	if err := insertBinding(ctx, s.pool, b); err != nil {
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		if err := insertBinding(ctx, tx, b); err != nil {
+			return err
+		}
+		return savedHook(ctx, tx, kind, b)
+	})
+	if err != nil {
 		return nil, err
 	}
 	return getBinding(ctx, s.pool, c.TenantID, b.ID)
@@ -96,6 +102,9 @@ func (s *AgentService) UpdateBinding(ctx context.Context, c *services.Caller, id
 		if err := updateBinding(ctx, tx, b); err != nil {
 			return err
 		}
+		if err := savedHook(ctx, tx, kind, b); err != nil {
+			return err
+		}
 		if repointed {
 			return clearOptins(ctx, tx, b.TenantID, b.ID)
 		}
@@ -113,13 +122,32 @@ func (s *AgentService) DeleteBinding(ctx context.Context, c *services.Caller, id
 	if err != nil {
 		return err
 	}
-	if _, err = deleteBinding(ctx, s.pool, c.TenantID, b.ID); err != nil {
+	kind, known := agenthooks.TriggerKindByName(b.Kind)
+	err = s.inTx(ctx, func(tx pgx.Tx) error {
+		if known && kind.Removed != nil {
+			if err := kind.Removed(ctx, tx, b.hook()); err != nil {
+				return err
+			}
+		}
+		_, err := deleteBinding(ctx, tx, c.TenantID, b.ID)
+		return err
+	})
+	if err != nil {
 		return err
 	}
-	if kind, ok := agenthooks.TriggerKindByName(b.Kind); ok && kind.Deleted != nil {
+	if known && kind.Deleted != nil {
 		kind.Deleted(ctx, b.hook())
 	}
 	return nil
+}
+
+// savedHook lets the kind keep what it holds for a binding in step with
+// it, in the transaction that writes the binding.
+func savedHook(ctx context.Context, tx pgx.Tx, kind agenthooks.TriggerKind, b *TriggerBinding) error {
+	if kind.Saved == nil {
+		return nil
+	}
+	return kind.Saved(ctx, tx, b.hook(), b.Enabled)
 }
 
 // bindingFor loads a binding the caller may edit.

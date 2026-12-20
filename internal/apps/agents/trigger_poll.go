@@ -67,6 +67,20 @@ func (s *AgentService) PollKind(ctx context.Context, kindName string, tenantID u
 }
 
 func (s *AgentService) pollBinding(ctx context.Context, kind agenthooks.TriggerKind, b *TriggerBinding) error {
+	return s.runBinding(ctx, kind, b, kind.Poll, time.Time{})
+}
+
+// fireBinding is one firing of a kind that is not polled (a schedule),
+// for the instant at. It makes the same checks and keeps the same books
+// as a poll.
+func (s *AgentService) fireBinding(ctx context.Context, kind agenthooks.TriggerKind, b *TriggerBinding, at time.Time) error {
+	if kind.Fire == nil {
+		return fmt.Errorf("trigger kind %s cannot be fired", kind.Name)
+	}
+	return s.runBinding(ctx, kind, b, kind.Fire, at)
+}
+
+func (s *AgentService) runBinding(ctx context.Context, kind agenthooks.TriggerKind, b *TriggerBinding, run func(context.Context, agenthooks.PollInput) error, at time.Time) error {
 	why, err := s.bindingRefusal(ctx, b, kind)
 	if err != nil {
 		return err
@@ -89,8 +103,8 @@ func (s *AgentService) pollBinding(ctx context.Context, kind agenthooks.TriggerK
 	// is never called back into.
 	q := &settleQueue{}
 	var notes []string
-	pollErr := kind.Poll(withSettleQueue(ctx, q), agenthooks.PollInput{
-		Binding: b.hook(), People: people, Open: s.opener(kind, b, people, &notes),
+	pollErr := run(withSettleQueue(ctx, q), agenthooks.PollInput{
+		Binding: b.hook(), At: at, People: people, Open: s.opener(kind, b, people, &notes),
 	})
 	q.flush(ctx)
 	if pollErr != nil {
