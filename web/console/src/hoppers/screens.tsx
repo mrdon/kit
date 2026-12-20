@@ -88,7 +88,7 @@ function raceHero(s: Frame, id: string): { hero: HeroSpec; result?: WireResult; 
   const cur = heats[s.heat - 1];
   const h = myHeat(s, id);
   if (!h) {
-    return { hero: { cls: '', kicker: raceLabel(s, cur), big: big('Watching'), sub: "You'll race in the next race.", key: 'watching' }, standings: false };
+    return { hero: { cls: '', kicker: raceLabel(s, cur), big: big('Watching'), sub: multi(s) ? "You'll race next round." : "You'll race in the next race.", key: 'watching' }, standings: false };
   }
   const res = myResult(h, id);
   // Result: my race is over (the rest of the night may still be racing)
@@ -107,11 +107,13 @@ function raceHero(s: Frame, id: string): { hero: HeroSpec; result?: WireResult; 
     return { hero: { cls: res.place === 1 ? 'gold' : '', kicker: raceLabel(s, h), big: place(res.place), sub, key: `res-${s.round}-${h.num}` }, result: res, standings: true };
   }
   if (h !== cur) {
-    // Wait: my heat hasn't started
-    if (h.status === HOP.heat.next) {
+    // Wait: my heat hasn't started. "Get your phone out" only once the heat
+    // before it is over; while it races, say which heat is mine.
+    if (h.status === HOP.heat.next && cur?.status !== HOP.heat.racing) {
       return { hero: { cls: 'next', kicker: raceLabel(s, h), big: big('Your heat is next'), sub: h.final ? 'The Final.' : 'Get your phone out.', key: `next-${h.num}` }, standings: false };
     }
-    return { hero: { cls: '', kicker: raceLabel(s, h), big: big('Waiting'), sub: `${cur ? cur.name : 'A heat'} is racing. Yours is ${h.name}.`, key: `wait-${h.num}` }, standings: false };
+    const nextUp = cur && heats.indexOf(h) === heats.indexOf(cur) + 1;
+    return { hero: { cls: '', kicker: raceLabel(s, h), big: big(nextUp ? "You're in the next heat" : `You're in ${h.name}`), sub: `${cur ? cur.name : 'A heat'} is racing now.`, key: `wait-${h.num}` }, standings: false };
   }
   // Wait: my race is on. One number: my place in this race.
   const ranking = s.ranking ?? [];
