@@ -330,8 +330,12 @@ holds `return.md` with the tie-out; Don keys it into SUTS and pays.
 call. They open a task only on failure or stale data.
 
 **Event promos.** `events.promo_due` opens the task; Marketing drafts and files
-a card. Marking the promo done when its card is approved uses a generic Go
-"card resolved" hook that apps register; it does not wake a run.
+a card. Marking the promo done when its card is approved needed no new hook:
+`agenthooks.OnDraftOptions` / `OnDraftAnswered` (registered by the events app in
+`promo_drafts.go`, called from the agents app when a drafted card is answered)
+already fix the card's two choices and mark the item done in code. Approval
+makes no model call. `TestCopywriter_DueItemBecomesADraftAndApprovalMarksItDone`
+covers trigger, draft, approval, done item and no wake end to end.
 
 **Not on Kit:** offer letters, payroll, receipts, QuickBooks credentials and the
 legacy orders file (it holds customer ids). Decide on runner-local, never-synced
@@ -355,7 +359,7 @@ files before any finance agent touches those.
 6. Routing: standing rules, the handoff list, enforcement in the task tool.
 7. `run_subagent` with the guards in section 5, plus skill presets.
 8. `save_to` on Square and Drive read tools.
-9. The card-resolved hook; promo done on approval.
+9. Promo done on approval: already built (`agenthooks.OnDraftAnswered`), covered by an end-to-end test; no new code.
 10. Rename Copywriter to Marketing.
 
 Sonnet builds each step. Opus reviews the trigger guarantees (no lost mail, no
