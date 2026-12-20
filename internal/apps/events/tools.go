@@ -52,7 +52,8 @@ var summaryFieldDoc = fmt.Sprintf(
 // "public" unless told otherwise.
 var eventsTools = []services.ToolMeta{
 	{
-		Name: "create_event",
+		Name:   "create_event",
+		Effect: services.EffectInternal,
 		Description: "Create an event as a draft. Drafts appear nowhere — not on the calendar, not on the website — " +
 			"so an event can be revised freely before anyone sees it. Call publish_event when it is confirmed. " +
 			"visibility defaults to private; set it to public only for events the outside world should see.",
@@ -101,7 +102,8 @@ var eventsTools = []services.ToolMeta{
 		}, "title", "starts_at"),
 	},
 	{
-		Name: "update_event",
+		Name:   "update_event",
+		Effect: services.EffectInternal,
 		Description: "Change an event. Only the fields you pass are altered. " +
 			"The web address is fixed once an event is published, because links to it may already be shared.",
 		Schema: services.PropsReq(map[string]any{
@@ -150,7 +152,8 @@ var eventsTools = []services.ToolMeta{
 		}, "event_id"),
 	},
 	{
-		Name: "clone_event",
+		Name:   "clone_event",
+		Effect: services.EffectInternal,
 		Description: "Copy an existing event into a new draft — same blurb, staff notes, price, capacity and poster. " +
 			"Use this for 'the same again' rather than retyping it. The copy is independent: editing one never " +
 			"changes the other, and it gets its own web address. Give starts_at to put the copy on a new date " +
@@ -162,7 +165,8 @@ var eventsTools = []services.ToolMeta{
 		}, "event_id"),
 	},
 	{
-		Name: "publish_event",
+		Name:   "publish_event",
+		Effect: services.EffectExternal,
 		Description: "Mark an event confirmed. This puts it on the team calendar. It reaches the public website " +
 			"only if its visibility is also public — publishing a private booking keeps it private.",
 		Schema: services.PropsReq(map[string]any{
@@ -171,13 +175,15 @@ var eventsTools = []services.ToolMeta{
 	},
 	{
 		Name:        "unpublish_event",
+		Effect:      services.EffectExternal,
 		Description: "Return a published event to draft, removing it from the calendar and the website while it is reworked.",
 		Schema: services.PropsReq(map[string]any{
 			"event_id": services.Field("string", "Event id."),
 		}, "event_id"),
 	},
 	{
-		Name: "cancel_event",
+		Name:   "cancel_event",
+		Effect: services.EffectExternal,
 		Description: "Mark an event called off and remove it from the calendar and website. " +
 			"This is how an event is deleted; the record is kept so the calendar copy can be cleaned up and the web address is never reused.",
 		Schema: services.PropsReq(map[string]any{
@@ -185,7 +191,8 @@ var eventsTools = []services.ToolMeta{
 		}, "event_id"),
 	},
 	{
-		Name: "delete_event",
+		Name:   "delete_event",
+		Effect: services.EffectExternal,
 		Description: "Permanently erase an event and its record. Only possible once the event is cancelled (or still a draft) " +
 			"and its calendar entry has already been removed by a sync — otherwise the calendar copy would be left behind. " +
 			"Use cancel_event to call an event off; this is for tidying away rows that are no longer needed.",
@@ -194,19 +201,22 @@ var eventsTools = []services.ToolMeta{
 		}, "event_id"),
 	},
 	{
-		Name: "events_site_status",
+		Name:   "events_site_status",
+		Effect: services.EffectRead,
 		Description: "Report what has changed since the website was last rebuilt, and when that was. " +
 			"The website is a static site, so events edited in Kit are not visible on the web until it is rebuilt.",
 		Schema: services.Props(map[string]any{}),
 	},
 	{
-		Name: "events_publish_site",
+		Name:   "events_publish_site",
+		Effect: services.EffectExternal,
 		Description: "Rebuild the public website so it picks up the latest events. " +
 			"Only needed when changes are pending; check events_site_status first.",
 		Schema: services.Props(map[string]any{}),
 	},
 	{
 		Name:        "reopen_event",
+		Effect:      services.EffectInternal,
 		Description: "Restore a cancelled event to draft, keeping its original web address.",
 		Schema: services.PropsReq(map[string]any{
 			"event_id": services.Field("string", "Event id."),
@@ -227,7 +237,8 @@ var eventsTools = []services.ToolMeta{
 		}),
 	},
 	{
-		Name: "event_poster_upload_url",
+		Name:   "event_poster_upload_url",
+		Effect: services.EffectInternal,
 		Description: "Get a one-time link for putting a poster image on an event. Tool calls carry text, not " +
 			"image bytes, so this hands back a URL to POST the file to instead: " +
 			"curl -F poster=@poster.jpg '<url>'. JPEG, PNG, WebP or GIF, up to 8MB. The link works once, " +
@@ -248,18 +259,21 @@ var eventsTools = []services.ToolMeta{
 	},
 	{
 		Name:        "events_status",
+		Effect:      services.EffectRead,
 		Description: "Show the events app's configuration and recent calendar sync activity.",
 		Schema:      services.Props(map[string]any{}),
 		AdminOnly:   true,
 	},
 	{
 		Name:        "events_sync_now",
+		Effect:      services.EffectExternal,
 		Description: "Push pending event changes to Google Calendar immediately instead of waiting for the next scheduled sync.",
 		Schema:      services.Props(map[string]any{}),
 		AdminOnly:   true,
 	},
 	{
-		Name: "events_reconcile",
+		Name:   "events_reconcile",
+		Effect: services.EffectExternal,
 		Description: "Compare the calendar against Kit and repair drift — restoring entries deleted directly in Google " +
 			"and removing ones that should no longer be there. Pass dry_run first to see exactly what would change; " +
 			"this is the only operation that deletes calendar entries. Only entries this app created are ever touched.",
@@ -270,12 +284,14 @@ var eventsTools = []services.ToolMeta{
 	},
 	{
 		Name:        "events_staff_map",
+		Effect:      services.EffectRead,
 		Description: "Show which Square team members are mapped to which Slack users for shift notices, and — more usefully — who is working but NOT mapped and therefore silently receiving nothing.",
 		AdminOnly:   true,
 		Schema:      services.Props(map[string]any{}),
 	},
 	{
-		Name: "events_map_staff",
+		Name:   "events_map_staff",
+		Effect: services.EffectInternal,
 		Description: "Map a Square team member to the Slack user Kit should DM about the events on their shifts. " +
 			"Both arguments accept a name or an id. Omit slack_user to clear the mapping and stop that person's notices. " +
 			"The Events staff page in the console does the same thing with two dropdowns, which is easier when you do not know the ids.",
@@ -286,7 +302,8 @@ var eventsTools = []services.ToolMeta{
 		}, "square_team_member"),
 	},
 	{
-		Name: "events_shift_notices",
+		Name:   "events_shift_notices",
+		Effect: services.EffectExternal,
 		Description: "Preview or send today's shift notices — the DM each working staff member gets listing what is on today. " +
 			"Defaults to a preview showing the exact message text per person; pass send true to deliver. " +
 			"Sending twice is safe: a notice already delivered unchanged is not repeated.",
@@ -301,14 +318,16 @@ var eventsTools = []services.ToolMeta{
 	// destinations each with a campaign -- and doing that through a form eight
 	// times is worse than describing it once.
 	{
-		Name: "events_channels",
+		Name:   "events_channels",
+		Effect: services.EffectRead,
 		Description: "List where events get promoted and how much of it is still manual, plus the calendar feed addresses to hand out. " +
 			"Use this before adding a channel, to see what already exists.",
 		AdminOnly: true,
 		Schema:    services.Props(map[string]any{}),
 	},
 	{
-		Name: "events_add_channel",
+		Name:   "events_add_channel",
+		Effect: services.EffectInternal,
 		Description: "Add a place events get promoted to — a chamber of commerce calendar, a city calendar, a newsletter, a Facebook or Instagram account. " +
 			"Pick a campaign rather than describing timings: submit_once for a calendar you fill a form in for, announce_and_remind for a feed post, " +
 			"day_of_only for stories (they expire in 24h), every_few_weeks for periodic reminders only. " +
@@ -325,7 +344,8 @@ var eventsTools = []services.ToolMeta{
 		}, "name", "campaign"),
 	},
 	{
-		Name: "events_update_channel",
+		Name:   "events_update_channel",
+		Effect: services.EffectInternal,
 		Description: "Change a promotion channel. The important one is mode: set it to 'subscribed' once a calendar agrees to pull your ICS feed and it stops generating work entirely. " +
 			"Also pass verified true when you have actually seen your events appear on their calendar — a subscribed channel produces no reminders, so an unconfirmed one fails silently. " +
 			"Set active false to stop the reminders while keeping the record.",
@@ -346,7 +366,8 @@ var eventsTools = []services.ToolMeta{
 		}, "channel"),
 	},
 	{
-		Name: "events_remove_channel",
+		Name:   "events_remove_channel",
+		Effect: services.EffectInternal,
 		Description: "Delete a promotion channel and its record of what was already posted there. " +
 			"To stop the reminders but keep the history, use events_update_channel with active false instead.",
 		AdminOnly: true,

@@ -139,7 +139,8 @@ var posterTools = []services.ToolMeta{
 		}, "what"),
 	},
 	{
-		Name: "set_poster_on_event",
+		Name:   "set_poster_on_event",
+		Effect: services.EffectInternal,
 		Description: "Put a poster version on its event: renders the portrait canvas, stores it as the event's poster image, " +
 			"and records the event facts the copy used so a later change flags the poster as out of date.",
 		Schema: services.PropsReq(map[string]any{

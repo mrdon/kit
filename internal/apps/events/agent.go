@@ -14,7 +14,12 @@ func registerAgentTools(r *tools.Registry, svc *Service, isAdmin bool) {
 			continue
 		}
 		name := meta.Name
+		var hooks tools.GateHooks
+		if name == "update_event" {
+			hooks.GateWhen = GateWhenPublished(eventIDArg)
+		}
 		r.Register(tools.Def{
+			GateHooks:   hooks,
 			Name:        meta.Name,
 			Description: meta.Description,
 			Schema:      meta.Schema,

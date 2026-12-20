@@ -21,13 +21,15 @@ func init() { eventsTools = append(eventsTools, topperLibraryTools...) }
 
 var topperLibraryTools = []services.ToolMeta{
 	{
-		Name: "events_topper_library",
+		Name:   "events_topper_library",
+		Effect: services.EffectRead,
 		Description: "List the ready-made table toppers staff can print from the bar iPad's Table topper " +
 			"page, beside the week's generated events card.",
 		Schema: services.Props(map[string]any{}),
 	},
 	{
-		Name: "events_topper_upload_url",
+		Name:   "events_topper_upload_url",
+		Effect: services.EffectInternal,
 		Description: "Get a one-time link for adding a ready-made table topper PDF to the library the bar " +
 			"iPad prints from. Tool calls carry text, not file bytes, so POST the file to the link: " +
 			"curl -F pdf=@topper.pdf '<url>'. PDF only, up to 10MB, printed exactly as uploaded, so lay it " +
@@ -39,6 +41,7 @@ var topperLibraryTools = []services.ToolMeta{
 	},
 	{
 		Name:        "events_topper_remove",
+		Effect:      services.EffectInternal,
 		Description: "Remove a ready-made table topper from the library, file and all.",
 		Schema: services.PropsReq(map[string]any{
 			"topper_id": services.Field("string", "Topper id, from events_topper_library."),

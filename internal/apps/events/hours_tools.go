@@ -18,7 +18,8 @@ func init() {
 
 var hoursTools = []services.ToolMeta{
 	{
-		Name: "set_holiday_hours",
+		Name:   "set_holiday_hours",
+		Effect: services.EffectExternal,
 		Description: "Set the taproom's hours for one date that differs from the usual week — Christmas Eve 12–7, closed on Christmas. " +
 			"Replaces whatever that date had. The website shows them, read from the events feed. " +
 			"A CLOSED day automatically skips every onsite repeating event on it (happy hour, trivia); one-off events on it are reported to cancel or move. " +
@@ -34,7 +35,8 @@ var hoursTools = []services.ToolMeta{
 		}, "date"),
 	},
 	{
-		Name: "remove_holiday_hours",
+		Name:   "remove_holiday_hours",
+		Effect: services.EffectExternal,
 		Description: "Remove one date's holiday hours, so the usual weekly hours apply again. " +
 			"Events a closure skipped stay skipped; un-skip them with update_event skip_dates if they are back on.",
 		Schema: services.PropsReq(map[string]any{

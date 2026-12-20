@@ -30,7 +30,12 @@ func (a *App) registerAgentTools(ctx context.Context, r *tools.Registry, caller 
 			continue
 		}
 		name := meta.Name
+		var hooks tools.GateHooks
+		if name == "set_poster_on_event" {
+			hooks.GateWhen = a.gateWhenOnPublishedEvent
+		}
 		r.Register(tools.Def{
+			GateHooks:   hooks,
 			Name:        meta.Name,
 			Description: meta.Description,
 			Schema:      meta.Schema,
