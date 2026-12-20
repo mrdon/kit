@@ -9,7 +9,8 @@ package task
 // batch is read again. If it ran out of turns, or twice stopped without
 // finishing, the next batch is half the size. Only one message, alone in
 // its batch, that fails three times is passed over, and then people are
-// told.
+// told. A run that ends in an infrastructure outcome more than
+// triageMaxInfra times in a row on one batch is counted as a failure.
 
 import (
 	"context"
@@ -19,11 +20,9 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mrdon/kit/internal/apps/agents/agenthooks"
-	"github.com/mrdon/kit/internal/apps/email"
 )
 
 const (
@@ -36,6 +35,11 @@ const (
 	// triageRunSlack is how many tasks or briefings a run may make beyond
 	// one per message in its batch.
 	triageRunSlack = 3
+	// triageMaxInfra is how many runs in a row on one batch may end for
+	// a reason that says nothing about its mail before the next counts
+	// as a failure: a message that breaks the run in a way that looks
+	// like an outage must not stall the mailbox for ever.
+	triageMaxInfra = 12
 )
 
 // setTriagePending records the batch a run is about to be shown.
@@ -75,6 +79,14 @@ func nextBatch(out agenthooks.Outcome, size, count, failures, full int) (moved, 
 		return true, false, min(full, size*2), 0
 	case out == agenthooks.OutcomeInfra:
 		return false, false, size, failures
+	}
+	return nextBatchFailing(out, size, count, failures)
+}
+
+// nextBatchFailing is nextBatch for a run that did not finish the batch
+// through no fault of the infrastructure.
+func nextBatchFailing(out agenthooks.Outcome, size, count, failures int) (moved, passedOver bool, nextSize, nextFailures int) {
+	switch {
 	case count > 1 && (out == agenthooks.OutcomeLimit || failures+1 >= triageHalveAfter):
 		return false, false, max(1, count/2), 0
 	case count > 1:
@@ -95,12 +107,12 @@ func settleTriagePending(ctx context.Context, pool *pgxpool.Pool, tenantID, user
 	defer func() { _ = tx.Rollback(ctx) }()
 	var pendingUID int64
 	var date *time.Time
-	var count, failures, size int
+	var count, failures, size, infra int
 	err = tx.QueryRow(ctx, `
-		SELECT pending_uid, pending_date, COALESCE(pending_count, 0), failures, COALESCE(batch_size, $4)
+		SELECT pending_uid, pending_date, COALESCE(pending_count, 0), failures, COALESCE(batch_size, $4), infra_runs
 		FROM app_task_triage_mailboxes
 		WHERE tenant_id = $1 AND user_id = $2 AND pending_run_id = $3 FOR UPDATE`,
-		tenantID, userID, runID, full).Scan(&pendingUID, &date, &count, &failures, &size)
+		tenantID, userID, runID, full).Scan(&pendingUID, &date, &count, &failures, &size, &infra)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return res, nil // not this run's batch any more
 	}
@@ -110,7 +122,14 @@ func settleTriagePending(ctx context.Context, pool *pgxpool.Pool, tenantID, user
 	if count == 0 {
 		count = size // a batch recorded before its size was kept
 	}
+	if out == agenthooks.OutcomeInfra && infra >= triageMaxInfra {
+		out, infra = agenthooks.OutcomeFailed, 0 // too many in a row to be an outage
+	}
 	moved, passed, nextSize, nextFailures := nextBatch(out, size, count, failures, full)
+	nextInfra := 0
+	if out == agenthooks.OutcomeInfra {
+		nextInfra = infra + 1
+	}
 	var sizeCol *int
 	if nextSize < full {
 		sizeCol = &nextSize
@@ -118,9 +137,9 @@ func settleTriagePending(ctx context.Context, pool *pgxpool.Pool, tenantID, user
 	if _, err := tx.Exec(ctx, `
 		UPDATE app_task_triage_mailboxes SET
 			last_uid = CASE WHEN $3 THEN GREATEST(last_uid, pending_uid) ELSE last_uid END,
-			failures = $4, batch_size = $5,
+			failures = $4, batch_size = $5, infra_runs = $6,
 			pending_uid = NULL, pending_date = NULL, pending_run_id = NULL, pending_count = NULL, updated_at = now()
-		WHERE tenant_id = $1 AND user_id = $2`, tenantID, userID, moved, nextFailures, sizeCol); err != nil {
+		WHERE tenant_id = $1 AND user_id = $2`, tenantID, userID, moved, nextFailures, sizeCol, nextInfra); err != nil {
 		return res, fmt.Errorf("settling the batch: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -134,29 +153,6 @@ func settleTriagePending(ctx context.Context, pool *pgxpool.Pool, tenantID, user
 		res.PassedOver = uint32(pendingUID)
 	}
 	return res, nil
-}
-
-// claimTriageMail records that a run is being shown a message and reports
-// whether it is this mailbox's to handle. It is not when the same
-// Message-ID was already shown from another copy in this mailbox. Another
-// mailbox's copy is that mailbox's business: mail to two people is each
-// one's to triage. Claiming again (a batch read again after a failed run)
-// keeps the message and moves it to the run now reading it.
-func claimTriageMail(ctx context.Context, pool *pgxpool.Pool, r triageRun, validity uint32, m email.Mail) (bool, error) {
-	_, err := pool.Exec(ctx, `
-		INSERT INTO app_task_triage_mail
-			(tenant_id, user_id, uid_validity, uid, message_id, from_addr, subject, agent_user_id, run_id)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-		ON CONFLICT (tenant_id, user_id, uid_validity, uid) DO UPDATE SET run_id = EXCLUDED.run_id`,
-		r.TenantID, r.Subject, int64(validity), int64(m.UID), m.MessageID, m.From, m.Subject, r.AgentUserID, r.RunID)
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
-		return false, nil // this Message-ID is already here under another UID
-	}
-	if err != nil {
-		return false, fmt.Errorf("claiming a message: %w", err)
-	}
-	return true, nil
 }
 
 // batchMail is a message of the batch a run about userID is working.

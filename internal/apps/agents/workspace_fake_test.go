@@ -220,3 +220,7 @@ func TestResume_SandboxGoneGetsAFreshOneAndIsTold_Fake(t *testing.T) {
 func TestResume_SandboxGoneGetsAFreshOneAndIsTold_RealRunner(t *testing.T) {
 	agents.ScenarioCrashSandboxGone(t, quickRunner)
 }
+
+func TestResume_UnreadableLastTurnEndsTheRunAndSavesItsFiles_Fake(t *testing.T) {
+	agents.ScenarioCrashCorruptTurnEndsCleanly(t, fake)
+}

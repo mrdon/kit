@@ -262,7 +262,7 @@ func TestTriage_TheSameMessageIsHandledOncePerMailbox(t *testing.T) {
 	m.on()
 	m.triage()
 
-	shared := emailtest.Mail{From: "events@guild.test", Subject: "SHAREDMAIL guild meeting", MessageID: "guild-meeting-1@guild.test", Text: "Thursday at six."}
+	shared := emailtest.Mail{From: "events@guild.test", Subject: "SHAREDMAIL guild meeting", MessageID: "guild-meeting-1@guild.test", Date: time.Now().Add(-time.Hour).Truncate(time.Second), Text: "Thursday at six."}
 	mayaBox.Deliver(shared)
 	patBox.Deliver(shared)
 	m.routeScripts(scriptFor{"SHAREDMAIL", []anthropic.Response{finishOnly("1 read"), finishOnly("1 read")}})

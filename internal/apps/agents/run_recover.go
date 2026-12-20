@@ -51,7 +51,7 @@ func (a *AgentsApp) resumeOrEnd(ctx context.Context, rc *runCtx) (stop bool, err
 	ws := a.svc.work
 	rec, err := ws.loadRecord(ctx, rc.tenant.ID, rc.run.ID)
 	if err != nil {
-		return true, err
+		return a.endUnresumable(ctx, rc, "its workspace record could not be read", err)
 	}
 	handedOff := rec != nil && rec.HandedOffAt != nil
 	if !handedOff && rc.job.RecoveredAt == nil && rc.job.ClaimToken != nil {
@@ -74,7 +74,7 @@ func (a *AgentsApp) resumeOrEnd(ctx context.Context, rc *runCtx) (stop bool, err
 	}
 	calls, err := a.unrecordedCalls(ctx, rc)
 	if err != nil {
-		return true, err
+		return a.endUnresumable(ctx, rc, "its last turn could not be read", err)
 	}
 	for _, c := range calls {
 		if !resumableTools[c.Name] {
@@ -93,6 +93,18 @@ func (a *AgentsApp) resumeOrEnd(ctx context.Context, rc *runCtx) (stop bool, err
 	}
 	rc.recovery = &recovery{calls: calls}
 	return false, nil
+}
+
+// endUnresumable ends a run that cannot be resumed because something it
+// needs is unreadable. Returning the error instead would leave the run
+// 'running': the scheduler only logs it, recovers the run, and it fails
+// the same way every cycle while its kept files are never saved.
+func (a *AgentsApp) endUnresumable(ctx context.Context, rc *runCtx, why string, cause error) (bool, error) {
+	slog.Error("agent run not resumed: "+why, "run_id", rc.run.ID, "error", cause)
+	if rc.run.SessionID != nil {
+		a.svc.salvage(ctx, rc.run)
+	}
+	return true, a.failRun(ctx, rc, interruptedText+"; it was not resumed because "+why)
 }
 
 // unrecordedCalls returns the tool calls of the session's last model

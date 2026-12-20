@@ -95,7 +95,7 @@ func (a *AgentsApp) runCron(ctx context.Context, rc *runCtx) error {
 	}
 	err = a.settle(sctx, rc, res, runErr, interrupted)
 	a.svc.work.noteOnRun(sctx, rc.run)
-	a.cronSettled(sctx, rc, cc, runErr != nil || interrupted)
+	a.cronSettled(sctx, rc, cc, interrupted || isInfraError(runErr))
 	return err
 }
 

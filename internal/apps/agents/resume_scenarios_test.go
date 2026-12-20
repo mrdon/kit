@@ -373,6 +373,48 @@ func ScenarioCrashUnsafeEndsCleanly(t *testing.T, f SandboxFactory) {
 	}
 }
 
+// ScenarioCrashCorruptTurnEndsCleanly: Kit is killed and the last model
+// turn in the session cannot be read. The run used to be left 'running'
+// with an error returned to the scheduler, which recovered it to fail the
+// same way every cycle. It now ends as interrupted, its kept files saved.
+func ScenarioCrashCorruptTurnEndsCleanly(t *testing.T, f SandboxFactory) {
+	w := newWorld(t)
+	sut := w.start(f)
+	a := w.agent("Counter", toolBash, toolWriteFile)
+	w.assign("Count once", a.UserID)
+	w.llm.script(
+		callTool(toolWriteFile, map[string]any{"path": "keep/agent/notes.md", "content": "v1\n"}),
+		callTool(toolBash, map[string]any{"command": countOnce}),
+	)
+	next, _ := w.killMidCommand(sut, 2)
+	run := w.onlyRun()
+	if _, err := w.pool.Exec(w.ctx, `
+		UPDATE session_events SET data = '"not a turn"'::jsonb
+		WHERE tenant_id = $1 AND session_id = $2 AND event_type = 'assistant_turn'`,
+		w.tenant.ID, *run.SessionID); err != nil {
+		t.Fatalf("corrupting the session: %v", err)
+	}
+	before := len(w.llm.calls())
+	next.ProcessDueTasksForTenantForTest(w.ctx, w.tenant.ID)
+
+	run = w.onlyRun()
+	if run.Status != StatusFailed || !strings.Contains(run.Error, "interrupted") {
+		t.Fatalf("run = %s (%q), want failed as interrupted, not left running", run.Status, run.Error)
+	}
+	if n := len(w.llm.calls()) - before; n != 0 {
+		t.Fatalf("the model was called %d more times for a run that must not resume", n)
+	}
+	if status, claimed, _ := w.jobOf(run); status == string(models.JobStatusActive) || claimed {
+		t.Errorf("job = %s claimed=%v: the run would be picked up and fail again every cycle", status, claimed)
+	}
+	if kept := w.kept(); kept["agent:notes.md"] != "v1\n" {
+		t.Errorf("kept files = %v; want what the sandbox held saved", kept)
+	}
+	if sut.Live() != 0 {
+		t.Errorf("%d session live after the run ended", sut.Live())
+	}
+}
+
 // ScenarioCrashSandboxGone: Kit is killed and the sandbox does not
 // survive either. The resumed run is told so, gets a fresh sandbox with
 // its kept files as they were last saved, and nothing of the lost one.

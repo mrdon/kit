@@ -8,11 +8,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
+	"net/http"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/mrdon/kit/internal/anthropic"
 	"github.com/mrdon/kit/internal/apps/agents/agenthooks"
 	"github.com/mrdon/kit/internal/apps/cards"
 	"github.com/mrdon/kit/internal/models"
@@ -50,6 +54,32 @@ func tellAdmins(ctx context.Context, tenantID uuid.UUID, title, body string) {
 	if err := notify(ctx, agenthooks.Notice{TenantID: tenantID, Title: title, Body: body}); err != nil {
 		slog.Error("telling admins about an agent schedule", "tenant_id", tenantID, "title", title, "error", err)
 	}
+}
+
+// isInfraError reports whether a run's error says nothing about the work
+// it was given: the model API was unreachable, overloaded or erroring, a
+// key was refused or resting, or the run was cut off. Anything else (a
+// 400 from the Messages API, an error a tool returned) is the work's
+// own failure, and counts against it.
+func isInfraError(err error) bool {
+	var apiErr *anthropic.APIError
+	var netErr net.Error
+	var keyRejected *anthropic.KeyRejectedError
+	var keyDenied *anthropic.KeyPermissionError
+	switch {
+	case err == nil:
+		return false
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded),
+		errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return true
+	case anthropic.IsCoolingDown(err), errors.As(err, &keyRejected), errors.As(err, &keyDenied):
+		return true
+	case errors.As(err, &apiErr):
+		c := apiErr.StatusCode
+		return c >= 500 || c == http.StatusTooManyRequests || c == http.StatusRequestTimeout ||
+			c == http.StatusUnauthorized || c == http.StatusForbidden
+	}
+	return errors.As(err, &netErr)
 }
 
 // cronOutcome is how a scheduled run ended, for its subject set. infra is
