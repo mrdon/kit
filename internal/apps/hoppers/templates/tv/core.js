@@ -108,6 +108,8 @@ function renderPond() {
   const pond = $("pond"), n = S.players.length;
   const shown = S.players.filter(p => p.bot || p.connected), people = shown.filter(p => !p.bot).length;
   $("lobbyCount").textContent = people ? `${people} frog${people > 1 ? "s" : ""} in` : "";
+  // full size up to 14 frogs, then smaller pads so a crowd of 30 still reads
+  pond.style.setProperty("--ps", Math.max(0.66, Math.min(1, Math.sqrt(14 / Math.max(shown.length, 1)))).toFixed(2));
   const html = shown.map((p, i) => {
     // spiral the pads around the pond
     const a = i * 2.4, r = 10 + 36 * Math.sqrt((i + 0.5) / Math.max(n, 1));

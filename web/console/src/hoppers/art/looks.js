@@ -248,6 +248,57 @@ export function lookSVG(hat, color, k) {
         blond.map((c) => loop(c, "#e2b45c", 1.7)).join("") +
         L("M-12.6 -12 C-10.4 -13.8 -8 -13.8 -6.2 -12.8 M-1.4 -27.6 C0.6 -29.6 3.4 -30.4 5.8 -30", 1.2, "#fff1c4");
     }
+    case "cheer": {
+      // cheerleader: straight dark hair pulled back tight into a high ponytail on the crown,
+      // the tail bouncing up and back over the head, and a big red cheer bow
+      // with white trim and ribbon tails at the tie. Behind the eyes.
+      const cap = "M-19.8 2.4 C-21.2 -4 -17 -11.8 -6 -13 C6 -13.8 15.6 -11 19.6 -6 C21.4 -3.6 21.8 -0.4 21.2 2.6 L18.8 1.4 C16 0.6 12.6 0.4 9 0.5 C3 0.3 -3 0.2 -8 0.6 C-12 -0.4 -15.8 0.4 -18 3.6 Z";
+      const tail = "M5.6 -15.6 C9 -25 19 -29.4 26.6 -25 C33 -21.4 34.6 -13 32.4 -5 C31.4 -1.4 29.4 1.6 27 3.4 C28 -1.6 27.6 -7 25.4 -11.4 C23.2 -15.6 18.4 -17 13.6 -15 C11 -14 8.6 -14 5.6 -15.6 Z";
+      const R = "#e8283c", RD = "#9e1626";
+      const loopL = "M3 -17.8 C-1 -22.6 -7.4 -24 -9.2 -19.8 C-10.6 -16.2 -6.4 -13.2 3 -15 Z";
+      const loopR = "M10 -17.8 C14 -22.6 20.4 -24 22.2 -19.8 C23.6 -16.2 19.4 -13.2 10 -15 Z";
+      return S(tail, "#2e2826", { band: "#0f0c0b", op: 0.95, w: 1.7 }) +
+        L("M10.4 -21.4 C16 -26 24 -25.8 28.4 -20.6 C31.6 -16.6 31.6 -10 29.6 -4 M14 -18.4 C19 -21.4 24.6 -19.6 26.8 -14.6 C28 -11.6 28.2 -7.8 27.6 -4.4", 1.1, "#000000") +
+        L("M13 -24.4 C18 -27.6 24.4 -27 28.2 -23.4", 1.4, "#6e6561") +
+        S(cap, "#2e2826", { band: "#0f0c0b", op: 0.95, w: 1.7 }) +
+        // combed up and back toward the high tie
+        L("M-16.6 -5.6 C-10 -10.4 -2 -12.6 5 -13.6 M-15.4 -1.6 C-8 -6.6 0 -9.6 6.4 -11.6 M17.8 -5.2 C14 -9 10.4 -11.4 7.6 -12.6", 1.1, "#000000") +
+        L("M-12 -9.4 C-7.4 -11.8 -2.4 -12.8 2.4 -13.2", 1.4, "#6e6561") +
+        // the bow: ribbon tails, two big loops and the knot
+        S("M5.4 -15.6 L1.2 -6.4 L4 -7.4 L5.4 -4.6 L7.4 -15 Z M7.6 -15.6 L11.4 -6.8 L8.6 -7.6 L7.2 -4.8 L5.6 -15 Z", R, { band: RD, op: 0.92, w: 1.4, bw: 1.8 }) +
+        S(loopL, R, { band: RD, op: 0.92, w: 1.6 }) + S(loopR, R, { band: RD, op: 0.92, w: 1.6 }) +
+        L("M1.6 -17.2 C-1.6 -20.4 -5.8 -21.4 -7.2 -19 M11.4 -17.2 C14.6 -20.4 18.8 -21.4 20.2 -19", 1.3, "#ffffff") +
+        S("M4 -18.6 C5.6 -19.4 7.4 -19.4 9 -18.6 L9 -14.4 C7.4 -13.6 5.6 -13.6 4 -14.4 Z", R, { band: RD, op: 0.95, w: 1.5, bw: 1.6 }) +
+        L("M5.4 -17.8 L5.4 -15.2", 1, "#ffffff");
+    }
+    case "lumberjill": {
+      // lumberjill: a red-and-black buffalo-plaid trapper hat with a cream
+      // fleece brim, over a long blonde braid down the back.
+      const R = "#e03a2c", B = "#1f1a17";
+      const cx = 0, cy = -1, rx = 14.4, ry = 16.4;
+      const top = (x) => cy - ry * Math.sqrt(Math.max(0, 1 - ((x - cx) / rx) ** 2));
+      const half = (y) => rx * Math.sqrt(Math.max(0, 1 - ((y - cy) / ry) ** 2));
+      let check = "";
+      for (let x = -12; x < 12; x += 8) {
+        const t = Math.max(top(x), top(x + 4));
+        check += `M${x} ${t.toFixed(1)} L${x + 4} ${t.toFixed(1)} L${x + 4} -1 L${x} -1 Z `;
+      }
+      for (let y = -14; y < -2; y += 8) {
+        const h = Math.min(half(y), half(y + 4));
+        check += `M${(-h).toFixed(1)} ${y} L${h.toFixed(1)} ${y} L${h.toFixed(1)} ${y + 4} L${(-h).toFixed(1)} ${y + 4} Z `;
+      }
+      const dome = "M-14.4 -1 C-15.4 -11 -9 -17.4 0 -17.4 C9 -17.4 15.4 -11 14.4 -1 Z";
+      let braid = "";
+      for (let i = 0; i < 6; i++) braid += S(`M${19 + i * 0.9} ${-1 + i * 4.6} C${23 + i * 0.9} ${-1.4 + i * 4.6} ${24.4 + i * 0.9} ${2.4 + i * 4.6} ${21.6 + i * 0.9} ${4.4 + i * 4.6} C${19 + i * 0.9} ${5 + i * 4.6} ${17 + i * 0.9} ${2 + i * 4.6} ${19 + i * 0.9} ${-1 + i * 4.6} Z`, "#f2c14e", { band: "#b8862a", op: 0.95, w: 1.4, bw: 1.6 });
+      return braid +
+        S("M22.4 26.6 C24.6 26.2 25.8 27.4 25.2 28.8 C24.4 30 22.6 30 22 28.6 Z", "#d63031", { band: false, op: 0.95, w: 1.2 }) +
+        S(dome, R, { band: "#8e1f14", op: 0.95 }) +
+        `<path d="${check}" style="${st({ fill: B, "fill-opacity": 0.55, stroke: "none" })}"/>` +
+        L(dome, 1.9) +
+        S("M-16 -3.6 C-6 -5.2 6 -5.2 16 -3.6 L15.6 1.6 C6 0.2 -6 0.2 -15.6 1.6 Z", "#f2e6cf", { band: "#c9b48e", op: 0.95, w: 1.7 }) +
+        L("M-12 -2.6 l1 2.2 M-7 -3.4 l0.8 2.4 M-2 -3.8 l0.6 2.6 M3 -3.8 l0.4 2.6 M8 -3.4 l0.2 2.4 M12.6 -2.8 l0 2.2", 0.8, "#c9b48e") +
+        L("M-9 -13.4 C-6 -15.6 -2.6 -16.6 1 -16.6", 1.3, "#ffffff99");
+    }
     default:
       return "";
   }

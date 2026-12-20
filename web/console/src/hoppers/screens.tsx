@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useMemo, type ReactNode } from 'react';
 import { frogSVG } from './art/frog.js';
 import { HOP } from './consts.js';
 import type { Frame, WireHeat, WirePlayer, WireResult } from './api';
@@ -13,7 +13,10 @@ export const pts = (n: number) => `${n} ${n === 1 ? 'pt' : 'pts'}`;
 
 export function Frog({ p, mood }: { p: Pick<WirePlayer, 'color' | 'hat'> & { wins?: number; bot?: boolean }; mood?: 'wow' }) {
   const badge = !p.bot && (p.wins ?? 0) > 0;
-  return <span className="frogart" dangerouslySetInnerHTML={{ __html: frogSVG(p.color, p.hat, { mood, badge }) }} />;
+  // frogSVG rolls random animation delays, so it is built once per look: a
+  // fresh string on every frame restarts the idle loops and the frog shakes.
+  const html = useMemo(() => frogSVG(p.color, p.hat, { mood, badge }), [p.color, p.hat, mood, badge]);
+  return <span className="frogart" dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
 // Hero is the one big card. It pops when what it says changes, not on every
@@ -85,7 +88,7 @@ function raceHero(s: Frame, id: string): { hero: HeroSpec; result?: WireResult; 
   const cur = heats[s.heat - 1];
   const h = myHeat(s, id);
   if (!h) {
-    return { hero: { cls: '', kicker: raceLabel(s, cur), big: big('Watching'), sub: "You'll race in the next race.", key: 'watching' }, standings: false };
+    return { hero: { cls: '', kicker: raceLabel(s, cur), big: big('Watching'), sub: multi(s) ? "You'll race next round." : "You'll race in the next race.", key: 'watching' }, standings: false };
   }
   const res = myResult(h, id);
   // Result: my race is over (the rest of the night may still be racing)
@@ -104,11 +107,13 @@ function raceHero(s: Frame, id: string): { hero: HeroSpec; result?: WireResult; 
     return { hero: { cls: res.place === 1 ? 'gold' : '', kicker: raceLabel(s, h), big: place(res.place), sub, key: `res-${s.round}-${h.num}` }, result: res, standings: true };
   }
   if (h !== cur) {
-    // Wait: my heat hasn't started
-    if (h.status === HOP.heat.next) {
+    // Wait: my heat hasn't started. "Get your phone out" only once the heat
+    // before it is over; while it races, say which heat is mine.
+    if (h.status === HOP.heat.next && cur?.status !== HOP.heat.racing) {
       return { hero: { cls: 'next', kicker: raceLabel(s, h), big: big('Your heat is next'), sub: h.final ? 'The Final.' : 'Get your phone out.', key: `next-${h.num}` }, standings: false };
     }
-    return { hero: { cls: '', kicker: raceLabel(s, h), big: big('Waiting'), sub: `${cur ? cur.name : 'A heat'} is racing. Yours is ${h.name}.`, key: `wait-${h.num}` }, standings: false };
+    const nextUp = cur && heats.indexOf(h) === heats.indexOf(cur) + 1;
+    return { hero: { cls: '', kicker: raceLabel(s, h), big: big(nextUp ? "You're in the next heat" : `You're in ${h.name}`), sub: `${cur ? cur.name : 'A heat'} is racing now.`, key: `wait-${h.num}` }, standings: false };
   }
   // Wait: my race is on. One number: my place in this race.
   const ranking = s.ranking ?? [];

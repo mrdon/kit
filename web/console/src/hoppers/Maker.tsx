@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { COLORS, HATS, frogSVG, hatSVG } from './art/frog.js';
 import { fxPuff, randomFrogName } from './art/fx.js';
 import type { Frame, FrogDraft } from './api';
@@ -16,7 +16,8 @@ const HAT_NAMES: Record<string, string> = {
   fox: 'Silver fox', floor: 'Nailed it', gamer: 'Gamer', brewer: 'Brewer',
   docs: 'Tech writer', nurse: 'Nurse', golfer: 'Golfer',
   host: 'Trivia host', producer: 'Producer',
-  teacher: 'Miss Teacher',
+  teacher: 'Miss Teacher', cheer: 'Cheerleader',
+  lumberjill: 'Lumberjill',
 };
 
 const DRAFT_KEY = 'hoppers.frog';
@@ -40,6 +41,8 @@ export function saveDraft(f: FrogDraft) {
   }
 }
 
+// Colours can be shared (crowds outgrow the twelve), but a fresh frog starts
+// on one nobody has yet when there is one.
 function takenColours(frame: Frame | null, me: string) {
   return new Set((frame?.players ?? []).filter((p) => !p.bot && p.id !== me).map((p) => p.color));
 }
@@ -69,7 +72,9 @@ export function Maker({ frame, me, initial, busy, onDone, onReclaim }: Props) {
   const [roll, setRoll] = useState(0);
   const preview = useRef<HTMLDivElement>(null);
   const hats = useRef<HTMLDivElement>(null);
-  const taken = takenColours(frame, me);
+  // Built once per look: frogSVG rolls random animation delays, and a fresh
+  // string on every frame or keystroke restarts the idle loops (the shakes).
+  const frogHTML = useMemo(() => frogSVG(draft.color, draft.hat), [draft.color, draft.hat]);
 
   const update = (f: Partial<FrogDraft>, kind: Reaction) => {
     setDraft((d) => ({ ...d, ...f }));
@@ -112,8 +117,13 @@ export function Maker({ frame, me, initial, busy, onDone, onReclaim }: Props) {
         <div
           className="preview"
           ref={preview}
-          onAnimationEnd={(e) => e.target === preview.current && e.animationName === 'mkjump' && preview.current?.classList.remove('hop')}
-          dangerouslySetInnerHTML={{ __html: frogSVG(draft.color, draft.hat) }}
+          onAnimationEnd={(e) => {
+            // Clear each reaction once it has played: a 'pop' left on would
+            // replay on any re-drawn frog and read as shaking.
+            if (e.animationName === 'mkjump' && e.target === preview.current) preview.current?.classList.remove('hop');
+            if (e.animationName === 'mpop') preview.current?.classList.remove('pop');
+          }}
+          dangerouslySetInnerHTML={{ __html: frogHTML }}
         />
       </div>
       <div className="namebox">
@@ -135,14 +145,14 @@ export function Maker({ frame, me, initial, busy, onDone, onReclaim }: Props) {
         {COLORS.map((c) => (
           <button
             key={c}
-            className={`swatch ${c === draft.color ? 'on' : ''} ${taken.has(c) ? 'taken' : ''}`}
-            style={{ background: c }} aria-label={`colour ${c}`} disabled={taken.has(c)} title={taken.has(c) ? 'taken' : undefined}
+            className={`swatch ${c === draft.color ? 'on' : ''}`}
+            style={{ background: c }} aria-label={`colour ${c}`}
             onClick={() => update({ color: c }, c === draft.color ? 'hop' : 'pop')}
           />
         ))}
       </div>
       <div className="lbl">
-        Hat <em>· {HAT_NAMES[draft.hat] ?? draft.hat}</em>
+        Hat <em key={draft.hat} className="hatname">{HAT_NAMES[draft.hat] ?? draft.hat}</em>
       </div>
       <div className="hats" ref={hats}>
         {HATS.map((h) => (

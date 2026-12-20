@@ -22,8 +22,9 @@ func (g *Game) Join(id, name, color, hat string) {
 		g.joinSeq = append(g.joinSeq, id)
 		g.say("%s is in.", name)
 	}
-	p.Name, p.Hat = name, hat
-	p.Color = g.uniqueColor(id, color)
+	// Colours are shared freely (twelve of them, crowds of thirty): heats
+	// deal same-coloured frogs into different races instead.
+	p.Name, p.Hat, p.Color = name, hat, color
 	p.Connected = true
 	g.markSeen(id)
 	if !ok && g.phase == PhaseRacing {
@@ -174,26 +175,6 @@ func (g *Game) freeColor(owner, color string) {
 			}
 		}
 	}
-}
-
-// uniqueColor keeps every person's frog a different colour: if another
-// connected person already has this one, hand out the first free colour.
-func (g *Game) uniqueColor(owner, color string) string {
-	used := map[string]bool{}
-	for _, p := range g.players {
-		if !p.Bot && p.ID != owner && p.Connected {
-			used[p.Color] = true
-		}
-	}
-	if !used[color] {
-		return color
-	}
-	for _, c := range palette {
-		if !used[c] {
-			return c
-		}
-	}
-	return color
 }
 
 var palette = []string{"#2ecc71", "#e84393", "#e67e22", "#3498db", "#9b59b6", "#f1c40f",

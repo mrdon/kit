@@ -21,7 +21,7 @@ export const HATS = [
   "silver", "curls", "cap", "blonde", "wild", "black", "ponytail", "pm",
   "helmet", "hacker", "finance", "construction", "baron", "growler", "garage",
   "tractor", "fox", "floor", "gamer", "brewer", "docs",
-  "nurse", "golfer", "host", "producer", "teacher",
+  "nurse", "golfer", "host", "producer", "teacher", "cheer", "lumberjill",
 ];
 
 export function shade(hex, amt) {
@@ -292,7 +292,8 @@ export const HAT_FIT = {
   floor: [47.5, 21, 8, 0.95], gamer: [47.5, 21.5, 2, 1, true], brewer: [47.8, 22, 3, 0.95],
   docs: [47.5, 21.4, 5, 0.95], nurse: [47.5, 21.2, 5, 1], golfer: [47.5, 21.4, 3, 1],
   host: [47.5, 21.4, 6, 1], producer: [47.5, 21.4, 4, 1],
-  teacher: [47.5, 21.5, 2, 1, true],
+  teacher: [47.5, 21.5, 2, 1, true], cheer: [47.5, 21.5, 2, 1, true],
+  lumberjill: [47.5, 21.5, 3, 1, true],
 };
 export function placedHat(hat, color, layer) {
   const f = HAT_FIT[hat]; if (!f || !!f[4] !== (layer === "under")) return "";
