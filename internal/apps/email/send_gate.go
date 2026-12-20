@@ -10,9 +10,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strconv"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -128,4 +130,38 @@ func threadUnder(messageID string, args SendArgs) (string, stringList) {
 		refs = stringList{messageID}
 	}
 	return inReplyTo, refs
+}
+
+// checkSendCard reads the approval card back and refuses a send it does
+// not cover: the card must be a gate card holding a send_email option whose
+// arguments are exactly the ones about to be sent. A token alone says that
+// some card was answered, not that it was for this message.
+func checkSendCard(ctx context.Context, pool *pgxpool.Pool, tenantID, cardID uuid.UUID, input json.RawMessage) error {
+	rows, err := pool.Query(ctx, `
+		SELECT o.tool_arguments
+		FROM app_card_decisions d
+		JOIN app_card_decision_options o ON o.card_id = d.card_id AND o.tenant_id = d.tenant_id
+		WHERE d.tenant_id = $1 AND d.card_id = $2 AND d.is_gate_artifact AND o.tool_name = 'send_email'`, tenantID, cardID)
+	if err != nil {
+		return fmt.Errorf("reading the approval card: %w", err)
+	}
+	defer rows.Close()
+	var want any
+	if err := json.Unmarshal(input, &want); err != nil {
+		return fmt.Errorf("parsing input: %w", err)
+	}
+	for rows.Next() {
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil {
+			return fmt.Errorf("reading the approval card: %w", err)
+		}
+		var got any
+		if json.Unmarshal(raw, &got) == nil && reflect.DeepEqual(got, want) {
+			return nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("reading the approval card: %w", err)
+	}
+	return errors.New("send_email: the approval card does not cover this message")
 }

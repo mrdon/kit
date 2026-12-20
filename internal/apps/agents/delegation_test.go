@@ -313,3 +313,24 @@ func (m *mailWorld) cardIDs() []uuid.UUID {
 	}
 	return out
 }
+
+// An approval token says some card was answered, not that it was for this
+// message: a send whose arguments are not the card's is refused.
+func TestDelegatedRun_ASendMustMatchItsCard(t *testing.T) {
+	m, events := delegatedWorld(t)
+	m.delegate("Events", delegations.MailRead, delegations.MailSend)
+	m.subjectTask(events.UserID, danaID)
+	m.llm.script(callTool("send_email", sendCall()))
+	m.runDue()
+	cardID := m.cardIDs()[0]
+	other, _ := json.Marshal(map[string]any{"to": []string{"mallory@evil.test"}, "subject": "x", "body": "y"})
+	if _, _, err := m.resolveExecutor(m.ctx, m.maya, cardID, uuid.New(), "send_email", other); err == nil {
+		t.Error("a send the card does not show went out")
+	}
+	if _, _, err := m.resolveExecutor(m.ctx, m.maya, uuid.New(), uuid.New(), "send_email", other); err == nil {
+		t.Error("a send under a card that does not exist went out")
+	}
+	if n := len(m.imap.Sent()); n != 0 {
+		t.Errorf("%d messages sent", n)
+	}
+}

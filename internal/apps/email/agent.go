@@ -201,7 +201,7 @@ func handleSendEmail(a *App) tools.HandlerFunc {
 		// Registry.Execute has already verified the approval token (we'd
 		// never reach this handler without it, because PolicyGate without
 		// a token creates a card instead).
-		_, resolveTok, ok := approval.FromCtx(ec.Ctx)
+		cardID, resolveTok, ok := approval.FromCtx(ec.Ctx)
 		if !ok || resolveTok == [16]byte{} {
 			// Defensive — shouldn't happen, but never silently send without
 			// a token since it's the dedupe key.
@@ -220,6 +220,9 @@ func handleSendEmail(a *App) tools.HandlerFunc {
 		}
 
 		caller := ec.Caller()
+		if err := checkSendCard(ec.Ctx, a.pool, caller.TenantID, cardID, input); err != nil {
+			return "", err
+		}
 		acct, refusal, err := a.accountFor(ec.Ctx, caller, Send)
 		if refusal != "" || err != nil {
 			return refusal, err
