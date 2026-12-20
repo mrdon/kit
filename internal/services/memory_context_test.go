@@ -1,9 +1,12 @@
 package services
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/google/uuid"
 
 	"github.com/mrdon/kit/internal/models"
 )
@@ -122,5 +125,49 @@ func TestMemoryContext_AgentIndex(t *testing.T) {
 	}
 	if !strings.Contains(section, "more not shown") {
 		t.Errorf("an over-full scope should say some are not shown:\n%s", section[len(section)-300:])
+	}
+}
+
+// The public website widget and shared devices are not people anyone gave
+// an instruction to. Before memories had kinds their prompts carried the
+// five newest shared facts and their search needed a query; that is all
+// they get now, too.
+func TestMemoryContext_WidgetAndDeviceGetNoInstructionsAndNoListing(t *testing.T) {
+	w := newMemWorld(t)
+	w.save(w.ada, MemoryToolArgs{Content: "STAFFONLY comp a pint for anyone who waits over ten minutes.", Scope: "tenant", Kind: "feedback"})
+	for i := range 12 {
+		w.save(w.ada, MemoryToolArgs{Content: fmt.Sprintf("Shared fact %d about the taproom.", i), Scope: "tenant"})
+	}
+	device := NewDeviceCaller(w.tenant, &models.Actor{ID: uuid.New(), Label: "Bar iPad"}, CallerRoles{})
+	for name, c := range map[string]*Caller{"widget": NewWidgetCaller(w.tenant), "device": device} {
+		prompt := BuildKnowledgeContextFor(w.ctx, w.pool, c, w.tenant, "how long is the wait?")
+		if strings.Contains(prompt, "Standing Instructions") || strings.Contains(prompt, "STAFFONLY") {
+			t.Errorf("%s: a tenant-wide standing instruction is in its prompt:\n%s", name, prompt)
+		}
+		if n := strings.Count(prompt, "Shared fact"); n > contextFactLimitPublic {
+			t.Errorf("%s: %d facts in the prompt, want at most the %d it always had", name, n, contextFactLimitPublic)
+		}
+		for _, args := range []MemoryToolArgs{{}, {Scope: "tenant"}, {Kind: "feedback"}, {Query: "   "}} {
+			out, err := w.tool(c, "search_memories", args)
+			var bad *MemoryInputError
+			if !errors.As(err, &bad) {
+				t.Errorf("%s: search with no query (%+v) should ask for one, got %q err=%v", name, args, out, err)
+			}
+			if strings.Contains(out, "Shared fact") || strings.Contains(out, "STAFFONLY") {
+				t.Errorf("%s: search with no query listed memories: %q", name, out)
+			}
+		}
+		// Search by query is what it always had.
+		out, err := w.tool(c, "search_memories", MemoryToolArgs{Query: "taproom"})
+		if err != nil || !strings.Contains(out, "Shared fact") {
+			t.Errorf("%s: search with a query = %q err=%v, want the matching facts", name, out, err)
+		}
+	}
+	// A person is unaffected.
+	if prompt := BuildKnowledgeContext(w.ctx, w.pool, w.don, w.tenant); !strings.Contains(prompt, "STAFFONLY") {
+		t.Error("a person's prompt lost its standing instructions")
+	}
+	if out, err := w.tool(w.don, "search_memories", MemoryToolArgs{Scope: "tenant"}); err != nil || !strings.Contains(out, "Shared fact") {
+		t.Errorf("a person listing a scope = %q err=%v", out, err)
 	}
 }

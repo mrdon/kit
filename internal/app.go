@@ -298,7 +298,8 @@ func parseMentionEvent(rawEvent json.RawMessage) (*slackEvent, bool) {
 		slog.Error("parsing app_mention event", "error", err)
 		return nil, false
 	}
-	if !mention.ShouldProcess() {
+	if reason := mention.DropReason(); reason != "" {
+		slog.Info("dropping app_mention", "reason", reason, "channel", mention.Channel, "ts", mention.Timestamp)
 		return nil, false
 	}
 	return &slackEvent{

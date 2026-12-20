@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -49,6 +50,12 @@ type fakeSlack struct {
 	// people overrides what users.info says about a Slack user id; anyone
 	// not listed is an ordinary full member.
 	people map[string]map[string]any
+	// settle, when set, waits for Slack work done off the request path
+	// before the log is read.
+	settle func()
+	// hold, when set, is read from before a reaction call is answered: a
+	// slow Slack.
+	hold chan struct{}
 }
 
 func newFakeSlack(t *testing.T) *fakeSlack {
@@ -71,8 +78,11 @@ func (f *fakeSlack) serve(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	call.ts = fmt.Sprintf("1700009999.%06d", len(f.calls)+1)
 	f.calls = append(f.calls, call)
-	refuse := f.refuse
+	refuse, hold := f.refuse, f.hold
 	f.mu.Unlock()
+	if hold != nil && strings.HasPrefix(call.method, "reactions.") {
+		<-hold
+	}
 
 	w.Header().Set("Content-Type", "application/json")
 	if refuse != nil {
@@ -93,6 +103,9 @@ func (f *fakeSlack) serve(w http.ResponseWriter, r *http.Request) {
 }
 
 func (f *fakeSlack) all() []slackCall {
+	if f.settle != nil {
+		f.settle()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]slackCall(nil), f.calls...)
@@ -173,6 +186,7 @@ func (f *fakeSlack) reactionsOn(channel, ts string) map[string]bool {
 func (w *world) useFakeSlack() *fakeSlack {
 	w.t.Helper()
 	f := newFakeSlack(w.t)
+	f.settle = w.svc.WaitBackground
 	w.slack = kitslack.NewClientAt("xoxb-test", f.srv.URL)
 	return f
 }

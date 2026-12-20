@@ -156,10 +156,12 @@ func (v MemoryViewer) mayCreateFeedback(w MemoryWrite) bool {
 // are kept when left out. A memory that is, or stays, a standing
 // instruction can only be overwritten where the writer may create one.
 //
-// One exception to "could have edited by id": a keyed cursor from before
-// authors were recorded (no author, no kind) may be advanced by any
-// person who can address its scope, as it always could. Scheduled jobs
-// keep their watermarks that way.
+// One exception to "could have edited by id": a keyed memory with no kind
+// is a cursor or watermark, not an instruction, and any person who can
+// address its scope may advance it, whoever advanced it last, as they
+// always could. Scheduled jobs that run as different people keep a shared
+// watermark that way. The exception never reaches an agent, an agent's
+// memory, or a save that would make the row a standing instruction.
 func overwriteMemory(ctx context.Context, tx pgx.Tx, w MemoryWrite, id uuid.UUID) error {
 	a := &memArgs{vals: []any{w.TenantID, id}}
 	kind := a.add(nilIfBlank(w.Kind))
@@ -173,7 +175,8 @@ func overwriteMemory(ctx context.Context, tx pgx.Tx, w MemoryWrite, id uuid.UUID
 		       updated_at = now()`
 	allowed := w.Writer.modifySQL(a)
 	if w.Key != "" && !w.Writer.Agent {
-		allowed += " OR (m.key IS NOT NULL AND m.author_user_id IS NULL AND m.kind IS NULL)"
+		allowed += " OR (m.key IS NOT NULL AND m.kind IS NULL AND " + memUnowned +
+			" AND m.subject_user_id IS NULL AND " + kind + "::text IS DISTINCT FROM 'feedback')"
 	}
 	where := "(" + allowed + ")"
 	if guard := w.Writer.feedbackGuardSQL(); guard != "" {

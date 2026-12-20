@@ -192,4 +192,22 @@ func TestMemoryMCP_ScopedToolsAndHostileIDs(t *testing.T) {
 	if _, err := svc.Memories.Get(ctx, inRunAbout(don), services.MemoryGet{Name: "guild-autopay"}); err == nil {
 		t.Error("the agent still reads a memory Don deleted")
 	}
+
+	// Two people who are not admins advance the same keyed cursor, as two
+	// scheduled jobs sharing a watermark do. The bare MCP save lands in
+	// tenant scope; the second writer is not turned away because the
+	// first now counts as the row's author.
+	for i, who := range []*services.Caller{don, eve, don} {
+		val := "uid:" + string(rune('1'+i)) + "00"
+		if out, isErr := call(who, "save_memory", map[string]any{"content": val, "key": "mail-watermark"}); isErr {
+			t.Fatalf("writer %d advancing a shared keyed memory over MCP: %q", i, out)
+		}
+		if out, _ := call(who, "get_memory", map[string]any{"key": "mail-watermark"}); !strings.Contains(out, val) {
+			t.Fatalf("after writer %d the key reads %q, want %s", i, out, val)
+		}
+	}
+	_ = pool.QueryRow(ctx, `SELECT count(*) FROM memories WHERE tenant_id = $1 AND key = 'mail-watermark'`, tenant.ID).Scan(&n)
+	if n != 1 {
+		t.Errorf("rows under the shared key = %d, want 1", n)
+	}
 }

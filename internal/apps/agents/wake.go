@@ -27,13 +27,20 @@ import (
 // agent is what makes it work, so it is checked before the task is
 // written: the task's role has to be one of the agent's, and whoever is
 // assigning has to be an admin or share a role with it.
-func (s *AgentService) checkAssign(ctx context.Context, c *services.Caller, roleID, assigneeID uuid.UUID) (bool, error) {
+//
+// taskRole is asked for only once the assignee is known to be an agent:
+// giving a task to a person needs nothing from the task's scope.
+func (s *AgentService) checkAssign(ctx context.Context, c *services.Caller, taskRole func() (uuid.UUID, error), assigneeID uuid.UUID) (bool, error) {
 	a, err := getAgent(ctx, s.pool, c.TenantID, assigneeID)
 	if err != nil {
 		return false, err
 	}
 	if a == nil {
 		return false, nil // a person
+	}
+	roleID, err := taskRole()
+	if err != nil {
+		return true, err
 	}
 	if a.DeletedAt != nil {
 		return true, errors.New("that agent has been deleted; pick another assignee")
@@ -87,7 +94,12 @@ func (s *AgentService) onTaskEvent(ctx context.Context, ev task.AgentWork) {
 		}
 	case task.AgentWorkClosed:
 		err = s.onTaskClosed(ctx, t)
-		s.reflectOutcome(ctx, t.TenantID, t.ID)
+		// Inside a person's complete/cancel request: Slack waits. An
+		// agent closing its own task is inside its run, which reflects
+		// the outcome when the stretch ends.
+		if !ev.Caller.AgentUser {
+			s.reflectOutcomeDetached(ctx, t.TenantID, t.ID)
+		}
 	}
 	if err != nil {
 		slog.Error("agent wake hook failed", "kind", ev.Kind, "task_id", t.ID, "tenant_id", t.TenantID, "error", err)
@@ -182,7 +194,7 @@ func (s *AgentService) Enqueue(ctx context.Context, agentID uuid.UUID, t *task.T
 	switch {
 	case why != nil:
 		s.noteAndBlock(ctx, t.TenantID, agentID, t.ID, why.note, "Agent run refused: "+why.status)
-		s.reflectOutcome(ctx, t.TenantID, t.ID)
+		s.reflectOutcomeDetached(ctx, t.TenantID, t.ID)
 	case run != nil && s.kicker != nil:
 		s.kicker.Kick()
 	}

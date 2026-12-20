@@ -340,6 +340,10 @@ func (s *MemoryService) Search(ctx context.Context, c *Caller, q MemoryQuery) ([
 	}
 	limit := memorySearchLimit
 	if strings.TrimSpace(q.Query) == "" {
+		if publicMemoryReader(c) {
+			// Listing a scope is for the people who work here.
+			return nil, badMemoryInput("pass a `query`: search_memories needs something to search for here")
+		}
 		limit = memoryListLimit
 	}
 	return models.ListMemories(ctx, s.pool, memoryViewer(c), f, strings.TrimSpace(q.Query), limit)

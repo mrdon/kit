@@ -199,11 +199,25 @@ func (s *AgentService) markWorking(ctx context.Context, t *task.Task) {
 // ("two posts"), so it is judged across all of them: the working mark
 // stays while any is still being worked, the done mark waits for the last,
 // and a blocked task shows at once.
+//
+// A task no agent ever touched is left alone: Kit does not decorate
+// people's messages for work people did.
 func (s *AgentService) reflectOutcome(ctx context.Context, tenantID, taskID uuid.UUID) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), slackTimeout)
 	defer cancel()
 	t, err := task.Service().GetUnscoped(ctx, tenantID, taskID)
 	if err != nil {
+		return
+	}
+	if t.OriginSlackChannel == "" || t.OriginSlackMessageTS == "" {
+		return
+	}
+	involved, err := s.agentInvolved(ctx, t)
+	if err != nil {
+		slog.Warn("agent status reactions: checking for an agent", "task_id", taskID, "error", err)
+		return
+	}
+	if !involved {
 		return
 	}
 	r := s.reactorFor(ctx, t)
@@ -246,6 +260,44 @@ func (s *AgentService) reflectOutcome(ctx context.Context, tenantID, taskID uuid
 		r.add(reactionDone)
 	}
 }
+
+// agentInvolved reports whether a task is, or ever was, an agent's work:
+// it is assigned to an agent now, or an agent has a run on it.
+func (s *AgentService) agentInvolved(ctx context.Context, t *task.Task) (bool, error) {
+	var involved bool
+	err := s.pool.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM agent_runs WHERE tenant_id = $1 AND task_id = $2)
+		    OR EXISTS (SELECT 1 FROM agent_profiles WHERE tenant_id = $1 AND user_id = $3)`,
+		t.TenantID, t.ID, t.AssigneeUserID).Scan(&involved)
+	return involved, err
+}
+
+// maxDetachedReflects bounds how many status-reaction updates may be in
+// flight off the request path. One past the bound is dropped: a reaction
+// is decoration, and the next run or close on the task sets it right.
+const maxDetachedReflects = 8
+
+// reflectOutcomeDetached is reflectOutcome for a caller inside a person's
+// request (closing a task, assigning one, ending a run from the console):
+// the Slack calls happen after the request has answered, each bounded by
+// slackTimeout.
+func (s *AgentService) reflectOutcomeDetached(ctx context.Context, tenantID, taskID uuid.UUID) {
+	select {
+	case s.reflectSlots <- struct{}{}:
+	default:
+		slog.Warn("agent status reactions: too many pending, skipping", "task_id", taskID)
+		return
+	}
+	ctx = context.WithoutCancel(ctx)
+	s.background.Go(func() {
+		defer func() { <-s.reflectSlots }()
+		s.reflectOutcome(ctx, tenantID, taskID)
+	})
+}
+
+// WaitBackground blocks until the detached Slack work started so far has
+// finished. Tests use it; so can a graceful shutdown.
+func (s *AgentService) WaitBackground() { s.background.Wait() }
 
 // responderFor is how a run's reply_in_thread reaches Slack, or nil when
 // the run has nowhere to reply.

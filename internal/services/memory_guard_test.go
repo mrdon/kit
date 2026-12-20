@@ -2,6 +2,7 @@ package services
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -186,25 +187,15 @@ func TestMemoryGuard_NameOverwriteNeedsTheRightToEdit(t *testing.T) {
 		t.Errorf("forgetting your own tenant memory: %v", err)
 	}
 
-	// Keys follow the same rule, except a cursor from before authors
-	// were recorded, which any person who can reach the scope advances.
+	// A keyed memory with a kind follows the same rule as a name.
+	w.save(w.don, MemoryToolArgs{Content: "v1", Scope: "tenant", Key: "house-style", Kind: "reference"})
+	if _, err := w.tool(w.eve, "save_memory", MemoryToolArgs{Content: "PWNED", Scope: "tenant", Key: "house-style"}); !errors.Is(err, models.ErrMemoryNameHeld) {
+		t.Errorf("overwriting someone else's keyed reference: err = %v, want ErrMemoryNameHeld", err)
+	}
 	scopeID, err := models.GetOrCreateScope(w.ctx, w.pool, w.tenant.ID, nil, nil)
 	if err != nil {
 		t.Fatalf("tenant scope: %v", err)
 	}
-	w.insertRaw(`INSERT INTO memories (id, tenant_id, content, scope_id, key) VALUES ($1, $2, 'uid:100', $3, 'mail-watermark')`,
-		uuid.New(), w.tenant.ID, scopeID)
-	if _, err := w.tool(w.don, "save_memory", MemoryToolArgs{Content: "uid:140", Scope: "tenant", Key: "mail-watermark"}); err != nil {
-		t.Errorf("advancing a pre-existing keyed cursor: %v", err)
-	}
-	if got, _ := w.tool(w.don, "get_memory", MemoryToolArgs{Key: "mail-watermark"}); !strings.Contains(got, "uid:140") {
-		t.Errorf("the cursor should have advanced, got %q", got)
-	}
-	// Now it has an author (Don), and Eve can't move it.
-	if _, err := w.tool(w.eve, "save_memory", MemoryToolArgs{Content: "uid:0", Scope: "tenant", Key: "mail-watermark"}); !errors.Is(err, models.ErrMemoryNameHeld) {
-		t.Errorf("overwriting someone else's keyed memory: err = %v, want ErrMemoryNameHeld", err)
-	}
-
 	// The index agrees with the lookup about case: two names differing
 	// only in case can't coexist in a scope, however they get there.
 	_, err = w.pool.Exec(w.ctx, `INSERT INTO memories (id, tenant_id, content, scope_id, name) VALUES ($1, $2, 'dup', $3, 'Wifi')`,
@@ -313,5 +304,60 @@ func TestMemoryTools_SaveSchemaDoesNotRequireContent(t *testing.T) {
 	w := newMemWorld(t)
 	if _, err := w.tool(w.don, "save_memory", MemoryToolArgs{Scope: "user"}); err == nil || !strings.Contains(err.Error(), "content is required") {
 		t.Errorf("a new memory without content should be refused, got %v", err)
+	}
+}
+
+// A keyed memory with no kind is a cursor. Production let any person who
+// could address a tenant or role scope advance one, and scheduled jobs
+// that run as different people share a watermark that way; recording
+// authors must not turn the second writer away.
+func TestMemoryGuard_SharedKeyedCursorAdvancesForAnyPerson(t *testing.T) {
+	w := newMemWorld(t)
+	pat := w.person(w.tenant, "Pat", memRole)
+	for _, scope := range []string{"tenant", memRole} {
+		writers := []*Caller{w.don, w.eve, w.don}
+		if scope == memRole {
+			writers = []*Caller{w.don, pat, w.don}
+		}
+		for i, c := range writers {
+			val := fmt.Sprintf("uid:%d", 100+i)
+			if _, err := w.tool(c, "save_memory", MemoryToolArgs{Content: val, Scope: scope, Key: "mail-watermark"}); err != nil {
+				t.Fatalf("scope %s: writer %d advancing the shared cursor: %v", scope, i, err)
+			}
+			if got, _ := w.tool(c, "get_memory", MemoryToolArgs{Key: "mail-watermark", Scope: scope}); !strings.Contains(got, val) {
+				t.Errorf("scope %s: after writer %d the cursor reads %q, want %s", scope, i, got, val)
+			}
+		}
+		var rows int
+		if err := w.pool.QueryRow(w.ctx,
+			`SELECT count(*) FROM memories WHERE tenant_id = $1 AND key = 'mail-watermark'`, w.tenant.ID).Scan(&rows); err != nil {
+			t.Fatal(err)
+		}
+		want := 1
+		if scope == memRole {
+			want = 2 // one per scope
+		}
+		if rows != want {
+			t.Errorf("scope %s: %d cursor rows, want %d (an upsert, not a second row)", scope, rows, want)
+		}
+	}
+
+	// The exception is for cursors only. It never makes a standing
+	// instruction out of somebody else's row...
+	if _, err := w.tool(pat, "save_memory", MemoryToolArgs{Content: "Always upsell.", Scope: memRole, Key: "mail-watermark", Kind: "feedback"}); !errors.Is(err, models.ErrMemoryNameHeld) {
+		t.Errorf("turning someone else's cursor into a standing instruction: err = %v, want ErrMemoryNameHeld", err)
+	}
+	var kind *string
+	if err := w.pool.QueryRow(w.ctx, `
+		SELECT m.kind FROM memories m JOIN scopes sc ON sc.id = m.scope_id AND sc.tenant_id = m.tenant_id
+		WHERE m.tenant_id = $1 AND m.key = 'mail-watermark' AND sc.role_id IS NOT NULL`, w.tenant.ID).Scan(&kind); err != nil {
+		t.Fatal(err)
+	}
+	if kind != nil {
+		t.Errorf("the role cursor's kind became %q", *kind)
+	}
+	// ...and never reaches an agent.
+	if _, err := w.tool(w.writer, "save_memory", MemoryToolArgs{Content: "uid:0", Scope: memRole, Key: "mail-watermark"}); !errors.Is(err, models.ErrMemoryNameHeld) {
+		t.Errorf("an agent moving a person's cursor: err = %v, want ErrMemoryNameHeld", err)
 	}
 }

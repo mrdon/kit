@@ -41,11 +41,14 @@ type AgentWork struct {
 // this package (to comment on and close tasks), so the dependency can only
 // point one way.
 type AgentWorkHooks struct {
-	// CheckAssign is asked before a task in the role behind roleID is
-	// assigned to assigneeID. It returns isAgent=false for a person, and
-	// an error when the assignee is an agent the caller may not give this
-	// task to. The error text is shown to the caller.
-	CheckAssign func(ctx context.Context, c *services.Caller, roleID, assigneeID uuid.UUID) (isAgent bool, err error)
+	// CheckAssign is asked before a task is assigned to assigneeID. It
+	// returns isAgent=false for a person, and an error when the assignee
+	// is an agent the caller may not give this task to. The error text is
+	// shown to the caller. taskRole resolves the role that owns the task;
+	// it is called only once the assignee is known to be an agent, so a
+	// person-to-person reassign never depends on the task's scope being a
+	// role scope.
+	CheckAssign func(ctx context.Context, c *services.Caller, taskRole func() (uuid.UUID, error), assigneeID uuid.UUID) (isAgent bool, err error)
 	// Notify is told after the change has been written. It must not fail
 	// the caller's request: whatever goes wrong is the hook's to record.
 	Notify func(ctx context.Context, ev AgentWork)
@@ -65,11 +68,9 @@ func checkAgentAssign(ctx context.Context, c *services.Caller, scopeID uuid.UUID
 	if (current != nil && *current == *next) || *next == c.UserID {
 		return false, nil
 	}
-	roleID, err := ScopeRoleID(ctx, c.TenantID, scopeID)
-	if err != nil {
-		return false, err
-	}
-	return OnAgentWork.CheckAssign(ctx, c, roleID, *next)
+	return OnAgentWork.CheckAssign(ctx, c, func() (uuid.UUID, error) {
+		return ScopeRoleID(ctx, c.TenantID, scopeID)
+	}, *next)
 }
 
 func notifyAgentWork(ctx context.Context, kind AgentWorkKind, c *services.Caller, t *Task) {
@@ -118,11 +119,9 @@ func checkUpdateAssign(ctx context.Context, c *services.Caller, t *Task, u Updat
 	if !staying || OnAgentWork.CheckAssign == nil {
 		return toAgent, nil
 	}
-	roleID, err := ScopeRoleID(ctx, c.TenantID, scope)
-	if err != nil {
-		return false, err
-	}
-	_, err = OnAgentWork.CheckAssign(ctx, c, roleID, *t.AssigneeUserID)
+	_, err = OnAgentWork.CheckAssign(ctx, c, func() (uuid.UUID, error) {
+		return ScopeRoleID(ctx, c.TenantID, scope)
+	}, *t.AssigneeUserID)
 	return false, err
 }
 

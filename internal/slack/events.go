@@ -79,11 +79,37 @@ func (m *MessageEvent) ThreadTimestamp() string {
 	return m.Timestamp
 }
 
-// ShouldProcess reports whether a mention came from a person. A bot's
-// post can mention Kit too (an agent persona's text, another app), and an
-// edit re-delivers the mention; neither is someone asking Kit something.
+// mentionDeniedSubtypes are the app_mention subtypes that are never a
+// person asking Kit something: a bot's post, and the re-delivery of an
+// edited or deleted message. Every other subtype is let through: a
+// mention that carries an upload arrives as "file_share" and a reply
+// also sent to the channel as "thread_broadcast", and both are ordinary
+// requests.
+var mentionDeniedSubtypes = map[string]bool{
+	"bot_message":     true,
+	"message_changed": true,
+	"message_deleted": true,
+}
+
+// DropReason says why a mention should not be processed, or "" when it
+// should. A bot's post can mention Kit too (an agent persona's text,
+// another app), and an edit re-delivers the mention; neither is someone
+// asking Kit something.
+func (a *AppMentionEvent) DropReason() string {
+	switch {
+	case a.BotID != "":
+		return "posted by a bot"
+	case a.User == "":
+		return "no user"
+	case mentionDeniedSubtypes[a.SubType]:
+		return "subtype " + a.SubType
+	}
+	return ""
+}
+
+// ShouldProcess reports whether a mention came from a person.
 func (a *AppMentionEvent) ShouldProcess() bool {
-	return a.BotID == "" && a.SubType == "" && a.User != ""
+	return a.DropReason() == ""
 }
 
 // ThreadTimestamp returns the thread_ts for replying.

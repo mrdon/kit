@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -51,6 +52,10 @@ type AgentService struct {
 	// the app at Init; nil in a bare service, which then leaves Slack
 	// alone.
 	slack SlackFactory
+	// reflectSlots and background carry the status-reaction updates made
+	// off a person's request path (reflectOutcomeDetached).
+	reflectSlots chan struct{}
+	background   sync.WaitGroup
 }
 
 // Kicker is the part of the scheduler the wake path needs.
@@ -58,7 +63,10 @@ type Kicker interface{ Kick() }
 
 // NewService builds an AgentService on a pool.
 func NewService(pool *pgxpool.Pool) *AgentService {
-	return &AgentService{pool: pool, roles: services.NewRoleService(pool)}
+	return &AgentService{
+		pool: pool, roles: services.NewRoleService(pool),
+		reflectSlots: make(chan struct{}, maxDetachedReflects),
+	}
 }
 
 // AgentDetail is an agent with what it may see and do.

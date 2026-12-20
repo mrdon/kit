@@ -183,7 +183,7 @@ func (f MemoryFilter) restSQL(a *memArgs) []string {
 		out = append(out, memUnowned)
 	}
 	if f.ExcludeAgentAuthored {
-		out = append(out, "NOT EXISTS (SELECT 1 FROM users w WHERE w.id = m.author_user_id AND w.is_agent)")
+		out = append(out, "NOT EXISTS (SELECT 1 FROM users w WHERE w.id = m.author_user_id AND w.tenant_id = m.tenant_id AND w.is_agent)")
 	}
 	return out
 }

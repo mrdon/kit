@@ -31,7 +31,20 @@ const (
 	// older or larger rows from swelling every prompt.
 	contextInstructionMax = 1000
 	contextFactMax        = 600
+	// contextFactLimitPublic is contextFactLimit for the website widget
+	// and paired devices: what their prompts carried before memories had
+	// kinds, and no more.
+	contextFactLimitPublic = 5
 )
+
+// publicMemoryReader reports whether c is the anonymous website widget
+// or a shared device. Neither is a person anyone gave an instruction to:
+// standing instructions are written for staff, and "list everything" is
+// not a question a visitor gets to ask. They keep what they always had:
+// a few remembered facts in the prompt, and search by query.
+func publicMemoryReader(c *Caller) bool {
+	return c.Kind == CallerWidget || c.Kind == CallerDevice
+}
 
 // memoryContext is the memory part of a system prompt that does not
 // depend on the message being answered, or "" when there is nothing to
@@ -45,6 +58,9 @@ const (
 func memoryContext(ctx context.Context, pool *pgxpool.Pool, c *Caller) string {
 	if c.AgentUser {
 		return memoryIndex(ctx, pool, c)
+	}
+	if publicMemoryReader(c) {
+		return ""
 	}
 	// An instruction comes from a person. What agents hold about this
 	// person is for those agents, and what an agent wrote to a role is a
@@ -89,10 +105,14 @@ func relevantFacts(ctx context.Context, pool *pgxpool.Pool, c *Caller, query str
 	}
 	v := memoryViewer(c)
 	f := models.MemoryFilter{ExcludeFeedback: true, ExcludeAgentOwned: true}
-	facts, err := models.RelevantMemories(ctx, pool, v, f, query, contextFactLimit)
+	limit := contextFactLimit
+	if publicMemoryReader(c) {
+		limit = contextFactLimitPublic
+	}
+	facts, err := models.RelevantMemories(ctx, pool, v, f, query, limit)
 	if err != nil {
 		slog.Warn("ranking memories for prompt; using the newest", "tenant_id", c.TenantID, "error", err)
-		facts, _ = models.RelevantMemories(ctx, pool, v, f, "", contextFactLimit)
+		facts, _ = models.RelevantMemories(ctx, pool, v, f, "", limit)
 	}
 	if len(facts) == 0 {
 		return ""
