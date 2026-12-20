@@ -3,7 +3,6 @@ package runner
 import (
 	"context"
 	"fmt"
-	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -41,6 +40,8 @@ type session struct {
 	cancel context.CancelFunc
 	timer  *time.Timer
 	seq    atomic.Int64
+	// hashes saves re-hashing unchanged files on every listing.
+	hashes hashCache
 }
 
 // manager owns the sessions.
@@ -50,8 +51,11 @@ type manager struct {
 	images   *imageCache
 	hostRoot bool
 	log      *slog.Logger
-	// diskFloor is the free space under which commands are killed.
-	diskFloor int64
+	// diskFloor and inodeFloor are the free space and free inodes under
+	// which commands are killed; maxEntries caps the files in a session.
+	diskFloor  int64
+	inodeFloor int64
+	maxEntries int64
 
 	mu       sync.Mutex
 	max      int
@@ -62,7 +66,7 @@ func newManager(stateDir string, bw *bwrapper, images *imageCache, hostRoot bool
 	m := &manager{
 		root: filepath.Join(stateDir, "sessions"), bw: bw, images: images,
 		hostRoot: hostRoot, log: log, max: 1, sessions: map[string]*session{},
-		diskFloor: diskFloor,
+		diskFloor: diskFloor, inodeFloor: inodeFloor, maxEntries: defaultMaxEntries,
 	}
 	// Sessions do not survive a runner restart; whatever a previous
 	// process left behind is wiped before anything new starts.
@@ -218,12 +222,18 @@ func (m *manager) exec(ctx context.Context, s *session, cmdline string, timeout 
 		case <-ctx.Done():
 		}
 	}()
+	// A session already over budget runs nothing more: the command that
+	// took it there was told, and running another only digs deeper.
+	disk := m.diskWatch(s)
+	if over := disk.overBudget(0); over != "" {
+		return proto.ExecResult{ExitCode: 126, OverDisk: true, Stderr: disk.note("not run", over)}, nil
+	}
 	unit := fmt.Sprintf("kit-sbx-%s-%d", s.id[:8], s.seq.Add(1))
 	cmd, err := m.bw.command(unit, s.limits, m.bw.options(s.mode, s.rootfs, s.dir), cmdline)
 	if err != nil {
 		return proto.ExecResult{}, rpcErr(proto.CodeSandboxFailure, err.Error())
 	}
-	res, err := runSandboxed(ctx, cmd, timeout, m.diskWatch(s), out)
+	res, err := runSandboxed(ctx, cmd, timeout, disk, out)
 	if err != nil {
 		return proto.ExecResult{}, rpcErr(proto.CodeSandboxFailure, err.Error())
 	}
@@ -233,16 +243,15 @@ func (m *manager) exec(ctx context.Context, s *session, cmdline string, timeout 
 // diskWatch is the session's disk budget, as the exec watcher holds it.
 func (m *manager) diskWatch(s *session) diskWatch {
 	mb := withDefaults(s.limits).DiskMB
-	return diskWatch{dir: s.dir, budget: int64(mb) << 20, floor: m.diskFloor, mb: mb}
+	return diskWatch{
+		dir: s.dir, budget: int64(mb) << 20, maxEntries: m.maxEntries,
+		floor: m.diskFloor, inodeFloor: m.inodeFloor, mb: mb, held: heldBytes,
+	}
 }
 
 // roomFor reports whether n more bytes fit in the session's budget.
 func (m *manager) roomFor(s *session, n int) bool {
-	w := m.diskWatch(s)
-	if free, ok := freeBytes(s.dir); ok && free-int64(n) < w.floor {
-		return false
-	}
-	return diskUsage(s.dir)+int64(n) <= w.budget
+	return m.diskWatch(s).overBudget(int64(n)) == ""
 }
 
 func clampTTL(seconds int) time.Duration {
@@ -255,19 +264,46 @@ func clampTTL(seconds int) time.Duration {
 
 // wipe removes a directory tree. Code in the sandbox can chmod its own
 // directories unreadable, so when removal fails the directories are made
-// owner-accessible and it is tried again; each pass reaches one level deeper.
+// owner-accessible and it is tried again.
 func wipe(dir string) error {
 	var err error
-	for range 64 {
+	for range 8 {
 		if err = os.RemoveAll(dir); err == nil {
 			return nil
 		}
-		_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, _ error) error {
-			if d != nil && d.IsDir() {
-				_ = os.Chmod(p, 0o700)
-			}
-			return nil
-		})
+		openUp(dir)
 	}
 	return err
+}
+
+// openUp gives the owner access to every directory under dir. dir itself
+// is a path the runner made and the sandbox cannot replace; everything
+// under it goes through os.Root, so a symlink planted there is never
+// followed to chmod something of the runner's.
+func openUp(dir string) {
+	_ = os.Chmod(dir, 0o700)
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return
+	}
+	defer root.Close()
+	openUpRoot(root, 0)
+}
+
+func openUpRoot(root *os.Root, depth int) {
+	entries, err := readRoot(root)
+	if err != nil || depth >= maxWalkDepth {
+		return
+	}
+	for _, e := range entries {
+		info, err := root.Lstat(e.Name())
+		if err != nil || !info.IsDir() {
+			continue
+		}
+		_ = root.Chmod(e.Name(), 0o700)
+		if sub, err := openSubRoot(root, e.Name(), info); err == nil {
+			openUpRoot(sub, depth+1)
+			sub.Close()
+		}
+	}
 }

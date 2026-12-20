@@ -92,8 +92,11 @@ func TestInstallSystemService(t *testing.T) {
 	if bin, _ := os.ReadFile(filepath.Join(root, systemBinary)); string(bin) != "binary" {
 		t.Error("binary was not copied")
 	}
-	if dest, err := os.Readlink(filepath.Join(root, systemLink)); err != nil || dest != systemBinary {
-		t.Errorf("%s -> %q, %v; want a link to %s", systemLink, dest, err, systemBinary)
+	// The command on the PATH is its own copy, never a link into the
+	// service user's directory: root runs it.
+	fi, err := os.Lstat(filepath.Join(root, systemLink))
+	if err != nil || !fi.Mode().IsRegular() {
+		t.Errorf("%s: %v, %v; want a regular file, not a link to %s", systemLink, fi, err, systemBinary)
 	}
 }
 
@@ -275,5 +278,55 @@ func TestRegisterSavesKeyPrivately(t *testing.T) {
 	}
 	if _, err := loaded.Key(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// `sudo kit-runner uninstall` used to resolve, through a symlink, to the
+// copy the service user rewrites when it self-updates. Root now refuses
+// to run a binary anyone else can rewrite, and install replaces an old
+// link with a copy instead of writing through it.
+func TestRootNeverRunsTheServiceUsersBinary(t *testing.T) {
+	owner := func(uid uint32, mode os.FileMode) func(string) (uint32, os.FileMode, error) {
+		return func(string) (uint32, os.FileMode, error) { return uid, mode, nil }
+	}
+	root := func() int { return 0 }
+	for name, o := range map[string]InstallOptions{
+		"owned by the service user": {ExeOwner: owner(993, 0o755)},
+		"group-writable":            {ExeOwner: owner(0, 0o775)},
+		"world-writable":            {ExeOwner: owner(0, 0o757)},
+	} {
+		rec := &recorder{}
+		o.Exe, o.Out, o.Run, o.Euid = fakeExe(t), &bytes.Buffer{}, rec.run, root
+		if err := Uninstall(o); err == nil || !strings.Contains(err.Error(), "refusing to run") || len(rec.cmds) != 0 {
+			t.Errorf("uninstall as root from a binary %s: err=%v, ran %v", name, err, rec.cmds)
+		}
+		o.URL, o.Token = "https://kit.example", "kitreg_x"
+		if err := Install(o); err == nil || !strings.Contains(err.Error(), "refusing to run") || len(rec.cmds) != 0 {
+			t.Errorf("install as root from a binary %s: err=%v, ran %v", name, err, rec.cmds)
+		}
+	}
+
+	// An old install's link is replaced, not written through.
+	dir := t.TempDir()
+	service := filepath.Join(dir, systemBinary)
+	link := filepath.Join(dir, systemLink)
+	for _, p := range []string{service, link} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(service, link); err != nil {
+		t.Fatal(err)
+	}
+	rec := &recorder{}
+	err := Install(InstallOptions{
+		URL: "https://kit.example", Token: "kitreg_x", Root: dir, Exe: fakeExe(t), Out: &bytes.Buffer{},
+		Run: rec.run, LookupUID: func(string) (string, error) { return "993", nil }, Euid: func() int { return 1000 },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Lstat(link); err != nil || !fi.Mode().IsRegular() {
+		t.Fatalf("%s is still not a regular file after install: %v %v", systemLink, fi, err)
 	}
 }

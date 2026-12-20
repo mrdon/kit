@@ -7,6 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+	"github.com/sourcegraph/jsonrpc2"
 
 	"github.com/mrdon/kit/internal/apps/agents"
 	"github.com/mrdon/kit/internal/sandbox/proto"
@@ -21,6 +26,30 @@ var errBadAnswer = errors.New("the runner sent an answer that breaks the protoco
 
 // outputSlack is room for the notes a runner appends to capped output.
 const outputSlack = 512
+
+// maxRunnerText is how much of a runner's error message Kit passes on.
+const maxRunnerText = 300
+
+// runnerText makes a string a runner chose safe to show: one line, no
+// control or escape characters, and short.
+func runnerText(s string) string {
+	if len(s) > 4*maxRunnerText {
+		s = s[:4*maxRunnerText]
+	}
+	s = strings.Map(func(r rune) rune {
+		switch {
+		case r == '\n' || r == '\t':
+			return ' '
+		case r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) || r == utf8.RuneError:
+			return -1
+		}
+		return r
+	}, s)
+	if len(s) > maxRunnerText {
+		s = strings.ToValidUTF8(s[:maxRunnerText], "") + "..."
+	}
+	return s
+}
 
 // clipOutput holds one output stream to the protocol's cap.
 func clipOutput(s string) string {
@@ -82,7 +111,7 @@ func (s *session) WriteFile(ctx context.Context, path string, data []byte) error
 // in a read at all; it is listed as Unsyncable, its Path a printable
 // rendering for messages only.
 func (s *session) ChangedFiles(ctx context.Context, dir string) ([]agents.SandboxFile, error) {
-	files, err := s.ChangedFilesDetailed(ctx, dir)
+	files, truncated, err := s.listChanged(ctx, dir)
 	if err != nil {
 		return nil, err
 	}
@@ -92,6 +121,9 @@ func (s *session) ChangedFiles(ctx context.Context, dir string) ([]agents.Sandbo
 			Path: f.Path, SHA256: f.SHA256, Size: f.Size, Symlink: f.Symlink,
 			Oversize: f.Oversize, Unsyncable: f.BadName,
 		})
+	}
+	if truncated && len(out) > 0 {
+		out[len(out)-1].More = true
 	}
 	return out, nil
 }
@@ -106,28 +138,45 @@ type DetailedSession interface {
 // SandboxFile type has no room for: Oversize and BadName (see
 // proto.FileInfo). Every entry has been validated.
 func (s *session) ChangedFilesDetailed(ctx context.Context, dir string) ([]proto.FileInfo, error) {
+	files, _, err := s.listChanged(ctx, dir)
+	return files, err
+}
+
+// listChanged asks the runner for the listing and validates it.
+// truncated means the runner stopped early (too many files, or too much
+// to hash): what came back is the first part, and there is more.
+func (s *session) listChanged(ctx context.Context, dir string) (files []proto.FileInfo, truncated bool, err error) {
 	rel, err := proto.CleanRelPath(dir)
 	if err != nil {
-		return nil, fmt.Errorf("listing %q: %w", dir, err)
+		return nil, false, fmt.Errorf("listing %q: %w", dir, err)
 	}
 	ctx, cancel := context.WithTimeout(ctx, fileTimeout)
 	defer cancel()
 	var res proto.ChangedFilesResult
+	id := uuid.NewString()
 	s.lr.bigReplies.Add(1)
-	err = s.call(ctx, proto.MethodChangedFiles, proto.ChangedFilesParams{SessionID: s.id.String(), Dir: rel}, &res, newReqID())
+	err = s.call(ctx, proto.MethodChangedFiles, proto.ChangedFilesParams{SessionID: s.id.String(), Dir: rel}, &res,
+		jsonrpc2.PickID(jsonrpc2.ID{Str: id, IsString: true}))
 	s.lr.bigReplies.Add(-1)
 	if err != nil {
-		return nil, fmt.Errorf("listing %q: %w", dir, err)
+		if ctx.Err() != nil {
+			// Kit has stopped waiting: tell the runner to stop hashing.
+			nctx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = s.conn.Notify(nctx, proto.MethodCancel, proto.CancelParams{ID: id})
+			stop()
+		}
+		return nil, false, fmt.Errorf("listing %q: %w", dir, err)
 	}
 	if len(res.Files) > proto.MaxListedFiles {
-		return nil, fmt.Errorf("listing %q: more than %d files: %w", dir, proto.MaxListedFiles, errBadAnswer)
+		// A runner that ignores the cap is cut to it, not trusted past it.
+		res.Files, res.Truncated = res.Files[:proto.MaxListedFiles], true
 	}
 	for i := range res.Files {
 		if err := checkListed(rel, &res.Files[i]); err != nil {
-			return nil, fmt.Errorf("listing %q: %w: %w", dir, err, errBadAnswer)
+			return nil, false, fmt.Errorf("listing %q: %w: %w", dir, err, errBadAnswer)
 		}
 	}
-	return res.Files, nil
+	return res.Files, res.Truncated, nil
 }
 
 // checkListed validates one listing entry and normalizes it, so no caller

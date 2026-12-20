@@ -25,11 +25,12 @@ import (
 // whatever a test scripts. It stands for the fact that a runner is the
 // tenant's hardware, and Kit must not take its word for anything.
 type fakeRunner struct {
-	t      *testing.T
-	id     uuid.UUID
-	key    ed25519.PrivateKey
-	conn   *jsonrpc2.Conn
-	closes atomic.Int32 // session.close calls received
+	t       *testing.T
+	id      uuid.UUID
+	key     ed25519.PrivateKey
+	conn    *jsonrpc2.Conn
+	closes  atomic.Int32 // session.close calls received
+	cancels atomic.Int32 // cancel notifications received
 	// answer scripts exec, read and changed_files.
 	answer func(method string) (any, *jsonrpc2.Error)
 }
@@ -62,6 +63,7 @@ func (f *fakeRunner) handle(_ context.Context, _ *jsonrpc2.Conn, req *jsonrpc2.R
 		f.closes.Add(1)
 		return struct{}{}, nil
 	case proto.MethodCancel:
+		f.cancels.Add(1)
 		return nil, nil //nolint:nilnil // a notification
 	}
 	res, rerr := f.answer(req.Method)

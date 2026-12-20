@@ -34,8 +34,10 @@ type Tenant struct {
 var slugValid = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 
 // reservedSlugs are workspace slugs that would shadow existing top-level
-// routes (e.g. /oauth/callback, /slack/events). The DB enforces this list
-// too — keep them in sync.
+// routes (e.g. /oauth/callback, /slack/events). The DB enforces the first
+// eleven too (the CHECK in migration 016), and "runner" through
+// tenants_slug_not_runner (migration 162) on any database where no
+// workspace already had that slug. Keep them in sync.
 var reservedSlugs = map[string]struct{}{
 	"slack": {}, "mcp": {}, "oauth": {}, "health": {}, "api": {},
 	"app": {}, "assets": {}, "admin": {}, "well-known": {},

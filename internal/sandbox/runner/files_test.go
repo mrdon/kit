@@ -42,7 +42,7 @@ func TestFilesRejectEscapingPaths(t *testing.T) {
 		if rerr := writeFile(dir, p, b64("x")); rerr == nil || rerr.Code != proto.CodeBadPath {
 			t.Errorf("write %q: want bad path, got %v", p, rerr)
 		}
-		if _, rerr := changedFiles(context.Background(), dir, p); rerr == nil || rerr.Code != proto.CodeBadPath {
+		if _, rerr := changedFiles(context.Background(), dir, p, nil); rerr == nil || rerr.Code != proto.CodeBadPath {
 			t.Errorf("list %q: want bad path, got %v", p, rerr)
 		}
 	}
@@ -138,7 +138,7 @@ func TestChangedFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = syscall.Mkfifo(filepath.Join(dir, "keep", "pipe"), 0o644)
-	res, rerr := changedFiles(context.Background(), dir, "keep")
+	res, rerr := changedFiles(context.Background(), dir, "keep", nil)
 	if rerr != nil {
 		t.Fatal(rerr)
 	}
@@ -159,7 +159,7 @@ func TestChangedFiles(t *testing.T) {
 	if len(got) != 3 {
 		t.Errorf("listing = %+v, want exactly the two files and the symlink", got)
 	}
-	if res, rerr := changedFiles(context.Background(), dir, "nothing-here"); rerr != nil || len(res.Files) != 0 {
+	if res, rerr := changedFiles(context.Background(), dir, "nothing-here", nil); rerr != nil || len(res.Files) != 0 {
 		t.Errorf("missing directory: %v %v", res, rerr)
 	}
 }

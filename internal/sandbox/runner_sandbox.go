@@ -40,8 +40,10 @@ const (
 type runnerSandbox struct{ svc *Service }
 
 // Open routes a new session to one of the tenant's runners. It never
-// waits for a runner to appear or free up: with none available it returns
-// agents.ErrNoRunner at once, and code is never run anywhere else.
+// waits for a runner to appear or free up, and code is never run
+// anywhere else: with no usable runner online it returns
+// agents.ErrNoRunner at once, and with runners online but all full,
+// agents.ErrRunnersBusy, which the caller may retry.
 func (rs *runnerSandbox) Open(ctx context.Context, req agents.SandboxOpenRequest) (agents.SandboxSession, error) {
 	if req.TenantID == uuid.Nil {
 		return nil, errors.New("opening sandbox: tenant is required")
@@ -49,11 +51,15 @@ func (rs *runnerSandbox) Open(ctx context.Context, req agents.SandboxOpenRequest
 	s := rs.svc
 	tried := map[uuid.UUID]bool{}
 	var lastErr error
+	busy := false
 	for {
-		lr, conn := s.hub.reserve(req.TenantID, tried)
+		lr, conn, full := s.hub.reserve(req.TenantID, tried)
 		if lr == nil {
-			if lastErr != nil {
+			switch {
+			case lastErr != nil:
 				return nil, fmt.Errorf("opening sandbox: %w", lastErr)
+			case full || busy:
+				return nil, agents.ErrRunnersBusy
 			}
 			return nil, agents.ErrNoRunner
 		}
@@ -62,6 +68,7 @@ func (rs *runnerSandbox) Open(ctx context.Context, req agents.SandboxOpenRequest
 			return sess, nil
 		}
 		tried[lr.id] = true
+		busy = busy || isBusy(err)
 		if !isBusy(err) {
 			lastErr = err
 			slog.Warn("sandbox runner could not open a session", "runner", lr.name, "error", err)
@@ -200,22 +207,45 @@ func (s *session) translate(err error) error {
 	case err == nil:
 		return nil
 	case errors.Is(err, jsonrpc2.ErrClosed):
-		s.lost.Store(true)
+		s.markLost()
 		return ErrSessionLost
 	case !errors.As(err, &re):
 		return err
 	}
+	// The message is the runner's own words and ends up in front of a
+	// model and in logs: it is cut short and stripped first.
+	msg := runnerText(re.Message)
 	switch re.Code {
 	case proto.CodeNoSession:
-		s.lost.Store(true)
+		s.markLost()
 		return ErrSessionLost
 	case proto.CodeNotFound:
-		return fmt.Errorf("%s: %w", re.Message, fs.ErrNotExist)
+		return fmt.Errorf("%s: %w", msg, fs.ErrNotExist)
 	case proto.CodeBadPath:
-		return fmt.Errorf("%s: %w", re.Message, proto.ErrBadPath)
+		return fmt.Errorf("%s: %w", msg, proto.ErrBadPath)
 	default:
-		return errors.New(re.Message)
+		return errors.New(msg)
 	}
+}
+
+// markLost records that the session's workspace is gone and gives its
+// slot on the runner back at once. A holder that never calls Close (it
+// crashed, or it gave up on the session) must not keep the slot.
+func (s *session) markLost() {
+	if s.lost.Swap(true) {
+		return
+	}
+	if s.expiry != nil {
+		s.expiry.Stop()
+	}
+	s.svc.hub.forget(s.lr, s.id)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := endSession(ctx, s.svc.pool, s.tenantID, s.id, statusLost); err != nil {
+			slog.Error("recording lost sandbox session", "error", err)
+		}
+	}()
 }
 
 // Exec runs cmd in the sandbox. If ctx ends first the runner is told to

@@ -49,11 +49,11 @@ func TestRunnerNeverReceivesAnotherTenantsSession(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// B's runner full: B gets ErrNoRunner, never A's free slot.
+	// B's runner full: B is told it is busy, and never gets A's free slot.
 	var held []agents.SandboxSession
 	for {
 		s, err := k.svc.Sandbox().Open(ctx, agents.SandboxOpenRequest{TenantID: b.TenantID})
-		if errors.Is(err, agents.ErrNoRunner) {
+		if errors.Is(err, agents.ErrRunnersBusy) {
 			break
 		}
 		if err != nil {

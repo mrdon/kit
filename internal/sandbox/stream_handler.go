@@ -42,7 +42,9 @@ func (h *kitHandler) Handle(ctx context.Context, conn *jsonrpc2.Conn, req *jsonr
 		// all), so it is dropped here at no cost beyond parsing it.
 	case proto.MethodHello:
 		if !h.helloSeen.CompareAndSwap(false, true) {
-			h.reply(ctx, conn, req, nil, &jsonrpc2.Error{Code: jsonrpc2.CodeInvalidRequest, Message: "hello was already sent on this connection"})
+			if h.calls.allow() {
+				h.reply(ctx, conn, req, nil, &jsonrpc2.Error{Code: jsonrpc2.CodeInvalidRequest, Message: "hello was already sent on this connection"})
+			}
 			return
 		}
 		// hello touches the database and calls back to the runner, so it
@@ -57,6 +59,12 @@ func (h *kitHandler) Handle(ctx context.Context, conn *jsonrpc2.Conn, req *jsonr
 			}
 		}()
 	case proto.MethodPing:
+		// A socket that has not said hello gets a few "say hello first"
+		// answers and then silence: an error reply is work too, and that
+		// socket has proved nothing yet.
+		if !h.svc.hub.isReady(h.lr) && !h.calls.allow() {
+			return
+		}
 		h.reply(ctx, conn, req, struct{}{}, h.ping(ctx))
 	default:
 		if h.calls.allow() {

@@ -39,6 +39,8 @@ const (
 	// tmpMB is the size of the sandbox's /tmp, a tmpfs. It is memory, so
 	// it is kept well under the memory limit.
 	tmpMB = 256
+	// shmMB is the size of the sandbox's /dev/shm, likewise memory.
+	shmMB = 64
 )
 
 // sandboxEnv is the whole environment a command gets, set with --setenv
@@ -126,6 +128,8 @@ func (b *bwrapper) options(mode RootMode, rootfs, workspace string) []string {
 	args = append(args,
 		"--proc", "/proc",
 		"--dev", "/dev",
+		// /dev/shm is memory too, and world-writable: give it a size.
+		"--size", strconv.Itoa(shmMB<<20), "--tmpfs", "/dev/shm",
 		"--size", strconv.Itoa(tmpMB<<20), "--tmpfs", "/tmp",
 		"--bind", workspace, "/workspace",
 		"--remount-ro", "/",
@@ -252,8 +256,13 @@ func newBwrapper(bwrapPath string, mode LimitsMode) (*bwrapper, error) {
 		return nil, fmt.Errorf("finding this binary, which starts every sandbox: %w", err)
 	}
 	b := &bwrapper{bwrap: bwrapPath, self: self}
-	if mode == LimitsOff {
+	switch mode {
+	case LimitsOff:
 		return b, nil
+	case LimitsAuto, LimitsRequire, "":
+	default:
+		// A typo must not quietly mean "auto", which can mean "none".
+		return nil, fmt.Errorf("unknown limits mode %q: use auto, off or require", mode)
 	}
 	err = probeSystemd()
 	if err == nil {

@@ -113,9 +113,11 @@ func (h *hub) get(id uuid.UUID) *liveRunner {
 
 // reserve picks the least-loaded ready runner of the tenant with a free
 // slot, skipping those already tried, and holds a slot on it. nil means
-// there is none. A runner without resource limits is never picked (see
-// bounded): limits fail closed.
-func (h *hub) reserve(tenantID uuid.UUID, skip map[uuid.UUID]bool) (*liveRunner, *jsonrpc2.Conn) {
+// there is none; full then says whether that is because a usable runner
+// is online with every slot taken, which passes, rather than because
+// there is no usable runner at all. A runner without resource limits is
+// never picked (see bounded): limits fail closed.
+func (h *hub) reserve(tenantID uuid.UUID, skip map[uuid.UUID]bool) (lr *liveRunner, conn *jsonrpc2.Conn, full bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	var best *liveRunner
@@ -125,6 +127,7 @@ func (h *hub) reserve(tenantID uuid.UUID, skip map[uuid.UUID]bool) (*liveRunner,
 		}
 		load := len(lr.sessions) + lr.reserved
 		if load >= lr.max {
+			full = true
 			continue
 		}
 		if best == nil || load < len(best.sessions)+best.reserved {
@@ -132,10 +135,10 @@ func (h *hub) reserve(tenantID uuid.UUID, skip map[uuid.UUID]bool) (*liveRunner,
 		}
 	}
 	if best == nil {
-		return nil, nil
+		return nil, nil, full
 	}
 	best.reserved++
-	return best, best.conn
+	return best, best.conn, false
 }
 
 // release gives back a reserved slot; with a session, the slot becomes

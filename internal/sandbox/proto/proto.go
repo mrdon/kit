@@ -91,6 +91,9 @@ const (
 	MaxOutputBytes = 1 << 20
 	// MaxListedFiles caps one changed_files listing.
 	MaxListedFiles = 5000
+	// MaxListedHashBytes caps the bytes one listing reads to hash files
+	// it has not hashed before.
+	MaxListedHashBytes = 1 << 30
 )
 
 // RegisterRequest is the body of POST /runner/register.
@@ -252,6 +255,12 @@ type FileInfo struct {
 // ChangedFilesResult is the listing.
 type ChangedFilesResult struct {
 	Files []FileInfo `json:"files"`
+	// Truncated is set when the listing stopped early: there are more
+	// than MaxListedFiles files, or hashing them would read more than
+	// MaxListedHashBytes. Files then holds the first ones, shallowest
+	// directories first and by name within a directory, so the same
+	// tree always yields the same part.
+	Truncated bool `json:"truncated,omitempty"`
 }
 
 // Manifest describes the runner release Kit serves for one architecture.

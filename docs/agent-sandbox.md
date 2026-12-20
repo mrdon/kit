@@ -85,7 +85,9 @@ tenant's code runs on that tenant's hardware.
 **The runner**
 
 - **One Go binary** (`cmd/kit-runner`). Install:
-  `curl -fsSLO https://<kit>/runner/kit-runner && sudo ./kit-runner install --url … --token …`.
+  `curl -fsSLO https://<kit>/runner/kit-runner && printf %s '<token>' | sudo ./kit-runner install --url … --token-file -`
+  (the registration token is piped in, never put on the command line, where any local
+  user could read it from the process list).
   `install` creates a `kit-runner` system user and a systemd unit (the only step that
   needs `sudo`; `install --user` sets up a `systemctl --user` service with lingering
   instead), checks that sandboxes work, and fails with a clear message if not.

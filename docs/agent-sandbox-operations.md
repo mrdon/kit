@@ -59,34 +59,67 @@ every install, fails if `/proc/1/environ` is not empty.
 ### Limits
 
 Memory, process count and CPU come from a transient systemd user scope
-around each command (`--limits auto|off|require`). **Limits fail closed:**
+around each command (`--limits auto|off|require`; any other value is an
+error, not a silent "auto"). **Limits fail closed:**
 the installed service runs with `--limits require` and refuses to start
 without a systemd user manager, and Kit never routes a session to a runner
 that reports no limits, unless it is a `--host-root` development runner. The
 listing shows such a runner as online and "not used".
 
 Disk is held to a per-session budget for everything under `/workspace`
-(2 GB by default) by two mechanisms, and it is worth knowing what each is:
+(2 GB and 100,000 files by default). An unprivileged process cannot give a
+directory a hard quota, so the budget is several mechanisms together, and
+it is worth knowing what each is:
 
 - No single file can pass the budget: an `RLIMIT_FSIZE` set before
   bubblewrap starts, which code in the sandbox cannot raise. This is a
   kernel limit and is exact.
-- While a command runs, the runner measures the directory ten times a
-  second and kills the command when the total is over budget, or when the
-  filesystem holding it has less than 512 MB free. This is a poll, not a
-  quota: a command writing many files as fast as an SSD allows can
-  overshoot by what it writes in one interval (about 100 MB in testing)
-  before it dies. The result says it was killed for disk.
+- The runner measures the directory (bytes and number of entries) before
+  every command and every file Kit writes, ten times a second while a
+  command runs, and once more when a command exits. A command that takes
+  the session over is killed; a command too short to be caught running is
+  flagged when it exits. **A session found over budget runs nothing more**
+  and takes no more writes: Kit can still read files out of it. In an
+  agent run, Kit saves `keep/`, closes that sandbox, and the next tool call
+  opens a fresh one from the saved files.
+- The same checks kill commands when the filesystem holding the state
+  directory has less than 512 MB or fewer than 20,000 inodes free,
+  whoever used them.
+- The measuring walk goes through directory descriptors (`os.Root`), never
+  paths: a directory swapped for a symlink is not followed out of the
+  session, and nothing is ever chmodded through a path the sandbox controls.
+- Files a process holds open after deleting them are on no path. The runner
+  finds them through `/proc/<pid>/fd` of the session's processes and counts
+  them. Such a file dies with its command.
 
-An unprivileged process cannot give a directory a hard quota. On a machine
+What this is not: a quota. Between two measurements a command can write, in
+many files, what the disk takes in a tenth of a second (a few hundred MB on
+a fast SSD) before it is killed, and that overshoot stays on disk until the
+session closes; it is not undone, the session is just refused further work.
+The scan for deleted-but-open files is a poll of `/proc` like the rest. The
+free-space and inode floors are what protect the machine. On a machine
 where that matters, put the runner's state directory
 (`/var/lib/kit-runner/state`) on its own filesystem: that is a hard outer
-bound, and the free-space floor then protects only that filesystem.
+bound, and the floors then protect only that filesystem.
+
+`/tmp` (256 MB) and `/dev/shm` (64 MB) in the sandbox are memory with a
+size, counted against the session's memory limit.
+
+**Core dumps are off** inside the sandbox (`RLIMIT_CORE` is 1, hard). A
+crash there would otherwise be handed to the host's core-dump handler,
+which runs as root outside every limit above and writes the dump to the
+host's disk. The value is 1 rather than 0 because a piped `core_pattern`
+(systemd-coredump, apport) is still started at 0 and skipped only at 1.
 
 `changed_files` never reads a file over the 25 MB transfer cap (it reports
-the size, flagged oversize, with no hash) and stops when the session
-closes. A file whose name is not valid UTF-8 is reported as unsyncable
-instead of being listed under a mangled name.
+the size, flagged oversize, with no hash). One listing returns at most
+5,000 files and hashes at most 1 GB it has not hashed before in that
+session (unchanged files are remembered by size, inode and change time);
+past either it returns the first part, shallowest directories first and by
+name, marked truncated, and Kit saves what it got and reports the rest. It
+stops when the session closes or when Kit, having stopped waiting, cancels
+it. A file whose name is not valid UTF-8 is reported as unsyncable instead
+of being listed under a mangled name.
 
 ### What Kit does not take a runner's word for
 
@@ -96,8 +129,14 @@ checks every listed path is a clean relative path under the directory it
 asked about, reduces the hostname and version a runner reports to hostname
 characters before storing or showing them, reads at most a small message
 from a runner except while a file it asked for is in transit, rate limits
-pings, and ends a session itself at `expires_at` (status `expired`) so a
-slot is never held by a session nobody closed.
+pings (and answers a socket that has not said hello only a few times),
+cuts a runner's error messages to 300 bytes with control characters removed
+before they reach a model or a log, cuts an over-long file listing to the
+cap, and ends a session itself at `expires_at` (status `expired`) or the
+moment the runner says it no longer has it (status `lost`), so a slot is
+never held by a session nobody closed. A tenant whose runners are all full
+gets "every sandbox runner is busy", which an agent run waits out and
+retries, not "no sandbox runner online", which blocks the task.
 
 Opening the socket takes a short-lived signed token, and that alone attaches
 nothing: Kit sends a nonce with the upgrade, and the connection only becomes
@@ -210,8 +249,13 @@ startup, the console marks the downloads "(unsigned)", and each runner logs
 `SELF-UPDATE IS OFF` when it starts.
 
 The installed binary is `/var/lib/kit-runner/bin/kit-runner`, owned by the
-`kit-runner` service user so the service can replace it
-(`/usr/local/bin/kit-runner` is a symlink to it). An update is written
+`kit-runner` service user so the service can replace it. Root never runs
+that file. `/usr/local/bin/kit-runner`, the command `sudo kit-runner
+uninstall` resolves to, is a separate root-owned copy written at install
+time; it does not update itself. As root, `install` and `uninstall` refuse
+to run from a binary that any other account can rewrite (an install made
+before this existed left a symlink there: download the binary again and
+run that). An update is written
 beside it, flushed to disk and renamed over it. A runner that cannot update
 (an unsigned release, a binary it cannot replace) finds that out before
 downloading anything and waits six hours before looking again, instead of

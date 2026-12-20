@@ -220,8 +220,8 @@ func TestFullRunnerIsBusyNotQueued(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := k.svc.Sandbox().Open(ctx, agents.SandboxOpenRequest{TenantID: c.TenantID}); !errors.Is(err, agents.ErrNoRunner) {
-		t.Fatalf("second Open on a full runner = %v, want ErrNoRunner", err)
+	if _, err := k.svc.Sandbox().Open(ctx, agents.SandboxOpenRequest{TenantID: c.TenantID}); !errors.Is(err, agents.ErrRunnersBusy) {
+		t.Fatalf("second Open on a full runner = %v, want ErrRunnersBusy", err)
 	}
 	if err := first.Close(ctx); err != nil {
 		t.Fatal(err)

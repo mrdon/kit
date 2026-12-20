@@ -9,6 +9,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"strings"
+	"syscall"
 )
 
 const (
@@ -19,7 +20,12 @@ const (
 	// because the runner replaces its own binary when it self-updates.
 	// Nothing else runs it: root never executes this file.
 	systemBinary = systemHome + "/bin/kit-runner"
-	// systemLink is a convenience for people at a shell.
+	// systemLink is the command people type at a shell, `sudo kit-runner
+	// uninstall` above all. It is a separate, root-owned COPY of the
+	// binary, not a link to the service's: the service user can rewrite
+	// its own copy (that is what self-update is), and a link would have
+	// root run whatever that user put there. This copy does not update
+	// itself; it only needs to be able to check and uninstall.
 	systemLink = "/usr/local/bin/kit-runner"
 	systemUnit = "/etc/systemd/system/kit-runner.service"
 	// ExitRevoked is the exit status for a revoked runner; the unit tells
@@ -55,6 +61,8 @@ type InstallOptions struct {
 	LookupUID func(name string) (string, error)
 	// Euid reports the effective uid.
 	Euid func() int
+	// ExeOwner reports who owns a file and its mode (tests).
+	ExeOwner func(path string) (uid uint32, mode os.FileMode, err error)
 }
 
 func (o *InstallOptions) defaults() error {
@@ -75,6 +83,19 @@ func (o *InstallOptions) defaults() error {
 	}
 	if o.Euid == nil {
 		o.Euid = os.Geteuid
+	}
+	if o.ExeOwner == nil {
+		o.ExeOwner = func(path string) (uint32, os.FileMode, error) {
+			fi, err := os.Stat(path)
+			if err != nil {
+				return 0, 0, err
+			}
+			st, _ := fi.Sys().(*syscall.Stat_t)
+			if st == nil {
+				return 0, 0, errors.New("no owner information")
+			}
+			return st.Uid, fi.Mode(), nil
+		}
 	}
 	if o.Home == "" {
 		o.Home = os.Getenv("HOME")
@@ -102,7 +123,8 @@ func runCommand(env []string, name string, args ...string) error {
 // layout is where one install mode puts things.
 type layout struct {
 	binary, stateDir, unit string
-	// link, if set, is a symlink to the binary on the usual PATH.
+	// link, if set, is where a root-owned copy of the binary goes, on
+	// the usual PATH.
 	link string
 	// asUser prefixes a command so it runs as the service user.
 	asUser []string
@@ -170,6 +192,9 @@ func Install(o InstallOptions) error {
 	if !o.UserMode && !o.DryRun && o.Root == "" && o.Euid() != 0 {
 		return errors.New("a system install needs root: run with sudo, or use --user to install for your own account")
 	}
+	if err := o.rootRunsOnlyRootsBinary(); err != nil {
+		return err
+	}
 	l := o.layout()
 	bin, err := os.ReadFile(o.Exe)
 	if err != nil {
@@ -209,7 +234,7 @@ func Install(o InstallOptions) error {
 }
 
 // placeBinary installs the binary where the service user can replace it
-// (self-update), and links it onto the PATH.
+// (self-update), and a second, root-owned copy on the PATH for people.
 func (o *InstallOptions) placeBinary(l layout, bin []byte) error {
 	if err := o.write(l.binary, bin, 0o755); err != nil {
 		return err
@@ -221,17 +246,33 @@ func (o *InstallOptions) placeBinary(l layout, bin []byte) error {
 	if err := o.step(nil, "chown", "-R", systemUser+":", filepath.Join(o.Root, dir)); err != nil {
 		return err
 	}
-	fmt.Fprintf(o.Out, "  link %s -> %s\n", l.link, l.binary)
-	if o.DryRun {
+	if !o.DryRun {
+		// An older install left a symlink to the service's copy here;
+		// writing through it would land in that copy.
+		_ = os.Remove(filepath.Join(o.Root, l.link))
+	}
+	return o.write(l.link, bin, 0o755)
+}
+
+// rootRunsOnlyRootsBinary refuses to go on, as root, from a binary that
+// someone other than root can rewrite: an install from before the PATH
+// copy existed left /usr/local/bin/kit-runner as a link to the service
+// user's self-updating copy, and `sudo kit-runner uninstall` ran it.
+func (o *InstallOptions) rootRunsOnlyRootsBinary() error {
+	if o.UserMode || o.DryRun || o.Euid() != 0 {
 		return nil
 	}
-	full := filepath.Join(o.Root, l.link)
-	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-		return fmt.Errorf("creating %s: %w", filepath.Dir(l.link), err)
+	exe, err := filepath.EvalSymlinks(o.Exe)
+	if err != nil {
+		return fmt.Errorf("finding this binary: %w", err)
 	}
-	_ = os.Remove(full)
-	if err := os.Symlink(l.binary, full); err != nil {
-		return fmt.Errorf("linking %s: %w", l.link, err)
+	uid, mode, err := o.ExeOwner(exe)
+	if err != nil {
+		return fmt.Errorf("checking who owns %s: %w", exe, err)
+	}
+	if uid != 0 || mode.Perm()&0o022 != 0 || strings.HasPrefix(exe, systemHome+"/") {
+		return fmt.Errorf("refusing to run %s as root: it can be rewritten by an account other than root. "+
+			"Download kit-runner again from Kit, then run: sudo install -o root -m 755 kit-runner /tmp/kit-runner-root && sudo /tmp/kit-runner-root <command>", exe)
 	}
 	return nil
 }
@@ -309,6 +350,9 @@ func Uninstall(o InstallOptions) error {
 	if !o.UserMode && !o.DryRun && o.Root == "" && o.Euid() != 0 {
 		return errors.New("removing a system install needs root: run with sudo, or use --user")
 	}
+	if err := o.rootRunsOnlyRootsBinary(); err != nil {
+		return err
+	}
 	l := o.layout()
 	fmt.Fprintln(o.Out, "Removing kit-runner:")
 	soft := func(argv ...string) {
@@ -338,7 +382,14 @@ func (o *InstallOptions) remove(path string) {
 	if o.DryRun {
 		return
 	}
-	if err := wipe(filepath.Join(o.Root, path)); err != nil {
+	// RemoveAll, not wipe: wipe chmods directories to get into them,
+	// which root has no need of and must not do in a tree another
+	// account owns.
+	rm := wipe
+	if !o.UserMode {
+		rm = os.RemoveAll
+	}
+	if err := rm(filepath.Join(o.Root, path)); err != nil {
 		fmt.Fprintf(o.Out, "    (skipped: %v)\n", err)
 	}
 }

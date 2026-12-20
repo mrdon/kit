@@ -11,6 +11,8 @@ import (
 	"os"
 	"path"
 	"strconv"
+	"strings"
+	"sync"
 	"syscall"
 	"unicode/utf8"
 
@@ -32,11 +34,20 @@ func rpcErr(code int64, msg string) *jsonrpc2.Error {
 
 // fileErr turns an os error into the protocol's error.
 func fileErr(err error) *jsonrpc2.Error {
-	if errors.Is(err, fs.ErrNotExist) {
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
 		return rpcErr(proto.CodeNotFound, "no such file")
+	case errors.Is(err, errNotRegular), errors.Is(err, syscall.ELOOP), strings.Contains(err.Error(), "path escapes"):
+		// Only these are about the path itself. Kit adds "path must be
+		// relative and stay inside /workspace" to a bad-path error, which
+		// is the wrong thing to say about a full disk or a directory the
+		// sandbox made unwritable.
+		return rpcErr(proto.CodeBadPath, "cannot open that path: "+err.Error())
 	}
-	return rpcErr(proto.CodeBadPath, "cannot open that path: "+err.Error())
+	return rpcErr(jsonrpc2.CodeInternalError, "cannot open that file: "+err.Error())
 }
+
+var errNotRegular = errors.New("not a regular file")
 
 // openRegular opens rel inside root and insists on a regular file.
 // O_NONBLOCK keeps a FIFO planted by the sandbox from hanging the runner.
@@ -52,7 +63,7 @@ func openRegular(root *os.Root, rel string, flag int, perm os.FileMode) (*os.Fil
 	}
 	if !fi.Mode().IsRegular() {
 		f.Close()
-		return nil, nil, errors.New("not a regular file")
+		return nil, nil, errNotRegular
 	}
 	return f, fi, nil
 }
@@ -121,12 +132,70 @@ func writeFile(dir, p, b64 string) *jsonrpc2.Error {
 	return nil
 }
 
+// hashCache remembers the hashes of a session's files between listings,
+// keyed by path and checked against size, inode, mtime and ctime. ctime
+// cannot be set from inside the sandbox, so a file that changed is
+// always hashed again.
+type hashCache struct {
+	mu sync.Mutex
+	m  map[string]hashed
+}
+
+type hashed struct {
+	size, ino, mtime, ctime int64
+	sum                     string
+}
+
+func statKey(fi os.FileInfo) hashed {
+	k := hashed{size: fi.Size(), mtime: fi.ModTime().UnixNano()}
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+		k.ino = int64(st.Ino) //nolint:gosec // an identity, not arithmetic
+		k.ctime = st.Ctim.Nano()
+	}
+	return k
+}
+
+func (c *hashCache) get(p string, k hashed) (string, bool) {
+	if c == nil {
+		return "", false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	got, ok := c.m[p]
+	k.sum = got.sum
+	return got.sum, ok && got == k
+}
+
+func (c *hashCache) put(p string, k hashed) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.m == nil || len(c.m) > 4*proto.MaxListedFiles {
+		c.m = map[string]hashed{}
+	}
+	c.m[p] = k
+}
+
+// listing is one changed_files walk in progress.
+type listing struct {
+	ctx    context.Context
+	root   *os.Root
+	cache  *hashCache
+	res    *proto.ChangedFilesResult
+	hashed int64 // bytes read to hash so far
+}
+
 // changedFiles lists regular files (with their sha256) and symlinks (flagged,
 // never followed) under dir. Anything else, a FIFO or a socket, is skipped.
 // A file over MaxFileBytes is listed with its size and no hash: it cannot
 // be fetched, and hashing it is how a sandbox would make the runner read
-// gigabytes. ctx ends the walk, mid-file if need be.
-func changedFiles(ctx context.Context, sessionDir, dir string) (*proto.ChangedFilesResult, *jsonrpc2.Error) {
+// gigabytes. The walk is breadth-first and sorted, and stops (Truncated)
+// at MaxListedFiles entries or MaxListedHashBytes of hashing, so a
+// workspace with a virtualenv in it still yields its top-level files.
+// ctx ends the walk, mid-file if need be.
+func changedFiles(ctx context.Context, sessionDir, dir string, cache *hashCache) (*proto.ChangedFilesResult, *jsonrpc2.Error) {
 	rel, err := proto.CleanRelPath(dir)
 	if err != nil {
 		return nil, rpcErr(proto.CodeBadPath, err.Error())
@@ -136,45 +205,69 @@ func changedFiles(ctx context.Context, sessionDir, dir string) (*proto.ChangedFi
 		return nil, rpcErr(proto.CodeNoSession, "session directory is gone")
 	}
 	defer root.Close()
-	res := &proto.ChangedFilesResult{Files: []proto.FileInfo{}}
+	l := &listing{ctx: ctx, root: root, cache: cache, res: &proto.ChangedFilesResult{Files: []proto.FileInfo{}}}
 	if fi, err := root.Lstat(rel); err != nil || !fi.IsDir() {
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return nil, fileErr(err)
 		}
-		return res, nil
+		return l.res, nil
 	}
-	walkErr := fs.WalkDir(root.FS(), rel, func(p string, d fs.DirEntry, err error) error {
+	type level struct {
+		dir   string
+		depth int
+	}
+	for queue := []level{{rel, 0}}; len(queue) > 0 && !l.res.Truncated; queue = queue[1:] {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return nil, rpcErr(proto.CodeNoSession, "listing stopped: the session closed or the request was cancelled")
 		}
-		if err != nil || d.IsDir() {
-			return nil //nolint:nilerr // an unreadable entry is skipped, not fatal
+		at := queue[0]
+		for _, sub := range l.listDir(at.dir) {
+			if at.depth+1 < maxWalkDepth {
+				queue = append(queue, level{sub, at.depth + 1})
+			}
 		}
-		if len(res.Files) >= proto.MaxListedFiles {
-			return errTooMany
-		}
-		if info, ok := listEntry(ctx, root, p, d); ok {
-			res.Files = append(res.Files, info)
-		}
-		return ctx.Err()
-	})
-	switch {
-	case errors.Is(walkErr, errTooMany):
-		return nil, rpcErr(proto.CodeTooLarge, "more than 5000 files under that directory")
-	case ctx.Err() != nil:
-		return nil, rpcErr(proto.CodeNoSession, "listing stopped: the session closed or the request was cancelled")
-	case walkErr != nil:
-		return nil, fileErr(walkErr)
 	}
-	return res, nil
+	if ctx.Err() != nil {
+		return nil, rpcErr(proto.CodeNoSession, "listing stopped: the session closed or the request was cancelled")
+	}
+	return l.res, nil
 }
 
-var errTooMany = errors.New("too many files")
+// listDir adds one directory's files to the listing and returns its
+// subdirectories. An unreadable directory is skipped, not fatal.
+func (l *listing) listDir(dir string) (subdirs []string) {
+	entries, err := fs.ReadDir(l.root.FS(), dir) // sorted by name
+	if err != nil {
+		return nil
+	}
+	for _, d := range entries {
+		p := path.Join(dir, d.Name())
+		if d.IsDir() {
+			subdirs = append(subdirs, p)
+			continue
+		}
+		if l.ctx.Err() != nil {
+			return nil
+		}
+		if len(l.res.Files) >= proto.MaxListedFiles {
+			l.res.Truncated = true
+			return nil
+		}
+		info, ok := l.entry(p, d)
+		if l.res.Truncated {
+			return nil
+		}
+		if ok {
+			l.res.Files = append(l.res.Files, info)
+		}
+	}
+	return subdirs
+}
 
-// listEntry describes one file. A name that is not valid UTF-8 cannot
+// entry describes one file. A name that is not valid UTF-8 cannot
 // travel in JSON or be named in a later read, so it is reported as it
 // would be quoted, flagged BadName, and not hashed.
-func listEntry(ctx context.Context, root *os.Root, p string, d fs.DirEntry) (proto.FileInfo, bool) {
+func (l *listing) entry(p string, d fs.DirEntry) (proto.FileInfo, bool) {
 	symlink := d.Type()&fs.ModeSymlink != 0
 	if !symlink && !d.Type().IsRegular() {
 		return proto.FileInfo{}, false
@@ -194,7 +287,7 @@ func listEntry(ctx context.Context, root *os.Root, p string, d fs.DirEntry) (pro
 	if symlink {
 		return proto.FileInfo{Path: p, Symlink: true}, true
 	}
-	f, fi, err := openRegular(root, p, os.O_RDONLY, 0)
+	f, fi, err := openRegular(l.root, p, os.O_RDONLY, 0)
 	if err != nil {
 		return proto.FileInfo{}, false
 	}
@@ -202,16 +295,30 @@ func listEntry(ctx context.Context, root *os.Root, p string, d fs.DirEntry) (pro
 	if fi.Size() > proto.MaxFileBytes {
 		return proto.FileInfo{Path: p, Size: fi.Size(), Oversize: true}, true
 	}
+	key := statKey(fi)
+	if sum, ok := l.cache.get(p, key); ok {
+		return proto.FileInfo{Path: p, SHA256: sum, Size: fi.Size()}, true
+	}
+	if l.hashed+fi.Size() > proto.MaxListedHashBytes {
+		l.res.Truncated = true
+		return proto.FileInfo{}, false
+	}
 	// The file can grow while it is read; never hash past the cap.
 	h := sha256.New()
-	n, err := io.Copy(h, io.LimitReader(ctxReader{ctx, f}, proto.MaxFileBytes+1))
+	n, err := io.Copy(h, io.LimitReader(ctxReader{l.ctx, f}, proto.MaxFileBytes+1))
+	l.hashed += n
 	if err != nil {
 		return proto.FileInfo{}, false
 	}
 	if n > proto.MaxFileBytes {
 		return proto.FileInfo{Path: p, Size: n, Oversize: true}, true
 	}
-	return proto.FileInfo{Path: p, SHA256: hex.EncodeToString(h.Sum(nil)), Size: n}, true
+	sum := hex.EncodeToString(h.Sum(nil))
+	if n == fi.Size() {
+		key.sum = sum
+		l.cache.put(p, key)
+	}
+	return proto.FileInfo{Path: p, SHA256: sum, Size: n}, true
 }
 
 // ctxReader fails reads once ctx is done, so a long hash stops promptly.

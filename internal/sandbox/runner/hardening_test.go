@@ -130,10 +130,10 @@ func TestWorkspaceDiskBudget(t *testing.T) {
 	if !res.OverDisk || strings.Contains(res.Stdout, "finished") {
 		t.Fatalf("a command filled the workspace past its budget and was not stopped: %+v", res)
 	}
-	if !strings.Contains(res.Stderr, "disk budget") {
+	if !strings.Contains(res.Stderr, "over its limits") {
 		t.Errorf("the result does not say why the command died: %q", res.Stderr)
 	}
-	used := diskUsage(s.dir)
+	used := measure(s.dir, 1<<62, 1<<62).bytes
 	t.Logf("budget 20 MB; stopped after %s with %d MB on disk", time.Since(start).Round(time.Millisecond), used>>20)
 	if used > 2<<30 {
 		t.Fatalf("%d MB were written before the command was stopped", used>>20)
@@ -143,9 +143,19 @@ func TestWorkspaceDiskBudget(t *testing.T) {
 	if m.roomFor(s, 1024) {
 		t.Fatal("roomFor allows a write into a workspace that is over budget")
 	}
+	// And no further command runs, not even one that would clean up.
+	if res = run(t, m, s, `echo ran`); !res.OverDisk || strings.Contains(res.Stdout, "ran") {
+		t.Fatalf("a command ran in a workspace that is over budget: %+v", res)
+	}
+	for _, sub := range []string{"keep", "tmp"} {
+		entries, _ := os.ReadDir(filepath.Join(s.dir, sub))
+		for _, e := range entries {
+			_ = os.RemoveAll(filepath.Join(s.dir, sub, e.Name()))
+		}
+	}
 	// A directory made unreadable does not hide what is in it.
-	run(t, m, s, `rm -rf /workspace/keep/* /workspace/tmp/*; mkdir /workspace/keep/hid && dd if=/dev/zero of=/workspace/keep/hid/f bs=1M count=8 2>/dev/null; chmod 000 /workspace/keep/hid`)
-	if got := diskUsage(s.dir); got < 8<<20 {
+	run(t, m, s, `mkdir /workspace/keep/hid && dd if=/dev/zero of=/workspace/keep/hid/f bs=1M count=8 2>/dev/null; chmod 000 /workspace/keep/hid`)
+	if got := measure(s.dir, 1<<62, 1<<62).bytes; got < 8<<20 {
 		t.Fatalf("usage counts %d bytes; the 8 MB in a chmod 000 directory were missed", got)
 	}
 }
@@ -193,7 +203,7 @@ func TestChangedFilesDoesNotHashHugeFiles(t *testing.T) {
 		f.Close()
 	}
 	start := time.Now()
-	res, rerr := changedFiles(context.Background(), dir, "keep")
+	res, rerr := changedFiles(context.Background(), dir, "keep", nil)
 	if rerr != nil {
 		t.Fatal(rerr)
 	}
@@ -217,7 +227,7 @@ func TestChangedFilesDoesNotHashHugeFiles(t *testing.T) {
 	// A caller that has gone stops the walk.
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, rerr := changedFiles(ctx, dir, "keep"); rerr == nil {
+	if _, rerr := changedFiles(ctx, dir, "keep", nil); rerr == nil {
 		t.Fatal("changed_files ran to the end for a cancelled caller")
 	}
 	slow := ctxReader{ctx, strings.NewReader("data")}
@@ -257,7 +267,7 @@ func TestChangedFilesFlagsUnsyncableNames(t *testing.T) {
 			t.Skipf("skipping: this filesystem refuses non-UTF-8 names: %v", err)
 		}
 	}
-	res, rerr := changedFiles(context.Background(), dir, "keep")
+	res, rerr := changedFiles(context.Background(), dir, "keep", nil)
 	if rerr != nil || len(res.Files) != 2 {
 		t.Fatalf("listing: %+v, %v", res, rerr)
 	}

@@ -114,7 +114,7 @@ func (r *Runner) handleFile(req *jsonrpc2.Request) (any, error) {
 		ctx, done := r.track(reqID(req.ID))
 		defer done()
 		defer context.AfterFunc(s.ctx, done)()
-		res, e := changedFiles(ctx, s.dir, p.Dir)
+		res, e := changedFiles(ctx, s.dir, p.Dir, &s.hashes)
 		return res, asErr(e)
 	default:
 		return nil, rpcErr(jsonrpc2.CodeMethodNotFound, "unknown method "+req.Method)

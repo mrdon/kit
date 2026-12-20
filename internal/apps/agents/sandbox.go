@@ -14,6 +14,12 @@ import (
 // task; they never fall back to running code on Kit's server.
 var ErrNoRunner = errors.New("no sandbox runner online")
 
+// ErrRunnersBusy is returned by Sandbox.Open when the tenant does have
+// a runner online but every slot on it is taken. Unlike ErrNoRunner this
+// passes on its own: the caller waits a little and tries again, and
+// tells the model to retry rather than blocking the task.
+var ErrRunnersBusy = errors.New("every sandbox runner is busy")
+
 // ErrSandboxLost is what a session's methods return (wrapped) once its
 // workspace is gone for good: the runner disconnected or the session
 // expired. The run opens a fresh session on its next workspace-tool call.
@@ -84,4 +90,10 @@ type SandboxFile struct {
 	// Unsyncable is set for a file whose name cannot be carried (not
 	// valid UTF-8); Path is then a sanitized rendering for messages only.
 	Unsyncable bool
+	// More is set on the last entry of a listing that was cut short:
+	// there are more files under the directory than the listing holds
+	// (too many, or too much to hash in one go). The entries present are
+	// the shallowest paths first, so the same tree always yields the
+	// same part.
+	More bool
 }

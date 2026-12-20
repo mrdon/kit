@@ -58,7 +58,7 @@ func TestKitExpiresSessionAndFreesSlot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := k.svc.Sandbox().Open(ctx, agents.SandboxOpenRequest{TenantID: c.TenantID}); !errors.Is(err, agents.ErrNoRunner) {
+	if _, err := k.svc.Sandbox().Open(ctx, agents.SandboxOpenRequest{TenantID: c.TenantID}); !errors.Is(err, agents.ErrRunnersBusy) {
 		t.Fatalf("the runner's one slot was not held: %v", err)
 	}
 	eventually(t, "the slot to be freed at expires_at", func() bool {

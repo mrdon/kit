@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"os/exec"
 	"sync"
@@ -71,10 +70,14 @@ func pump(r io.Reader, stream string, into *capBuffer, out outputFunc) {
 // diskWatch tells runSandboxed which directory to hold to which budget.
 // A zero value watches nothing.
 type diskWatch struct {
-	dir    string
-	budget int64 // bytes under dir
-	floor  int64 // bytes free on its filesystem
-	mb     int   // the budget as the user knows it, for the message
+	dir        string
+	budget     int64 // bytes under dir
+	maxEntries int64 // files and directories under dir
+	floor      int64 // bytes free on its filesystem
+	inodeFloor int64 // inodes free on its filesystem
+	mb         int   // the budget as the user knows it, for the message
+	// held, when set, counts deleted files the sandbox still holds open.
+	held func(dir string) int64
 }
 
 // Reasons a command is killed.
@@ -92,17 +95,17 @@ func runSandboxed(ctx context.Context, cmd *sandboxCmd, timeout time.Duration, d
 	defer cmd.Close()
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return proto.ExecResult{}, fmt.Errorf("opening stdout: %w", err)
+		return proto.ExecResult{}, errors.New("opening stdout: " + err.Error())
 	}
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
-		return proto.ExecResult{}, fmt.Errorf("opening stderr: %w", err)
+		return proto.ExecResult{}, errors.New("opening stderr: " + err.Error())
 	}
 	// Its own process group, so a kill reaches systemd-run and bwrap
 	// alike; the sandbox's PID namespace dies with bwrap.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
-		return proto.ExecResult{}, fmt.Errorf("starting sandbox: %w", err)
+		return proto.ExecResult{}, errors.New("starting sandbox: " + err.Error())
 	}
 	cmd.Close()
 
@@ -113,19 +116,20 @@ func runSandboxed(ctx context.Context, cmd *sandboxCmd, timeout time.Duration, d
 	go func() { defer wg.Done(); pump(stderr, "stderr", &errBuf, out) }()
 
 	done := make(chan struct{})
-	reason := make(chan string, 1)
+	reason := make(chan [2]string, 1)
 	go func() {
-		why := waitForKill(ctx, done, timeout, disk)
+		why, over := waitForKill(ctx, done, timeout, disk)
 		if why != "" {
 			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		}
-		reason <- why
+		reason <- [2]string{why, over}
 	}()
 
 	wg.Wait()
 	waitErr := cmd.Wait()
 	close(done)
-	why := <-reason
+	got := <-reason
+	why, over := got[0], got[1]
 
 	res := proto.ExecResult{
 		ExitCode: exitCode(waitErr),
@@ -135,15 +139,28 @@ func runSandboxed(ctx context.Context, cmd *sandboxCmd, timeout time.Duration, d
 		Canceled: why == killCancel,
 		OverDisk: why == killDisk,
 	}
-	if res.OverDisk {
-		res.Stderr += fmt.Sprintf("\n[killed: /workspace went over its %d MB disk budget, or the runner's disk is nearly full]\n", disk.mb)
-	}
+	disk.afterExit(&res, over)
 	return res, nil
 }
 
+// afterExit says in the result what the budget did to the command, and
+// measures what a command left behind: one shorter than a poll was never
+// measured while it ran.
+func (w diskWatch) afterExit(res *proto.ExecResult, over string) {
+	switch {
+	case res.OverDisk:
+		res.Stderr += w.note("killed", over)
+	case w.dir != "":
+		if over := w.overBudget(0); over != "" {
+			res.OverDisk = true
+			res.Stderr += w.note("finished, but", over)
+		}
+	}
+}
+
 // waitForKill blocks until the command ends (returning "") or must be
-// killed, and says why.
-func waitForKill(ctx context.Context, done <-chan struct{}, timeout time.Duration, disk diskWatch) string {
+// killed, and says why; for a disk kill, also what was over.
+func waitForKill(ctx context.Context, done <-chan struct{}, timeout time.Duration, disk diskWatch) (why, over string) {
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	var poll <-chan time.Time
@@ -155,14 +172,14 @@ func waitForKill(ctx context.Context, done <-chan struct{}, timeout time.Duratio
 	for {
 		select {
 		case <-done:
-			return ""
+			return "", ""
 		case <-timer.C:
-			return killTimeout
+			return killTimeout, ""
 		case <-ctx.Done():
-			return killCancel
+			return killCancel, ""
 		case <-poll:
-			if overDisk(disk.dir, disk.budget, disk.floor) {
-				return killDisk
+			if over := disk.overBudget(0); over != "" {
+				return killDisk, over
 			}
 		}
 	}

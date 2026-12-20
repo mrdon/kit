@@ -98,8 +98,10 @@ func TestKitValidatesRunnerListings(t *testing.T) {
 		}
 		return proto.ChangedFilesResult{Files: files}, nil
 	}
-	if _, err := sess.ChangedFiles(ctx, "keep"); !errors.Is(err, errBadAnswer) {
-		t.Errorf("a listing over the file count cap was accepted: %v", err)
+	// Over the cap is cut to the cap and marked as partial, not trusted
+	// past it and not a reason to save nothing.
+	if got, err := sess.ChangedFiles(ctx, "keep"); err != nil || len(got) != proto.MaxListedFiles || !got[len(got)-1].More {
+		t.Errorf("a listing over the file count cap: %d entries, %v; want it cut to %d and marked More", len(got), err, proto.MaxListedFiles)
 	}
 
 	// What is allowed: a hashed file, a symlink, an oversize file (size
