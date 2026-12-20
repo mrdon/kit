@@ -99,7 +99,7 @@ Built by an agent (Fable) with subagents. Rules for whoever builds it:
 | P2 | The demo: persona posts, status reactions, `handoff` tool, per-tenant lane cap | ~900 | **Demo**: in Slack, "Copywriter, two Instagram posts for Friday's trivia" → two parallel runs, replies as "Copywriter ✍️", a decision card with each draft | Reinstall the Slack app in each workspace; set lane env vars |
 | P3 | Scoped memory as rows; standing instructions | ~500 | Agent + user memory is invisible to other users, agents, and the same agent for another subject; a user can list and edit their own | none |
 | P4 | Per-tenant Anthropic key | ~600 | With a key set, every AI call for that tenant uses it; `sk-ant-oat` keys refused | Enter each tenant's key in prod; check logs for the unstamped-call warning |
-| P5 | First real agents: cron runs with fan-out per subject, code triggers, the promo copywriter, inbox triage | ~1.2k | Both agents run on schedule in a dev workspace end to end | Turn them on per tenant |
+| P5 | First real agents: cron runs with fan-out per subject, code triggers, the promo copywriter, inbox triage (as built, cron runs, subject sets and the built-ins were later replaced by trigger bindings: see the note after the P5 list) | ~1.2k | Both agents run on schedule in a dev workspace end to end | Turn them on per tenant |
 | P6 | Console pages, run history, review digest, config history | ~2k | `get_review_digest` returns rejections and cost per agent; a charter edit shows in history | none |
 
 ## 1. Data model (P1; additive migration, next free number)
@@ -121,7 +121,7 @@ Built by an agent (Fable) with subagents. Rules for whoever builds it:
 - `agent_runs`, the audit index:
   - `tenant_id`, `agent_user_id`, `task_id` (nullable, ON DELETE SET NULL), `job_id`,
     `session_id`
-  - `trigger` (task, comment, cron, code), `requested_by`, `on_behalf_of` (nullable
+  - `trigger` (task, comment, code; `cron` is gone, see the P5 note), `requested_by`, `on_behalf_of` (nullable
     subject), `model`
   - `status`: queued, running, waiting_decision, completed, stopped_limit, failed,
     skipped_budget, skipped_runs
@@ -200,7 +200,7 @@ Built by an agent (Fable) with subagents. Rules for whoever builds it:
 - **Finishing**: `finish_task_run{summary, outcome, next_assignee?}` on both surfaces,
   through `AgentService.FinishRun`. Writes the comment, then completes, blocks or
   reassigns the task (reassigning to another agent is the handoff). Without a task
-  (cron runs, P5) the summary goes on the `agent_runs` row.
+  (a run whose task was deleted) the summary goes on the `agent_runs` row.
   - Add `RunInput.TerminalOnly` so Slack posts don't end agent runs (today `Terminal`
     does, `internal/tools/registry.go:171,808`). Split `internal/agent/agent.go` (852
     lines) in the same change.
@@ -396,11 +396,7 @@ and quote an ambiguous date in their words.
 - **Code triggers**: app syncs open deduped tasks (`DedupKey`) assigned to an agent.
   `DedupKey` matches across every status, so recurring conditions put a period in the
   key (`keg-low:<beer>:<yyyy-ww>`).
-- **Cron runs**: a `jobs` row owned by an agent runs through the agent runner (charter,
-  budget, persona, `agent_runs` row, finish tool). A schedule may name a subject set
-  (users with email intake on): one run row per subject, so the per-tenant cap applies
-  and one user's run can't block the rest. Random delay of a few minutes; no catch-up
-  for missed fires.
+- **Triggers** (replaced the cron runs designed here): a binding of a trigger kind opens tasks for an agent in a role; see `docs/agent-tasks-and-subagents.md`. A personal kind (email) runs once per opted-in person, so one person's run can't block the rest.
 - **Personal integrations**: a tool using one person's integration (their mailbox)
   works only in runs whose subject is that person. Tasks created in such a run go in
   the subject's role, assigned to them.
@@ -414,38 +410,25 @@ As built (P5):
   an error, when the agent can't take it. This is the only place a task's `on_behalf_of`
   is set: `TaskService.Create` drops the field for every other caller, and no tool or
   MCP argument reaches it (`TestSubject_NoToolSurfaceCanSetIt`).
-- **Schedules** are `jobs` rows of type `agent_cron` owned by the agent (migration 140
-  adds `agent_runs.schedule_job_id`). Tools on both surfaces: `schedule_agent`,
-  `update_agent_schedule` (change, pause, resume, delete), `list_agent_schedules`; the
-  existing `update_job` also gained `cron_expr`. A fire queues one `agent_runs` row
-  and one run-once job per subject (or one with no subject), each starting after a
-  random delay under three minutes. A fire is skipped for a subject whose last run from
-  that schedule is still live, and a subject set can have one schedule per tenant.
-- **`max_runs_per_task` does not apply to scheduled runs**: there is no task. What
-  bounds them is one live run per schedule and subject, the turn limit and the daily
-  budget. Over budget, a fire records one `skipped_budget` row per day and nothing else.
-- **Subject sets** are registered by apps through the leaf package
-  `internal/apps/agents/agenthooks` (`SubjectSet{Subjects, Prepare, Finished}`).
-  `Prepare` runs in code before any model call and can end the run there ("No new
-  mail.") or hand over a brief that is appended to the run's first message; `Finished`
-  is told whether the run completed. A run with a subject is `NoExternal`, its cards
+- **Removed: agent cron schedules, subject sets and built-in agents.** P5 first built
+  these (`agent_cron` jobs, `schedule_agent` and its siblings, `agenthooks.SubjectSet`,
+  `agenthooks.RegisterBuiltin` and `add_builtin_agent`, the cron prompt templates).
+  Trigger bindings replaced them (`docs/agent-tasks-and-subagents.md`, step 5): the
+  `schedule` kind for recurring work, `email.new_mail` and `events.promo_due` for the
+  two jobs the built-ins did. Kit ships no agents; the user guide's "Setting up an
+  agent" shows the two examples. A run's source is its task's `trigger_binding_id`
+  (or a person, for an assignment or a comment). The `on_behalf_of` subject stays: a
+  code trigger sets it through `OpenForAgent`, and a run with a subject has its cards
   go to the subject alone, and `get_agent_run` shows its transcript only to the
-  subject (admins get status, summary and cost).
+  subject (admins get status, cost and tokens).
+  The sandbox, kept-file and library-script blocks are one template
+  (`system_agent_workspace.tmpl`) included by the task-run prompt. A run whose task is
+  gone appends what sync-back refused to the run's summary (a count only when the run
+  is about one person, because an admin can read the summary).
 - **Personal integrations**: `email.MailboxOwner(caller)` is the one place the mailbox
   tools resolve whose mailbox to open. A person gets their own; an agent gets its
   run's subject's, and with no subject the tools are not offered and refuse if called.
   No tool takes a user argument.
-- **Built-in agents** are registered the same way (`agenthooks.RegisterBuiltin`) and
-  made by the admin tool `add_builtin_agent` (create, roles, grants in one step; undone
-  if a step fails). Charters live in each app's `prompts/system_charter_*.tmpl`.
-- Scheduled runs use their own prompt templates (`system_agent_cron.tmpl`,
-  `user_agent_cron.tmpl`). The sandbox, kept-file and library-script blocks are one
-  shared template (`system_agent_workspace.tmpl`) that both system prompts include, and
-  `executeCron` opens and closes the run's workspace exactly as a task run does
-  (`beginWork`): same lazy sandbox, same sync-back, and for a run about one person only
-  that person's `keep/agent/users/<name>/`. A scheduled run has no task, so what
-  sync-back refused is appended to the run's summary instead of a task comment (a count
-  only when the run is about one person, because an admin can read the summary).
 
 Most scheduled work stays as code: the Square menu check, the Square, shifts, events
 and calendar syncs, shift notices, task categorize and resolutions, maintenance.
@@ -481,7 +464,7 @@ reopen a draft for that recurrence.
 Email intake (`internal/apps/task/email_intake.go`) is already an agent loop run as the
 mailbox owner with all their tools, for up to 25 users in one job. As an agent:
 
-- **Trigger**: cron with fan-out per subject, one batch of new mail per run.
+- **Trigger**: the `email.new_mail` kind: one batch of new mail per opted-in person per run (first built as a cron fan-out per subject).
 - **Code first**: dedupe by Message-ID across the tenant (as built: alongside
   `email:<user>:<uid>`, which stays the task dedup key); strip hidden text (HTML
   comments, zero-width characters) before the model sees mail; fix the watermark
@@ -536,7 +519,7 @@ As built (P6):
   read. Admins get status, cost, tokens and the error. This differs from P5, where an
   admin saw the summary.
 - **Versions.** `agent_config_versions` holds a full JSON snapshot per version
-  (`services.AgentConfig`: profile, roles, tools, schedules) rather than charter and
+  (`services.AgentConfig`: profile, roles, tools) rather than charter and
   tools columns, so a diff and a restore need nothing else. A version is written
   after the change, by the service method that made it (`recordVersion`), and only if
   the snapshot differs from the latest one; composite operations run their parts in a
@@ -545,9 +528,8 @@ As built (P6):
   The version in force for a run is derived by time (`versionInForceSQL`), so the run
   path writes nothing.
 - **Restore** (`AgentService.Restore`) is an edit: the same checks, one new version
-  with `restored_from`. It does not restore `enabled` or a schedule's paused state,
-  and a schedule it re-creates is paused: those two switches start work, and undoing
-  a charter should not also start mail triage.
+  with `restored_from`. It does not restore `enabled`, and trigger
+  bindings are not versioned: a switch that starts work is never moved by an undo.
 - **Signals** are derived, not written on the run path. `CollectSignals`
   (`signals_collect.go`) fills `agent_signals` from the run row, the transcript (tool
   results that begin `Error: `, by tool name, never their text), the cards the run
@@ -572,9 +554,6 @@ As built (P6):
 - **Tools** (both surfaces, admin): `get_agent_signals` (the doc's
   `get_review_digest`), `get_config_history`, `restore_agent_config`,
   `get_agent_review`; `note` on the editing tools; `task_id` on `list_agent_runs`.
-- **Built-in switches.** `agenthooks.Builtin` gained `Status`, `Switch` and
-  `Schedule`; `agent_profiles.builtin_kind` records which built-in an agent is. The
-  Copywriter's switch is the events tool's own code; Inbox Triage's is its schedule.
 - **`kit-review`** is an admin-only built-in skill.
 
 ## Later (cut from the first build)
@@ -591,16 +570,10 @@ As built (P6):
 
 As built (P5), and where it differs from the list above:
 
-- **The legacy intake is not replaced.** It runs exactly as before for every tenant
-  without an active triage schedule. Triage is on for a tenant when an `agent_cron` job
-  with `subjects = email_intake` is active and its agent is enabled and not deleted
-  (`task.TriageOn`); the legacy sweep and its "run now" button check that first and do
-  nothing while it holds (an error reading it counts as on). Pausing or deleting the
-  schedule, or disabling the agent, hands the mailboxes back. The watermark fix and
-  Message-ID dedupe are in the new path only.
-- **Turning on**: `add_builtin_agent kind=inbox_triage`, then `schedule_agent
-  agent="Inbox Triage" subjects="email_intake"`. The subject set is the people with
-  intake enabled whose own intake schedule is due, 25 a fire.
+- **Replaced by the `email.new_mail` trigger.** The legacy intake and its on/off by an
+  `agent_cron` schedule are gone: an admin binds the kind to an agent and people opt
+  in (`docs/agents.md`, "Setting up an agent"). The watermark fix and Message-ID
+  dedupe are in this path only.
 - **Position** is by UID, per mailbox (`app_task_triage_mailboxes`, migration 144). On
   first enable, and whenever the legacy watermark has moved since triage last set it
   (legacy ran while triage was off), the position is placed just before the first
@@ -644,11 +617,8 @@ As built (P5), and where it differs from the list above:
 
 Changed after the P5 review (these replace what the list above says):
 
-- **Triage is on** while the schedule row is `active` or `running` (it is `running`
-  for the moment it fires). The suggested cron is `1,16,31,46`, clear of the legacy
-  intake's own minutes.
-- **Batches** (`triage_batch.go`, migration 144): 10 messages a run, 40 turns for the
-  built-in. How a run ended reaches the subject set as an `agenthooks.Outcome`. An
+- **Batches** (`triage_batch.go`, migration 144): 10 messages a run, 40 turns in the
+  example setup. How a run ended reaches the trigger kind as an `agenthooks.Outcome`. An
   infrastructure failure (API or key error, budget, cancelled, interrupted) counts for
   nothing. `stopped_limit`, or a second genuine failure, halves the batch (down to
   one); a finished batch doubles it back up to 10. Only one message failing three
@@ -701,12 +671,9 @@ Scheduler, jobs and the rest, from the same review:
 - **Slack**: an `app_mention` with a `bot_id` and no app id is dropped
   (`OuterEvent.MentionDropReason`); another app's post is answered only when it says
   which app it is.
-- **`update_job`** refuses `agent_task` and `agent_cron` rows on both surfaces, for
-  edits and deletes. A scheduled run's external tools are removed again when it
-  starts, from the run itself, whatever the policy stored on its job row says.
-- **Schedules**: a unique index (migration 143) allows one `agent_cron` row per
-  subject set per tenant; `UpdateSchedule` applies its change and a pause in one
-  transaction.
+- **`update_job`** refuses the `agent_task` rows and the `trigger_schedule` rows of
+  trigger bindings on both surfaces, for edits and deletes (the latter point to
+  `update_trigger_binding`).
 - **Budget** is checked again when a queued run starts; one that would start over
   budget ends `skipped_budget` without a model call.
 - **`agenthooks.DraftOptions`** returns an error when the run's task cannot be looked
