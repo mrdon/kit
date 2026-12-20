@@ -73,20 +73,22 @@ func (s *AgentService) checkGrantAgainstBindings(ctx context.Context, tenantID, 
 		"disable or delete that trigger (binding %s) before granting it", tool, b.Kind, b.ID)
 }
 
-// untrustedAtRunStart is the last check: a run on a task one of these
-// bindings opened does not start if its agent now holds an external tool
-// (a grant that got round the check above, or a binding enabled since).
-func (s *AgentService) untrustedAtRunStart(ctx context.Context, tenantID, agentID uuid.UUID, bindingID *uuid.UUID) (string, error) {
-	if bindingID == nil {
+// untrustedAtRunStart is the last check: a run on a task that came from
+// an untrusted-input kind does not start if its agent now holds an
+// external tool (a grant that got round the check above, or a binding
+// enabled since). It reads the flag on the task, not the binding, so
+// deleting the binding does not lift it.
+func (s *AgentService) untrustedAtRunStart(ctx context.Context, tenantID, agentID uuid.UUID, untrusted bool) (string, error) {
+	if !untrusted {
 		return "", nil
 	}
-	b, err := getBinding(ctx, s.pool, tenantID, *bindingID)
-	if err != nil || b == nil {
+	granted, err := listGrantedTools(ctx, s.pool, tenantID, agentID)
+	if err != nil {
 		return "", err
 	}
-	kind, ok := agenthooks.TriggerKindByName(b.Kind)
-	if !ok {
+	tool := externalToolOf(granted)
+	if tool == "" {
 		return "", nil
 	}
-	return s.untrustedRefusal(ctx, tenantID, agentID, kind)
+	return fmt.Sprintf("this task came from input anyone can write, so it can't be worked by an agent that holds %s, which leaves Kit; revoke that tool first", tool), nil
 }

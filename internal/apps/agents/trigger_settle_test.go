@@ -125,7 +125,7 @@ func TestSettled_RunRecoveredAsInterrupted(t *testing.T) {
 	if n, err := w.svc.FailStuckRuns(w.ctx, w.tenant.ID, StuckRunAfter); err != nil || n != 1 {
 		t.Fatalf("FailStuckRuns = %d, %v", n, err)
 	}
-	wantOutcomes(t, f, agenthooks.OutcomeFailed)
+	wantOutcomes(t, f, agenthooks.OutcomeInfra) // being cut off says nothing about the work
 }
 
 func TestSettled_NotCalledForOtherTasksOrADeletedBinding(t *testing.T) {

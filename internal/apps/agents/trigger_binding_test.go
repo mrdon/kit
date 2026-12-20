@@ -231,6 +231,7 @@ func TestOpen_SubjectOnlyForKindsThatSetOne(t *testing.T) {
 	w.bind(plain.name, a.Name)
 	w.bind(setter.name, a.Name)
 	person := w.maya.UserID
+	w.primaryRole(w.maya, roleMarketing)
 
 	var plainErr, strangerErr, okErr error
 	var opened agenthooks.Opened

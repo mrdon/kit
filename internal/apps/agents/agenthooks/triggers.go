@@ -50,7 +50,9 @@ type TriggerKind struct {
 	// starts from. The task itself holds only ids.
 	Payload func(ctx context.Context, b Binding, t TaskRef) (string, error)
 	// Settled, when set, is told how every run on one of the kind's tasks
-	// ended, however it ended.
+	// ended, however it ended. A run refused while Poll is still running
+	// (Open queued it and it was turned away) is settled after Poll
+	// returns, never from inside Open, so Poll may hold a lock across Open.
 	Settled func(ctx context.Context, b Binding, t TaskRef, out Outcome)
 }
 

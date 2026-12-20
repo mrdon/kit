@@ -83,14 +83,20 @@ func (s *AgentService) pollBinding(ctx context.Context, kind agenthooks.TriggerK
 			people = []uuid.UUID{} // a personal kind with nobody opted in sees none, not "everyone"
 		}
 	}
-	pollErr := kind.Poll(ctx, agenthooks.PollInput{
-		Binding: b.hook(), People: people, Open: s.opener(kind, b, people),
+	// Settles that arise while the kind is inside Poll (a run refused at
+	// once) wait until it returns, so a kind holding a lock across Open
+	// is never called back into.
+	q := &settleQueue{}
+	var notes []string
+	pollErr := kind.Poll(withSettleQueue(ctx, q), agenthooks.PollInput{
+		Binding: b.hook(), People: people, Open: s.opener(kind, b, people, &notes),
 	})
+	q.flush(ctx)
 	if pollErr != nil {
 		_ = markPolled(ctx, s.pool, b.TenantID, b.ID, bindingError, pollErr.Error())
 		return pollErr
 	}
-	return markPolled(ctx, s.pool, b.TenantID, b.ID, bindingOK, "")
+	return markPolled(ctx, s.pool, b.TenantID, b.ID, bindingOK, strings.Join(notes, "; "))
 }
 
 // bindingRefusal says why a binding may not run now, or "". It is the
@@ -105,8 +111,12 @@ func (s *AgentService) bindingRefusal(ctx context.Context, b *TriggerBinding, ki
 }
 
 // opener is the Open function a poll gets: it opens a task for the
-// binding's agent in its role, and holds the kind to its traits.
-func (s *AgentService) opener(kind agenthooks.TriggerKind, b *TriggerBinding, people []uuid.UUID) func(context.Context, agenthooks.TaskSpec) (agenthooks.Opened, error) {
+// binding's agent in its role, and holds the kind to its traits. A task
+// about a person of a personal kind goes in that person's own role, not
+// the binding's, which then only says who may edit the binding. Dedup keys
+// are namespaced by binding, so two bindings of a kind never swallow each
+// other's tasks.
+func (s *AgentService) opener(kind agenthooks.TriggerKind, b *TriggerBinding, people []uuid.UUID, notes *[]string) func(context.Context, agenthooks.TaskSpec) (agenthooks.Opened, error) {
 	return func(ctx context.Context, spec agenthooks.TaskSpec) (agenthooks.Opened, error) {
 		if spec.Subject != nil {
 			if !kind.SetsSubject {
@@ -120,9 +130,14 @@ func (s *AgentService) opener(kind agenthooks.TriggerKind, b *TriggerBinding, pe
 			TenantID: b.TenantID, App: strings.SplitN(kind.Name, ".", 2)[0],
 			AgentUserID: b.AgentUserID, RoleID: b.RoleID,
 			Title: spec.Title, Description: spec.Description, Priority: spec.Priority,
-			DueDate: spec.DueDate, DedupKey: spec.DedupKey, Subject: spec.Subject, BindingID: &b.ID,
+			DueDate: spec.DueDate, DedupKey: "trigger:" + b.ID.String() + ":" + spec.DedupKey,
+			Subject: spec.Subject, BindingID: &b.ID, UntrustedInput: kind.UntrustedInput,
+			SubjectRole: kind.Personal && spec.Subject != nil,
 		})
 		out := agenthooks.Opened{Existed: res.Existed, Skipped: res.Skipped}
+		if res.Skipped != "" && spec.Subject != nil {
+			*notes = append(*notes, res.Skipped)
+		}
 		if res.Task != nil {
 			out.TaskID = res.Task.ID
 		}

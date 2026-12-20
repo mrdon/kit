@@ -104,6 +104,7 @@ func (s *AgentService) followUp(ctx context.Context, r *Run) {
 // olderThan is measured on the database's clock, which is the one that
 // stamped the claim: this process's clock can disagree with it.
 func (s *AgentService) FailStuckRuns(ctx context.Context, tenantID uuid.UUID, olderThan time.Duration) (int, error) {
+	ctx = markInfra(ctx) // cut off: says nothing about the work
 	runs, err := stuckRuns(ctx, s.pool, tenantID, olderThan)
 	if err != nil {
 		return 0, err

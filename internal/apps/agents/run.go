@@ -419,7 +419,7 @@ func (a *AgentsApp) untrustedStart(ctx context.Context, rc *runCtx) (bool, error
 	if rc.task == nil {
 		return false, nil
 	}
-	why, err := a.svc.untrustedAtRunStart(ctx, rc.tenant.ID, rc.agent.UserID, rc.task.TriggerBindingID)
+	why, err := a.svc.untrustedAtRunStart(ctx, rc.tenant.ID, rc.agent.UserID, rc.task.UntrustedInput)
 	if err != nil || why == "" {
 		return false, err
 	}

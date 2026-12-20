@@ -9,6 +9,7 @@ package agents
 import (
 	"context"
 	"log/slog"
+	"sync"
 
 	"github.com/google/uuid"
 
@@ -38,6 +39,10 @@ func isInfra(ctx context.Context) bool {
 // The task is read as it is at this moment, which for a run that just
 // finished may be before its outcome (close, block) is applied to it.
 func (s *AgentService) settleRun(ctx context.Context, tenantID, runID uuid.UUID, status string) {
+	if q := settleQueueFrom(ctx); q != nil {
+		q.add(func(c context.Context) { s.settleRun(c, tenantID, runID, status) }, ctx)
+		return
+	}
 	infra := isInfra(ctx)
 	ctx, cancel := detached(ctx)
 	defer cancel()
@@ -68,4 +73,41 @@ func (s *AgentService) settleRun(ctx context.Context, tenantID, runID uuid.UUID,
 	}
 	kind.Settled(ctx, b.hook(), agenthooks.TaskRef{ID: t.ID, Title: t.Title, Subject: t.OnBehalfOf},
 		cronOutcome(status, infra))
+}
+
+// settleQueue holds the settles that arise while a kind is inside Poll,
+// to run once it returns.
+type settleQueue struct {
+	mu    sync.Mutex
+	calls []func(context.Context)
+	ctxs  []context.Context
+}
+
+type queueKey struct{}
+
+func withSettleQueue(ctx context.Context, q *settleQueue) context.Context {
+	return context.WithValue(ctx, queueKey{}, q)
+}
+
+func settleQueueFrom(ctx context.Context) *settleQueue {
+	q, _ := ctx.Value(queueKey{}).(*settleQueue)
+	return q
+}
+
+func (q *settleQueue) add(f func(context.Context), at context.Context) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.calls, q.ctxs = append(q.calls, f), append(q.ctxs, at)
+}
+
+// flush runs the queued settles, each with the context it was raised
+// under (so its infra mark is kept) minus the queue.
+func (q *settleQueue) flush(_ context.Context) {
+	q.mu.Lock()
+	calls, ctxs := q.calls, q.ctxs
+	q.calls, q.ctxs = nil, nil
+	q.mu.Unlock()
+	for i, f := range calls {
+		f(withSettleQueue(ctxs[i], nil))
+	}
 }

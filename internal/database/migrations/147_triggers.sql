@@ -40,4 +40,8 @@ CREATE INDEX trigger_optins_tenant ON trigger_optins (tenant_id);
 -- Which binding opened a task, so the end of a run on it can tell the
 -- kind (Settled). Set only by the poll runner, never by a tool.
 ALTER TABLE app_tasks
-    ADD COLUMN trigger_binding_id UUID REFERENCES trigger_bindings(id) ON DELETE SET NULL;
+    ADD COLUMN trigger_binding_id UUID REFERENCES trigger_bindings(id) ON DELETE SET NULL,
+    -- The task came from a kind that reads input anyone can write. Kept on
+    -- the task itself so deleting the binding cannot lift the run-start
+    -- guard against an agent holding a tool that leaves Kit.
+    ADD COLUMN untrusted_input BOOLEAN NOT NULL DEFAULT false;

@@ -48,6 +48,7 @@ var resumableTools = map[string]bool{
 // resumeOrEnd decides what becomes of a run claimed while 'running'. stop
 // is true when the run is not to be carried on by this stretch.
 func (a *AgentsApp) resumeOrEnd(ctx context.Context, rc *runCtx) (stop bool, err error) {
+	ctx = markInfra(ctx) // any end decided here is a recovery, not the work's fault
 	ws := a.svc.work
 	rec, err := ws.loadRecord(ctx, rc.tenant.ID, rc.run.ID)
 	if err != nil {

@@ -53,6 +53,13 @@ type AgentTask struct {
 	// BindingID is the trigger binding that is opening the task, kept on
 	// it so the end of a run reaches the binding's kind (Settled).
 	BindingID *uuid.UUID
+	// UntrustedInput marks the task as coming from a kind that reads input
+	// anyone can write; it stays on the task for the run-start guard.
+	UntrustedInput bool
+	// SubjectRole puts the task in the Subject's own single role instead
+	// of the role given, as CreateForSubject does. The agent must work in
+	// that role. With none to pick, nothing is opened (Skipped says why).
+	SubjectRole bool
 }
 
 // AgentTaskResult says what OpenForAgent did.
@@ -85,7 +92,12 @@ func (s *TaskService) OpenForAgent(ctx context.Context, in AgentTask) (AgentTask
 	}
 	roleID := in.RoleID
 	var err error
-	if roleID == uuid.Nil {
+	if in.SubjectRole && in.Subject != nil {
+		roleID, err = s.subjectRoleID(ctx, in.TenantID, *in.Subject)
+		if errors.Is(err, ErrSubjectHasNoRole) {
+			return AgentTaskResult{Skipped: "that person has no single role to own the task"}, nil
+		}
+	} else if roleID == uuid.Nil {
 		roleID, err = services.ResolveRoleID(ctx, s.pool, in.TenantID, in.RoleName)
 	}
 	if errors.Is(err, services.ErrNotFound) {
@@ -112,6 +124,7 @@ func (s *TaskService) OpenForAgent(ctx context.Context, in AgentTask) (AgentTask
 	}
 	t.OnBehalfOf = in.Subject
 	t.TriggerBindingID = in.BindingID
+	t.UntrustedInput = in.UntrustedInput
 	existed, err := createTask(ctx, s.pool, t)
 	if err != nil {
 		return AgentTaskResult{}, fmt.Errorf("creating task: %w", err)
@@ -125,4 +138,24 @@ func (s *TaskService) OpenForAgent(ctx context.Context, in AgentTask) (AgentTask
 		return AgentTaskResult{Task: t}, fmt.Errorf("queuing the agent's run: %w", err)
 	}
 	return AgentTaskResult{Task: t}, nil
+}
+
+// subjectRoleID is the one role that owns a person's tasks: their primary
+// role, or their only one.
+func (s *TaskService) subjectRoleID(ctx context.Context, tenantID, subject uuid.UUID) (uuid.UUID, error) {
+	person, err := s.subjectCaller(ctx, tenantID, subject)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	primary, err := models.GetUserPrimaryRoleID(ctx, s.pool, tenantID, subject)
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("looking up primary role: %w", err)
+	}
+	switch {
+	case primary != nil:
+		return *primary, nil
+	case len(person.RoleIDs) == 1:
+		return person.RoleIDs[0], nil
+	}
+	return uuid.Nil, ErrSubjectHasNoRole
 }

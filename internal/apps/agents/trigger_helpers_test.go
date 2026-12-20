@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/mrdon/kit/internal/apps/agents/agenthooks"
+	"github.com/mrdon/kit/internal/models"
 	"github.com/mrdon/kit/internal/services"
 )
 
@@ -115,6 +116,18 @@ func opensOne(key string) func(context.Context, agenthooks.PollInput) error {
 	return func(ctx context.Context, in agenthooks.PollInput) error {
 		_, err := in.Open(ctx, agenthooks.TaskSpec{Title: "Do the thing", DedupKey: key + in.Binding.ID.String()})
 		return err
+	}
+}
+
+// primaryRole sets the one role that owns a person's tasks.
+func (w *world) primaryRole(c *services.Caller, role string) {
+	w.t.Helper()
+	id, err := services.ResolveRoleID(w.ctx, w.pool, w.tenant.ID, role)
+	if err != nil {
+		w.t.Fatalf("role %s: %v", role, err)
+	}
+	if err := models.SetUserPrimaryRoleID(w.ctx, w.pool, w.tenant.ID, c.UserID, &id); err != nil {
+		w.t.Fatalf("setting primary role: %v", err)
 	}
 }
 

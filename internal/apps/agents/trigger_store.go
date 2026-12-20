@@ -148,6 +148,14 @@ func setOptin(ctx context.Context, q querier, tenantID, bindingID, userID uuid.U
 	return nil
 }
 
+// clearOptins removes everyone's opt-in to a binding.
+func clearOptins(ctx context.Context, q querier, tenantID, bindingID uuid.UUID) error {
+	if _, err := q.Exec(ctx, `DELETE FROM trigger_optins WHERE tenant_id = $1 AND binding_id = $2`, tenantID, bindingID); err != nil {
+		return fmt.Errorf("clearing opt-ins: %w", err)
+	}
+	return nil
+}
+
 // optedIn lists the people who have switched a binding on.
 func optedIn(ctx context.Context, q querier, tenantID, bindingID uuid.UUID) ([]uuid.UUID, error) {
 	rows, err := q.Query(ctx, `

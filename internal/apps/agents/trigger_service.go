@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/mrdon/kit/internal/apps/agents/agenthooks"
 	"github.com/mrdon/kit/internal/services"
@@ -43,6 +44,9 @@ func canEditRole(c *services.Caller, roleID uuid.UUID) bool {
 
 // CreateBinding connects a trigger kind to an agent and a role.
 func (s *AgentService) CreateBinding(ctx context.Context, c *services.Caller, in BindingInput) (*TriggerBinding, error) {
+	if c == nil || c.AgentUser {
+		return nil, ErrBindingForbidden
+	}
 	kind, ok := agenthooks.TriggerKindByName(strings.TrimSpace(in.Kind))
 	if !ok {
 		return nil, fmt.Errorf("no trigger kind %q; list_trigger_kinds shows the ones there are", in.Kind)
@@ -75,6 +79,7 @@ func (s *AgentService) UpdateBinding(ctx context.Context, c *services.Caller, id
 	if !ok {
 		return nil, fmt.Errorf("trigger kind %q is no longer available", b.Kind)
 	}
+	oldAgent, oldRole := b.AgentUserID, b.RoleID
 	if in.Enabled != nil {
 		b.Enabled = *in.Enabled
 	}
@@ -84,7 +89,19 @@ func (s *AgentService) UpdateBinding(ctx context.Context, c *services.Caller, id
 	if err := s.applyBinding(ctx, c, b, kind, in, false); err != nil {
 		return nil, err
 	}
-	if err := updateBinding(ctx, s.pool, b); err != nil {
+	// People opted in to one agent and role, not to wherever it is pointed
+	// next: a personal binding that moves starts with nobody opted in.
+	repointed := kind.Personal && (b.AgentUserID != oldAgent || b.RoleID != oldRole)
+	err = s.inTx(ctx, func(tx pgx.Tx) error {
+		if err := updateBinding(ctx, tx, b); err != nil {
+			return err
+		}
+		if repointed {
+			return clearOptins(ctx, tx, b.TenantID, b.ID)
+		}
+		return nil
+	})
+	if err != nil {
 		return nil, err
 	}
 	return getBinding(ctx, s.pool, c.TenantID, b.ID)
@@ -243,6 +260,6 @@ func (s *AgentService) decorate(ctx context.Context, c *services.Caller, v *Bind
 		v.OptedIn = hasOptedIn(ctx, s.pool, c.TenantID, v.ID, c.UserID)
 	}
 	if !v.CanEdit {
-		v.Settings = nil
+		v.Settings, v.LastError = nil, ""
 	}
 }
