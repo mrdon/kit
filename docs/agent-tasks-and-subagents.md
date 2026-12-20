@@ -196,12 +196,31 @@ Today every task Triage creates lands in the subject's own role.
   person's mail may be routed to. The person sets it on their settings page or
   over MCP, because it is their mail being exposed to another role. They can add
   only an agent they could assign a task to themselves.
-- **The task tool enforces it.** In a subject run it refuses any target not on
-  the subject's list. A routed task carries only extracted fields (what is
-  asked, the deadline, who asked), never the raw body, and has **no subject**,
-  so the receiving agent never gets the person's memory or mail.
-- Before creating a routed task, Triage looks for an open task of the same kind
-  and comments on it instead, so a reminder email doesn't make a duplicate.
+- **The `route_task` tool enforces it** (both surfaces; refused outside a
+  subject run). Inputs are a target agent, a short stable `key`, and extracted
+  fields only: what is asked (500 chars), a deadline, who asked (200), a title
+  (120). There is no free-form body: code builds the description from the
+  fields. Code requires the target to be on the **subject's** list and still
+  assignable by them (the assign check, run as the subject, per role), and puts
+  the task in the target's first role (by name) that the subject also holds; if
+  there is none, it refuses. The task is assigned to the target, has **no
+  subject** (so the receiving agent never gets the person's memory or mail), and
+  carries the dedup key `route:<subject>:<target>:<key>`.
+- **Duplicates.** If a task with that key is open, the routing code adds a
+  comment with the new fields instead of making another (the triage agent
+  cannot see the other role's tasks); if it is closed, the call is refused. The
+  reply is only "created" or "commented" plus the title the caller passed, never
+  the other role's task content. A creation counts against the batch's task
+  quota like `CreateForSubject`; a comment does not.
+- **The list** is `app_task_handoff_targets` (tenant, person, agent). Tools
+  `list_handoff_targets`, `add_handoff_target`, `remove_handoff_target` on both
+  surfaces and a section on the Email intake settings page. Only the person
+  edits their own list; agents are refused all three. Entries that stop being
+  assignable (agent off, person left the role) stay listed, marked unusable, and
+  are refused at route time.
+- **Standing rules** need no new storage: a scoped memory (`agent_user`, kind
+  feedback) written by the person. The run shows it under Standing Instructions
+  (agent-authored memory never is), and the model cannot overwrite or forget it.
 
 ## 5. Subagents
 
