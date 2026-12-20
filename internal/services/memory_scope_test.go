@@ -17,7 +17,7 @@ func TestMemory_AgentUserScopeIsolation(t *testing.T) {
 	const marker, name = "DONMAIL-autopay-brewers-guild", "guild-invoices"
 	id := w.save(about(w.triage, w.don), MemoryToolArgs{
 		Content: marker + ": the guild invoice is on autopay, never make a task for it",
-		Scope:   "agent_user", Name: name, Description: "Guild invoices are on autopay", Kind: "feedback",
+		Scope:   "agent_user", Name: name, Description: "Guild invoices are on autopay", Kind: "fact",
 	})
 
 	w.wantRead("the agent, in a run about Don", about(w.triage, w.don), id, name, marker, true)

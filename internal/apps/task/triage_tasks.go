@@ -77,6 +77,9 @@ func (s *TaskService) CreateForSubject(ctx context.Context, c *services.Caller, 
 	if err != nil {
 		return nil, err
 	}
+	if sourceEmailUID != 0 {
+		t.FromMail, t.FromMailUserID = true, &subject
+	}
 	if err := takeRunQuota(ctx, s.pool, k, batch, "pending_tasks"); err != nil {
 		return nil, err
 	}

@@ -212,6 +212,7 @@ Today every task Triage creates lands in the subject's own role.
   reply is only "created" or "commented" plus the title the caller passed, never
   the other role's task content. A creation counts against the batch's task
   quota like `CreateForSubject`; a comment does not.
+- **Mail-built tasks** carry `from_mail` (and the person's id). A run on one may hold external tools, which are always gated (the stored policy is re-hardened each stretch), and every gate card opens with a banner naming whose mail it came from.
 - **The list** is `app_task_handoff_targets` (tenant, person, agent). Tools
   `list_handoff_targets`, `add_handoff_target`, `remove_handoff_target` on both
   surfaces and a section on the Email intake settings page. Only the person

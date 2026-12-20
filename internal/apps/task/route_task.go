@@ -19,6 +19,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/mrdon/kit/internal/apps/email"
 	"github.com/mrdon/kit/internal/models"
 	"github.com/mrdon/kit/internal/services"
 )
@@ -28,6 +29,9 @@ const (
 	routeAskedByMax = 200
 	routeTitleMax   = 120
 	routeKeyMax     = 80
+	// routeDeadlineYears bounds a deadline either side of today: a date
+	// far off is a misread, not a deadline.
+	routeDeadlineYears = 2
 )
 
 var (
@@ -66,10 +70,11 @@ type routeInputError struct{ msg string }
 
 func (e *routeInputError) Error() string { return e.msg }
 
-// cleanField collapses whitespace so a field is one line, and refuses
-// anything over max (in characters).
+// cleanField strips what a reader cannot see (direction overrides,
+// zero-width and control characters), collapses whitespace so a field is
+// one line, and refuses anything over max (in characters).
 func cleanField(name, v string, max int, required bool) (string, error) {
-	v = strings.Join(strings.Fields(v), " ")
+	v = strings.Join(strings.Fields(email.StripInvisible(v)), " ")
 	if v == "" && required {
 		return "", &routeInputError{name + " is required"}
 	}
@@ -91,8 +96,13 @@ func (in RouteInput) validate() (RouteInput, error) {
 	if in.AskedBy, err = cleanField("who asked", in.AskedBy, routeAskedByMax, false); err != nil {
 		return in, err
 	}
-	in.Title, err = cleanField("title", in.Title, routeTitleMax, true)
-	return in, err
+	if in.Title, err = cleanField("title", in.Title, routeTitleMax, true); err != nil {
+		return in, err
+	}
+	if d := in.Deadline; d != nil && (d.Before(time.Now().AddDate(-routeDeadlineYears, 0, 0)) || d.After(time.Now().AddDate(routeDeadlineYears, 0, 0))) {
+		return in, &routeInputError{fmt.Sprintf("deadline must be within %d years of today", routeDeadlineYears)}
+	}
+	return in, nil
 }
 
 // routeDescription builds the task text. It is the only text that travels:
@@ -141,12 +151,13 @@ func (s *TaskService) RouteTask(ctx context.Context, c *services.Caller, in Rout
 	if err != nil {
 		return nil, err
 	}
+	t.FromMail, t.FromMailUserID = true, &subject
 	prior, found, err := s.taskByKey(ctx, c.TenantID, t.DedupKey)
 	if err != nil {
 		return nil, err
 	}
 	if found {
-		return s.commentOnRouted(ctx, c, prior, in, desc)
+		return s.commentOnRouted(ctx, c, routeCtx{k, batch, scopeID, target}, prior, in, desc)
 	}
 	if err := takeRunQuota(ctx, s.pool, k, batch, "pending_tasks"); err != nil {
 		return nil, err
@@ -159,7 +170,7 @@ func (s *TaskService) RouteTask(ctx context.Context, c *services.Caller, in Rout
 		return nil, fmt.Errorf("creating task: %w", err)
 	}
 	if existed {
-		return s.commentOnRouted(ctx, c, t, in, desc)
+		return s.commentOnRouted(ctx, c, routeCtx{k, batch, scopeID, target}, t, in, desc)
 	}
 	_ = appendEvent(ctx, s.pool, c.TenantID, t.ID, &c.UserID, "comment", "Routed from a person's mail", "", "")
 	notifyAgentWork(ctx, AgentWorkAssigned, c, t)
@@ -180,12 +191,33 @@ func (s *TaskService) taskByKey(ctx context.Context, tenantID uuid.UUID, key str
 	return t, true, nil
 }
 
+// routeCtx is what one route call has resolved: the run's batch, and the
+// scope and agent its task belongs to.
+type routeCtx struct {
+	k      triageKey
+	batch  *uuid.UUID
+	scope  uuid.UUID
+	target uuid.UUID
+}
+
 // commentOnRouted adds the new fields to the open task a first email made,
 // rather than a second task. The triage agent cannot see that task (it is
 // in another role), so this code does it.
-func (s *TaskService) commentOnRouted(ctx context.Context, c *services.Caller, t *Task, in RouteInput, desc string) (*RouteResult, error) {
+//
+// It does so only while that task is still where this route would put it:
+// in the role just resolved and on the target's desk. A task that has been
+// moved or reassigned since is not written to, and the answer is the same
+// as for any refused route. A comment counts against the batch's task
+// quota like a new task does.
+func (s *TaskService) commentOnRouted(ctx context.Context, c *services.Caller, rc routeCtx, t *Task, in RouteInput, desc string) (*RouteResult, error) {
+	if t.ScopeID != rc.scope || t.AssigneeUserID == nil || *t.AssigneeUserID != rc.target {
+		return nil, ErrRouteTarget
+	}
 	if isClosed(t.Status) {
 		return nil, ErrRouteClosed
+	}
+	if err := takeRunQuota(ctx, s.pool, rc.k, rc.batch, "pending_tasks"); err != nil {
+		return nil, err
 	}
 	if err := appendEvent(ctx, s.pool, c.TenantID, t.ID, &c.UserID, "comment", "Another email about this:\n"+desc, "", ""); err != nil {
 		return nil, err

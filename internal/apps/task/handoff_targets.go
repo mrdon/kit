@@ -212,6 +212,62 @@ func (s *TaskService) RemoveHandoffTarget(ctx context.Context, c *services.Calle
 	return "", ErrHandoffNoSuchAgent
 }
 
+// SetHandoffTargets makes the person's own list exactly the agents given
+// (names or ids), in one transaction: either all of it changes or none.
+// Entries already on the list stay, even ones no longer assignable, unless
+// left out; each agent newly added must pass the add check.
+func (s *TaskService) SetHandoffTargets(ctx context.Context, c *services.Caller, refs []string) error {
+	if err := requirePerson(c); err != nil {
+		return err
+	}
+	have, err := s.handoffRows(ctx, c.TenantID, c.UserID)
+	if err != nil {
+		return err
+	}
+	onList := map[uuid.UUID]bool{}
+	for _, t := range have {
+		onList[t.AgentUserID] = true
+	}
+	want := map[uuid.UUID]bool{}
+	for _, ref := range refs {
+		id, err := s.resolveAgent(ctx, c.TenantID, ref)
+		if err != nil {
+			return err
+		}
+		if !onList[id] {
+			if _, _, ok, err := s.sharedRole(ctx, c, id); err != nil {
+				return err
+			} else if !ok {
+				return ErrHandoffNotAssignable
+			}
+		}
+		want[id] = true
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("beginning handoff update: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
+	for id := range onList {
+		if want[id] {
+			continue
+		}
+		if _, err := tx.Exec(ctx, `
+			DELETE FROM app_task_handoff_targets WHERE tenant_id = $1 AND user_id = $2 AND agent_user_id = $3`,
+			c.TenantID, c.UserID, id); err != nil {
+			return fmt.Errorf("removing a handoff target: %w", err)
+		}
+	}
+	for id := range want {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO app_task_handoff_targets (tenant_id, user_id, agent_user_id) VALUES ($1, $2, $3)
+			ON CONFLICT DO NOTHING`, c.TenantID, c.UserID, id); err != nil {
+			return fmt.Errorf("adding a handoff target: %w", err)
+		}
+	}
+	return tx.Commit(ctx)
+}
+
 // HandoffCandidates is every live agent the person could add: all the
 // agents that pass the assign check, with those already on the list marked
 // by the caller of this.

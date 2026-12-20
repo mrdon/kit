@@ -222,7 +222,13 @@ func memoryIndexLine(m *models.Memory) string {
 	if about == "" {
 		about = memorySnippet(m.Content, 100)
 	}
-	line := handle + " [" + m.Kind + "] — " + about
+	kind := m.Kind
+	if kind == models.MemoryKindFeedback && m.AuthorIsAgent {
+		// A standing instruction comes from a person. What an agent wrote
+		// is its own note, and the index must not tell a run to obey it.
+		kind = "note"
+	}
+	line := handle + " [" + kind + "] — " + about
 	if by := m.NotedByAgent(); by != "" {
 		line += " (noted by agent " + by + ")"
 	}

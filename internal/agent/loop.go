@@ -226,6 +226,7 @@ func (a *Agent) buildExecContext(ctx context.Context, in RunInput) *tools.ExecCo
 	ec.GateResumeOnSkip = in.Job.GateResumeOnSkip
 	ec.SubjectUserID = in.Job.SubjectUserID
 	ec.RunTaskID = in.Job.RunTaskID
+	ec.GateBanner = in.Job.GateBanner
 	return ec
 }
 

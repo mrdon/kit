@@ -319,6 +319,10 @@ func (a *AgentsApp) buildRunInput(ctx context.Context, rc *runCtx, modelID strin
 	if err != nil {
 		return agent.RunInput{}, err
 	}
+	banner, policy, err := a.mailGuard(ctx, rc, policy)
+	if err != nil {
+		return agent.RunInput{}, err
+	}
 	reply := cfg.replyTarget(rc.task)
 	userText, err := a.runUserText(ctx, rc, roleName)
 	if err != nil {
@@ -346,6 +350,7 @@ func (a *AgentsApp) buildRunInput(ctx context.Context, rc *runCtx, modelID strin
 			// agent's memory about that person.
 			SubjectUserID: rc.run.OnBehalfOf,
 			RunTaskID:     rc.run.TaskID,
+			GateBanner:    banner,
 		},
 		SystemSuffix:  a.runSystemSuffix(ctx, rc, cfg.replyTo()),
 		Model:         modelID,

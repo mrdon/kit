@@ -249,6 +249,8 @@ func (v MemoryViewer) modifySQL(a *memArgs) string {
 // a non-admin never tenant-wide. Empty when there is no limit.
 func (v MemoryViewer) feedbackGuardSQL() string {
 	switch {
+	case v.Agent && v.SubjectID != nil:
+		return "false" // a run about a person never sets an instruction
 	case v.Agent:
 		return "sc.role_id IS NULL"
 	case !v.Admin:

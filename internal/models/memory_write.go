@@ -151,6 +151,8 @@ func findMemoryToOverwrite(ctx context.Context, tx pgx.Tx, w MemoryWrite, scopeI
 // tenant-wide.
 func (v MemoryViewer) mayCreateFeedback(w MemoryWrite) bool {
 	switch {
+	case v.Agent && v.SubjectID != nil:
+		return false
 	case v.Agent:
 		return w.RoleID == nil
 	case !v.Admin:

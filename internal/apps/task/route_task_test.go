@@ -239,6 +239,9 @@ func TestRoute_CreatesAFieldsOnlyTaskThenComments(t *testing.T) {
 		t.Fatalf("%d tasks, want 1", len(tasks))
 	}
 	tk := tasks[0]
+	if !tk.FromMail || tk.FromMailUserID == nil || *tk.FromMailUserID != w.alice.ID {
+		t.Errorf("the routed task is not marked as built from Alice's mail: %v %v", tk.FromMail, tk.FromMailUserID)
+	}
 	if tk.OnBehalfOf != nil {
 		t.Errorf("the routed task has a subject: %v", tk.OnBehalfOf)
 	}
@@ -374,9 +377,110 @@ func TestRoute_CountsAgainstTheBatchQuota(t *testing.T) {
 	if _, err := w.route(in); !errors.Is(err, errRunQuota) {
 		t.Fatalf("over quota: err = %v, want errRunQuota", err)
 	}
-	// A comment on a task already made does not use the quota up.
+	// A comment on a task already made uses the quota too.
 	in.Key = "ka"
-	if res, err := w.route(in); err != nil || !res.Commented {
-		t.Errorf("commenting at the limit: %+v %v", res, err)
+	if _, err := w.route(in); !errors.Is(err, errRunQuota) {
+		t.Errorf("commenting at the limit: err = %v, want errRunQuota", err)
+	}
+}
+
+// A repeat key comments only on a task still where this route would put it:
+// in the resolved role and on the target's desk. One that was moved or
+// reassigned is left alone, and the answer is the generic route refusal.
+func TestRoute_RepeatKeyLeavesAMovedOrReassignedTaskAlone(t *testing.T) {
+	w := newRouteWorld(t)
+	ctx := context.Background()
+	w.allow(t, "Marketing Bot")
+	if _, err := w.route(downtown("Marketing Bot")); err != nil {
+		t.Fatal(err)
+	}
+	tk := w.tasksByKeyPrefix(t)[0]
+	before := len(w.comments(t, tk.ID))
+
+	other, err := models.GetOrCreateScope(ctx, w.pool, w.tenant.ID, &w.foundersID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := w.pool.Exec(ctx, sql, append([]any{w.tenant.ID, tk.ID}, args...)...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set(`UPDATE app_tasks SET scope_id = $3 WHERE tenant_id = $1 AND id = $2`, other)
+	if _, err := w.route(downtown("Marketing Bot")); !errors.Is(err, ErrRouteTarget) {
+		t.Errorf("a moved task: err = %v, want ErrRouteTarget", err)
+	}
+	set(`UPDATE app_tasks SET scope_id = $3 WHERE tenant_id = $1 AND id = $2`, tk.ScopeID)
+	set(`UPDATE app_tasks SET assignee_user_id = $3 WHERE tenant_id = $1 AND id = $2`, w.bob.ID)
+	if _, err := w.route(downtown("Marketing Bot")); !errors.Is(err, ErrRouteTarget) {
+		t.Errorf("a reassigned task: err = %v, want ErrRouteTarget", err)
+	}
+	if n := len(w.comments(t, tk.ID)); n != before {
+		t.Errorf("%d comments were added to a task that is no longer the route's", n-before)
+	}
+}
+
+// Fields lose what a reader cannot see, and a deadline far from today is a
+// misread. Dates are built from now.
+func TestRoute_FieldsLoseInvisibleCharactersAndDeadlinesAreBounded(t *testing.T) {
+	w := newRouteWorld(t)
+	w.allow(t, "Marketing Bot")
+	in := downtown("Marketing Bot")
+	in.Ask = "Sponsor\u202e the\u200b panel\u2066"
+	in.AskedBy = "Dana\u200f <dana@dd.test>"
+	if _, err := w.route(in); err != nil {
+		t.Fatal(err)
+	}
+	desc := w.tasksByKeyPrefix(t)[0].Description
+	for _, r := range desc {
+		if r == '\u202e' || r == '\u200b' || r == '\u2066' || r == '\u200f' {
+			t.Fatalf("invisible character %U in %q", r, desc)
+		}
+	}
+	if !strings.Contains(desc, "What is asked: Sponsor the panel\n") {
+		t.Errorf("description = %q", desc)
+	}
+	for name, d := range map[string]time.Time{"far future": time.Now().AddDate(3, 0, 0), "far past": time.Now().AddDate(-3, 0, 0)} {
+		in := downtown("Marketing Bot")
+		in.Key = name
+		in.Deadline = &d
+		var bad *routeInputError
+		if _, err := w.route(in); !errors.As(err, &bad) {
+			t.Errorf("%s: err = %v, want a field error", name, err)
+		}
+	}
+	ok := time.Now().AddDate(1, 0, 0)
+	in.Key, in.Deadline = "inside", &ok
+	if _, err := w.route(in); err != nil {
+		t.Errorf("a deadline a year out: %v", err)
+	}
+}
+
+// The settings page saves the list in one transaction: a bad entry changes nothing.
+func TestHandoffList_SetIsAllOrNothing(t *testing.T) {
+	w := newRouteWorld(t)
+	ctx := context.Background()
+	alice := w.caller(t, w.alice)
+	w.allow(t, "Marketing Bot")
+	// Drop Marketing Bot and add Mail Triage and Ops Bot in one save; Ops
+	// Bot is not assignable, so the whole save is refused.
+	err := w.svc.SetHandoffTargets(ctx, alice, []string{w.triage.ID.String(), w.ops.ID.String()})
+	if !errors.Is(err, ErrHandoffNotAssignable) {
+		t.Fatalf("err = %v, want ErrHandoffNotAssignable", err)
+	}
+	list, _ := w.svc.ListHandoffTargets(ctx, alice)
+	if len(list) != 1 || list[0].AgentUserID != w.mkt.ID {
+		t.Fatalf("a refused save changed the list: %+v", list)
+	}
+	if err := w.svc.SetHandoffTargets(ctx, alice, []string{w.triage.ID.String()}); err != nil {
+		t.Fatal(err)
+	}
+	list, _ = w.svc.ListHandoffTargets(ctx, alice)
+	if len(list) != 1 || list[0].AgentUserID != w.triage.ID {
+		t.Errorf("list = %+v, want only Mail Triage", list)
+	}
+	if err := w.svc.SetHandoffTargets(ctx, &services.Caller{TenantID: w.tenant.ID, UserID: w.triage.ID, AgentUser: true}, nil); !errors.Is(err, ErrHandoffPeopleOnly) {
+		t.Errorf("an agent setting a list: %v", err)
 	}
 }

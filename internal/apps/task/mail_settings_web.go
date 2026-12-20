@@ -85,36 +85,16 @@ func (a *TaskApp) handlePutMailSettings(w http.ResponseWriter, r *http.Request) 
 	a.handleGetMailSettings(w, r)
 }
 
-// setHandoff makes the person's own handoff list the one given, adding
-// only agents they could assign to; it returns a message for the person
-// when it cannot.
+// setHandoff makes the person's own handoff list the one given; it
+// returns a message for the person when it cannot, and then changes nothing.
 func (a *TaskApp) setHandoff(r *http.Request, caller *services.Caller, want []string) string {
-	ctx := r.Context()
-	have, err := a.svc.ListHandoffTargets(ctx, caller)
-	if err != nil {
-		return "Could not read your handoff list."
+	switch err := a.svc.SetHandoffTargets(r.Context(), caller, want); {
+	case err == nil:
+		return ""
+	case errors.Is(err, ErrHandoffNoSuchAgent), errors.Is(err, ErrHandoffNotAssignable):
+		return "You can only add an agent you could assign a task to yourself."
 	}
-	keep := map[string]bool{}
-	for _, id := range want {
-		keep[id] = true
-	}
-	for _, t := range have {
-		if !keep[t.AgentUserID.String()] {
-			if _, err := a.svc.RemoveHandoffTarget(ctx, caller, t.AgentUserID.String()); err != nil {
-				return "Could not update your handoff list."
-			}
-		}
-		delete(keep, t.AgentUserID.String())
-	}
-	for id := range keep {
-		if _, err := a.svc.AddHandoffTarget(ctx, caller, id); err != nil {
-			if errors.Is(err, ErrHandoffNoSuchAgent) || errors.Is(err, ErrHandoffNotAssignable) {
-				return "You can only add an agent you could assign a task to yourself."
-			}
-			return "Could not update your handoff list."
-		}
-	}
-	return ""
+	return "Could not update your handoff list."
 }
 
 // callerHasMailbox reports whether the caller has an email integration

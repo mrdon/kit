@@ -95,7 +95,7 @@ func TestMemoryContext_AgentIndex(t *testing.T) {
 			t.Errorf("index should not contain %q:\n%s", not, idx)
 		}
 	}
-	if plain := BuildKnowledgeContext(w.ctx, w.pool, w.writer, w.tenant); !strings.Contains(plain, "instagram-voice [feedback] — Length limit for Instagram copy") {
+	if plain := BuildKnowledgeContext(w.ctx, w.pool, w.writer, w.tenant); !strings.Contains(plain, "instagram-voice [note] — Length limit for Instagram copy") {
 		t.Errorf("a run about nobody should list the agent's own note:\n%s", plain)
 	}
 	// What a person wrote for the role is an instruction: given in full.
@@ -247,7 +247,7 @@ func TestMemoryContext_AgentRunGetsPeoplesStandingInstructionsInFull(t *testing.
 	if strings.Contains(plain, "RULE-ABOUT-DON") || !strings.Contains(plain, "RULE-ROLE") {
 		t.Errorf("a run with no subject gets the role's instructions and nobody's personal ones:\n%s", plain)
 	}
-	if !strings.Contains(plain, "caption-length [feedback] — Caption length") || strings.Contains(strings.SplitN(plain, "## Memory", 2)[0], "RULE-SELF") {
+	if !strings.Contains(plain, "caption-length [note] — Caption length") || strings.Contains(strings.SplitN(plain, "## Memory", 2)[0], "RULE-SELF") {
 		t.Errorf("its own note should be an index line in a run about nobody:\n%s", plain)
 	}
 

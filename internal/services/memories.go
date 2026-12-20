@@ -63,6 +63,12 @@ var (
 	// would carry one person's mail into runs about everybody else.
 	ErrSubjectRunMemory = errors.New("this run is about one person, so it can only save to scope 'agent_user' (what you remember about them); " +
 		"nothing from this run may go into your general memory or a role's")
+	// ErrSubjectRunFeedback: a run about a person reads that person's mail,
+	// and what it saves is read again in later runs about them. An
+	// instruction saved there could be one the mail planted. Instructions
+	// are the person's, written in chat or the console.
+	ErrSubjectRunFeedback = errors.New("a run about one person can't save a standing instruction (kind feedback): those come from the person. " +
+		"Save it as a plain fact, and say in your summary if the person should decide")
 	ErrAgentMemberMemory = errors.New("an agent can't save to the `member` role, which is everyone; use scope 'agent' or a role for your team")
 	// ErrAgentRoleFeedback: a role's standing instructions are read by its
 	// people and its other agents as orders. Those come from people.
@@ -243,6 +249,8 @@ func checkFeedback(c *Caller, kind string, target memoryScope) error {
 		return nil
 	}
 	switch {
+	case c.AgentUser && c.SubjectUserID != nil:
+		return ErrSubjectRunFeedback
 	case c.AgentUser && target.class == models.MemoryClassRole:
 		return ErrAgentRoleFeedback
 	case !c.AgentUser && !c.IsAdmin && target.class == models.MemoryClassTenant:

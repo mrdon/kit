@@ -104,6 +104,11 @@ type ExecContext struct {
 	// must not mutate JobPolicy mid-run.
 	JobPolicy *models.Policy
 
+	// GateBanner, when set, is put at the top of every approval card this
+	// run raises: a line the approver should read before approving (the
+	// work was built from an email a stranger wrote).
+	GateBanner string
+
 	// Responder is where reply_in_thread sends its output. When nil, the
 	// handler constructs a SlackResponder on demand (default behavior).
 	Responder Responder
@@ -768,6 +773,9 @@ func (r *Registry) createGateCard(ec *ExecContext, def Def, input json.RawMessag
 	preview, input, plan, err := gatePlan(ec, def, input)
 	if err != nil {
 		return "", err
+	}
+	if ec.GateBanner != "" {
+		preview.Body = ec.GateBanner + "\n\n" + preview.Body
 	}
 	cardID, cardURL, err := currentGateCreator.CreateGateCard(ec.Ctx, ec, def.Name, input, preview)
 	if err != nil {

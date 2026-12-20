@@ -48,6 +48,10 @@ type JobContext struct {
 
 	// RunTaskID is the task the run is working, if any.
 	RunTaskID *uuid.UUID
+
+	// GateBanner is a line put at the top of every approval card the run
+	// raises (see tools.ExecContext.GateBanner).
+	GateBanner string
 }
 
 // BuildSystemPrompt assembles the system prompt from platform rules, tenant info,
