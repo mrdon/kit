@@ -220,6 +220,20 @@ func markRunStarted(ctx context.Context, q querier, tenantID, runID, sessionID u
 	return tag.RowsAffected() > 0, nil
 }
 
+// markRunResumed records that a run a dead or stopped Kit process left
+// 'running' is being carried on in its own session. It reports false if
+// the run is no longer running in that session.
+func markRunResumed(ctx context.Context, q querier, tenantID, runID, sessionID uuid.UUID) (bool, error) {
+	tag, err := q.Exec(ctx, `
+		UPDATE agent_runs SET waiting_since = NULL
+		WHERE tenant_id = $1 AND id = $2 AND status = 'running' AND session_id = $3`,
+		tenantID, runID, sessionID)
+	if err != nil {
+		return false, fmt.Errorf("resuming agent run: %w", err)
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
 // usageDelta is what one stretch of a run (start to finish, or resume to
 // finish) spent.
 type usageDelta struct {
@@ -350,6 +364,8 @@ func stuckRuns(ctx context.Context, q querier, tenantID uuid.UUID, olderThan tim
 		 WHERE tenant_id = $1 AND status = 'running'
 		   AND COALESCE((SELECT j.claimed_at FROM jobs j
 		                 WHERE j.tenant_id = agent_runs.tenant_id AND j.id = agent_runs.job_id),
+		                (SELECT w.handed_off_at FROM app_agent_workspaces w
+		                 WHERE w.tenant_id = agent_runs.tenant_id AND w.run_id = agent_runs.id),
 		                started_at, created_at) < now() - $2::interval`, tenantID, olderThan.String())
 	if err != nil {
 		return nil, fmt.Errorf("listing stuck runs: %w", err)

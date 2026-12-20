@@ -73,6 +73,9 @@ type runCtx struct {
 	// parked is set when the stretch ended waiting on an approval card:
 	// the work is still in hand, so the status reactions stay as they are.
 	parked bool
+	// recovery is set when this stretch carries on a run another Kit
+	// process left running (run_recover.go).
+	recovery *recovery
 }
 
 // execute runs one stretch. An error return means the run could not be
@@ -112,7 +115,7 @@ func (a *AgentsApp) execute(ctx context.Context, job *models.Job) error {
 		return a.failRun(ctx, rc, err.Error())
 	}
 	modelID := modelRef.ModelID()
-	started, err := markRunStarted(ctx, a.pool, rc.tenant.ID, rc.run.ID, rc.session.ID, modelID, key)
+	started, err := a.startRun(ctx, rc, modelID, key)
 	if err != nil || !started {
 		rc.parked = true // not ours to report on
 		return err       // not started: another scheduler has this run
@@ -121,8 +124,9 @@ func (a *AgentsApp) execute(ctx context.Context, job *models.Job) error {
 		a.svc.markWorking(ctx, rc.task)
 	}
 	// The run's sandbox workspace: opened only if a workspace tool is
-	// called, and saved and closed by endWork however the stretch ends.
-	workCtx, endWork := a.svc.beginWork(ctx, rc.run)
+	// called (a resumed run gets back the one it had), and saved and
+	// closed by endWork however the stretch ends.
+	workCtx, endWork := a.svc.beginWork(ctx, rc)
 	defer endWork(false)
 	in, err := a.buildRunInput(ctx, rc, modelID)
 	if err != nil {
@@ -132,17 +136,35 @@ func (a *AgentsApp) execute(ctx context.Context, job *models.Job) error {
 	in.OnUsage = func(model string, u anthropic.Usage) { used.add(rc.run.ID, model, u) }
 
 	res, runErr := a.agent.RunWithResult(workCtx, in)
-	// What happened is recorded even if ctx was cancelled under the run
-	// (Kit shutting down): a run left 'running' holds its task's live
-	// slot until the stuck-run sweep finds it.
+	return a.afterLoop(ctx, rc, endWork, res, runErr, used)
+}
+
+// afterLoop ends a stretch once the agent loop has returned: the
+// workspace is saved and closed (or, on shutdown, saved and handed off),
+// and how the stretch ended is recorded. That happens even if ctx was
+// cancelled under the run: a run left 'running' holds its task's live
+// slot until the stuck-run sweep finds it.
+func (a *AgentsApp) afterLoop(ctx context.Context, rc *runCtx, endWork func(bool), res agent.RunResult, runErr error, used usageDelta) error {
 	interrupted := ctx.Err() != nil
 	endWork(res.Halted)
+	if a.svc.work.tookHandOff(rc.run.ID) {
+		return a.handBack(ctx, rc, used) // Kit is shutting down
+	}
 	sctx, cancel := detached(ctx)
 	defer cancel()
 	if err := addRunUsage(sctx, a.pool, rc.tenant.ID, rc.run.ID, used); err != nil {
 		slog.Error("recording agent run usage", "run_id", rc.run.ID, "error", err)
 	}
 	return a.settle(sctx, rc, res, runErr, interrupted)
+}
+
+// startRun marks the run running in its session: started, or carried on
+// from where another Kit process left it.
+func (a *AgentsApp) startRun(ctx context.Context, rc *runCtx, modelID string, key anthropic.KeyInfo) (bool, error) {
+	if rc.recovery != nil {
+		return markRunResumed(ctx, a.pool, rc.tenant.ID, rc.run.ID, rc.session.ID)
+	}
+	return markRunStarted(ctx, a.pool, rc.tenant.ID, rc.run.ID, rc.session.ID, modelID, key)
 }
 
 // add tallies one model response. A model Kit has no price for is charged
@@ -198,22 +220,11 @@ func (a *AgentsApp) loadRun(ctx context.Context, job *models.Job) (*runCtx, erro
 // when it did.
 func (a *AgentsApp) preflight(ctx context.Context, rc *runCtx) (stop bool, err error) {
 	switch {
-	case rc.run.Status == StatusRunning && rc.job.RecoveredAt == nil && rc.job.ClaimToken != nil:
-		// Claimed while already running, and not because the scheduler's
-		// stuck-row recovery handed the job back: the last claim was never
-		// found abandoned, so a stretch may still be working this run.
-		// It is that stretch's to finish and report (it will be told its
-		// claim is gone at its next heartbeat); failing the run here as
-		// "interrupted" would end work that is going fine.
-		slog.Warn("agent run claimed while a stretch may still be running it; leaving it alone",
-			"run_id", rc.run.ID, "job_id", rc.job.ID)
-		rc.parked = true // not ours to report on
-		return true, nil
 	case rc.run.Status == StatusRunning:
-		// Claimed while already running: the process that had it died, and
-		// the scheduler's stuck-row recovery handed the job back. What it
-		// had done is in the session; picking up mid-turn isn't safe.
-		return true, a.failRun(ctx, rc, interruptedText)
+		// Claimed while already running: resumed in its sandbox when
+		// that is safe, left alone when another stretch may still have
+		// it, ended as interrupted otherwise (run_recover.go).
+		return a.resumeOrEnd(ctx, rc)
 	case rc.task == nil && !rc.isCron():
 		return true, a.failRun(ctx, rc, "the task this run was for no longer exists")
 	case rc.task != nil && task.IsClosed(rc.task.Status):
@@ -232,6 +243,9 @@ func (a *AgentsApp) openSession(ctx context.Context, rc *runCtx) error {
 		if err := models.ClearTaskResumeSession(ctx, a.pool, rc.tenant.ID, rc.job.ID, *rc.job.ResumeSessionID); err != nil {
 			slog.Warn("clearing resume_session_id", "job_id", rc.job.ID, "error", err)
 		}
+	}
+	if rc.recovery != nil {
+		return a.resumeSession(ctx, rc)
 	}
 	if rc.run.Status == StatusWaitingDecision {
 		if rc.run.SessionID == nil {

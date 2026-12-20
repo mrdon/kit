@@ -55,14 +55,14 @@ func (a *AgentsApp) executeCron(ctx context.Context, rc *runCtx) error {
 		return a.failRun(ctx, rc, err.Error())
 	}
 	modelID := modelRef.ModelID()
-	started, err := markRunStarted(ctx, a.pool, rc.tenant.ID, rc.run.ID, rc.session.ID, modelID, key)
+	started, err := a.startRun(ctx, rc, modelID, key)
 	if err != nil || !started {
 		return err // not started: another scheduler has this run
 	}
 	// A scheduled run gets the same workspace a task run does: opened on
 	// its first workspace-tool call, with the kept files this run may see
 	// (its subject's, when it has one), saved and closed by endWork.
-	workCtx, endWork := a.svc.beginWork(ctx, rc.run)
+	workCtx, endWork := a.svc.beginWork(ctx, rc)
 	defer endWork(false)
 	in, err := a.buildCronInput(ctx, rc, cc, modelID)
 	if err != nil {
@@ -74,6 +74,9 @@ func (a *AgentsApp) executeCron(ctx context.Context, rc *runCtx) error {
 	res, runErr := a.agent.RunWithResult(workCtx, in)
 	interrupted := ctx.Err() != nil
 	endWork(res.Halted)
+	if a.svc.work.tookHandOff(rc.run.ID) {
+		return a.handBack(ctx, rc, used) // Kit is shutting down
+	}
 	sctx, cancel := detached(ctx)
 	defer cancel()
 	if err := addRunUsage(sctx, a.pool, rc.tenant.ID, rc.run.ID, used); err != nil {
@@ -113,7 +116,7 @@ func (a *AgentsApp) prepareCron(ctx context.Context, rc *runCtx) (*cronCtx, bool
 		return nil, true, a.failRun(ctx, rc, "its subject set no longer exists")
 	}
 	cc.set = &set
-	if set.Prepare == nil || rc.run.Status == StatusWaitingDecision {
+	if set.Prepare == nil || rc.run.Status == StatusWaitingDecision || rc.recovery != nil {
 		return cc, false, nil // a resumed run already has its brief
 	}
 	prep, err := set.Prepare(ctx, cc.hookRun(rc))
@@ -211,6 +214,9 @@ func (a *AgentsApp) cronSystemSuffix(ctx context.Context, rc *runCtx, cc *cronCt
 }
 
 func (a *AgentsApp) cronUserText(ctx context.Context, rc *runCtx, cc *cronCtx) string {
+	if rc.recovery != nil {
+		return recoveredText(rc.recovery)
+	}
 	if rc.resumed {
 		return mustRender("user_agent_resume.tmpl", map[string]any{"Since": ""})
 	}

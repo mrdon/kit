@@ -1,0 +1,23 @@
+Kit was restarted while you were working, and you are now carrying on the same run. Everything above is what you had already done; do not start over.
+{{- if .Calls }}
+
+Your last step was cut off before its results were recorded. You had called:
+{{ .Calls }}
+{{- if .Outcome }}
+
+The command that was running at that moment was not run again. What became of it:
+{{ .Outcome }}
+{{- end }}
+
+Kit does not know what the other calls did. Look at the state of your files before you repeat any of them.
+{{- end }}
+
+{{ if eq .Sandbox "same" -}}
+Your sandbox is the one you had: tmp/ and keep/ are as you left them.
+{{- else if eq .Sandbox "fresh" -}}
+Your sandbox did not survive the restart. Your next sandbox call opens a new one with your kept files as they were last saved; tmp/ is empty, and changes under keep/ that had not been saved are gone. Redo what you still need.
+{{- else -}}
+You had no sandbox open.
+{{- end }}
+
+Carry on and finish with finish_task_run.

@@ -39,6 +39,9 @@ func (a *AgentsApp) runUserText(ctx context.Context, rc *runCtx, roleName string
 	if err != nil {
 		return "", err
 	}
+	if rc.recovery != nil {
+		return recoveredText(rc.recovery), nil
+	}
 	events, err := task.Service().History(ctx, c, rc.task.ID, historyLimit)
 	if err != nil {
 		return "", fmt.Errorf("loading task history: %w", err)

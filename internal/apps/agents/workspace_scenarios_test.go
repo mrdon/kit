@@ -30,6 +30,19 @@ type SandboxUnderTest struct {
 	// them are still open.
 	Opened func() int
 	Live   func() int
+
+	// Phase R3. Blip: the runner's connection drops and comes back by
+	// itself. Vanish: the runner is gone for good. LoseSessions: the
+	// runner is there, but its sandboxes are not (it restarted).
+	// Redeploy replaces the Kit process and returns the new one's
+	// Sandbox: crash kills the old one with nothing saved or released,
+	// otherwise it closes cleanly. Release ends the calls left blocked
+	// in a killed process.
+	Blip         func()
+	Vanish       func()
+	LoseSessions func()
+	Redeploy     func(crash bool) Sandbox
+	Release      func()
 }
 
 // SandboxFactory builds the sandbox for one scenario's tenant.
@@ -254,10 +267,10 @@ func ScenarioLazyAndClosedOnEveryExit(t *testing.T, f SandboxFactory) {
 		t.Errorf("note = %q, want the default %q", early.Note, createdByNote(runs[1].ID))
 	}
 
-	// Cut off: the run's context is cancelled under it, which is what a
-	// shutdown does to a run. The files are saved because this process
-	// lives on to save them; a real deploy that kills the process is
-	// phase R3's to survive, and nothing here claims it.
+	// Cut off: the run's context is cancelled under it (its claim was
+	// lost, say). The files are saved and the sandbox closed. What a
+	// shutdown and a killed process do to a run is in
+	// resume_scenarios_test.go: saved on shutdown, resumed after either.
 	w.assign("Interrupted", a.UserID)
 	ctx, cancel := context.WithCancel(w.ctx)
 	defer cancel()

@@ -58,15 +58,24 @@ type Sandbox struct {
 	mu     sync.Mutex
 	opened []agents.SandboxOpenRequest
 	live   map[string]bool // session ids not yet closed
+	// boxes are the sandboxes still standing, by run (resume.go).
+	boxes map[uuid.UUID]*box
+	// stall is how long calls wait before they go on (Blip).
+	stall time.Duration
+	// released ends the wait of calls made through dead handles (Crash).
+	released chan struct{}
 }
 
-var _ agents.Sandbox = (*Sandbox)(nil)
+var (
+	_ agents.Sandbox        = (*Sandbox)(nil)
+	_ agents.SandboxResumer = (*Sandbox)(nil)
+)
 
 // New returns a fake that keeps its sessions under a temp directory the
 // test owns and cleans up.
 func New(tb testing.TB) *Sandbox {
 	tb.Helper()
-	f := &Sandbox{root: tb.TempDir(), live: map[string]bool{}}
+	f := &Sandbox{root: tb.TempDir(), live: map[string]bool{}, boxes: map[uuid.UUID]*box{}, released: make(chan struct{})}
 	// Registered after TempDir's own cleanup, so it runs first: a session
 	// a test left open may hold read-only directories, which RemoveAll
 	// can't empty.
@@ -132,31 +141,29 @@ func (f *Sandbox) Open(_ context.Context, req agents.SandboxOpenRequest) (agents
 			return nil, fmt.Errorf("creating fake workspace: %w", err)
 		}
 	}
+	bx := &box{}
+	sess := &session{id: id, dir: dir, owner: f, box: bx}
+	bx.holder, bx.last = sess, sess
 	f.mu.Lock()
 	f.opened = append(f.opened, req)
 	f.live[id] = true
+	if req.RunID != uuid.Nil {
+		f.boxes[req.RunID] = bx
+	}
 	f.mu.Unlock()
-	return &session{id: id, dir: dir, owner: f}, nil
+	return sess, nil
 }
 
+// session is one handle on a sandbox. A sandbox outlives a handle that
+// was detached or whose "Kit process" crashed; see resume.go.
 type session struct {
 	id    string
 	dir   string // stands in for /workspace
 	owner *Sandbox
-
-	mu     sync.Mutex
-	closed bool
+	box   *box
 }
-
-var errSandboxClosed = errors.New("sandbox session is closed")
 
 func (s *session) ID() string { return s.id }
-
-func (s *session) isClosed() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.closed
-}
 
 // resolve maps a workspace-relative path to a real one, refusing absolute
 // paths and anything that climbs out of the workspace.
@@ -176,12 +183,17 @@ func (s *session) resolve(path string) (string, error) {
 
 // Exec implements agents.SandboxSession: sh -c in tmp/, stdout and stderr apart.
 func (s *session) Exec(ctx context.Context, cmd string, timeout time.Duration) (agents.SandboxExecResult, error) {
-	if s.isClosed() {
-		return agents.SandboxExecResult{}, errSandboxClosed
+	if err := s.usable(); err != nil {
+		return agents.SandboxExecResult{}, err
 	}
 	if timeout <= 0 {
 		timeout = defaultTimeout
 	}
+	return s.execOnce(ctx, cmd, timeout)
+}
+
+// run is the command itself: sh -c in tmp/.
+func (s *session) run(ctx context.Context, cmd string, timeout time.Duration) (agents.SandboxExecResult, error) {
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
@@ -211,8 +223,8 @@ func (s *session) Exec(ctx context.Context, cmd string, timeout time.Duration) (
 
 // ReadFile implements agents.SandboxSession.
 func (s *session) ReadFile(_ context.Context, path string) ([]byte, error) {
-	if s.isClosed() {
-		return nil, errSandboxClosed
+	if err := s.usable(); err != nil {
+		return nil, err
 	}
 	full, err := s.resolve(path)
 	if err != nil {
@@ -230,8 +242,8 @@ func (s *session) ReadFile(_ context.Context, path string) ([]byte, error) {
 
 // WriteFile implements agents.SandboxSession, creating parent directories.
 func (s *session) WriteFile(_ context.Context, path string, data []byte) error {
-	if s.isClosed() {
-		return errSandboxClosed
+	if err := s.usable(); err != nil {
+		return err
 	}
 	full, err := s.resolve(path)
 	if err != nil {
@@ -249,8 +261,8 @@ func (s *session) WriteFile(_ context.Context, path string, data []byte) error {
 // ChangedFiles implements agents.SandboxSession: every regular file and symlink
 // under dir, sorted by path. A symlink is reported, never followed.
 func (s *session) ChangedFiles(_ context.Context, dir string) ([]agents.SandboxFile, error) {
-	if s.isClosed() {
-		return nil, errSandboxClosed
+	if err := s.usable(); err != nil {
+		return nil, err
 	}
 	root, err := s.resolve(dir)
 	if err != nil {
@@ -327,15 +339,13 @@ func (s *session) describe(p string, d fs.DirEntry) (*agents.SandboxFile, error)
 
 // Close implements agents.SandboxSession: wipes the workspace. Safe to call twice.
 func (s *session) Close(_ context.Context) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
-		return nil
+	s.box.mu.Lock()
+	defer s.box.mu.Unlock()
+	if s.box.closed || s.box.holder != s {
+		return nil // closed already, or no longer this handle's to close
 	}
-	s.closed = true
-	s.owner.mu.Lock()
-	delete(s.owner.live, s.id)
-	s.owner.mu.Unlock()
+	s.box.closed = true
+	s.owner.forget(s.id)
 	makeWritable(s.dir)
 	if err := os.RemoveAll(s.dir); err != nil {
 		return fmt.Errorf("wiping fake workspace: %w", err)

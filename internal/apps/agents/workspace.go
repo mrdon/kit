@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -47,10 +48,18 @@ type workspaces struct {
 	// runNotes is what sync-back has to say about runs with no task,
 	// held until each has ended (syncback_report.go).
 	runNotes map[uuid.UUID]string
+	// draining: Kit is shutting down; no sandbox is opened any more.
+	// handedOff are the runs shutdown saved and let go of
+	// (workspace_handoff.go).
+	draining  bool
+	handedOff map[uuid.UUID]bool
 }
 
 func newWorkspaces(pool *pgxpool.Pool) *workspaces {
-	return &workspaces{pool: pool, files: services.NewFileService(pool), byRun: map[uuid.UUID]*workspace{}}
+	return &workspaces{
+		pool: pool, files: services.NewFileService(pool),
+		byRun: map[uuid.UUID]*workspace{}, handedOff: map[uuid.UUID]bool{},
+	}
 }
 
 // SetSandbox wires the Sandbox that agent runs open their workspaces on:
@@ -96,6 +105,13 @@ type workspace struct {
 	// files than a run saves.
 	keepWarned bool
 	ended      bool
+	// handingOff (under mu) or handOffAsked: shutdown wants this stretch
+	// saved and let go of, not closed. done closes when the stretch has
+	// ended and its sandbox is dealt with.
+	handingOff   bool
+	handOffAsked atomic.Bool
+	handedOff    atomic.Bool
+	done         chan struct{}
 }
 
 // baseFile is the version of a kept file a workspace started from.
@@ -116,6 +132,7 @@ func (ws *workspaces) begin(ctx context.Context, run *Run, caller *services.Call
 		actor: services.FileActor{Caller: caller, SubjectUserID: run.OnBehalfOf, RunID: &run.ID},
 		stop:  cancel,
 		told:  map[string]bool{},
+		done:  make(chan struct{}),
 	}
 	ws.mu.Lock()
 	ws.byRun[run.ID] = w
@@ -126,16 +143,16 @@ func (ws *workspaces) begin(ctx context.Context, run *Run, caller *services.Call
 		once.Do(func() {
 			defer cancel()
 			ws.mu.Lock()
-			delete(ws.byRun, run.ID)
+			if ws.byRun[run.ID] == w {
+				delete(ws.byRun, run.ID)
+			}
 			ws.mu.Unlock()
 			// Detached: a run whose context was cancelled still saves
-			// its files and gives the runner its slot back, as long as
-			// this process lives to do it. That is not a promise about
-			// deploys: on shutdown Kit waits for its HTTP server, not for
-			// agent runs, so a run cut off by a restart may lose what it
-			// had not saved. Surviving that is phase R3 (grace period
-			// and resume); until then the runner's own TTL frees the
-			// slot.
+			// its files and gives the runner its slot back. On shutdown
+			// Kit waits for this (cmd/kit, agents.Shutdown): a run with
+			// a sandbox open saves keep/ and hands the sandbox to the
+			// next process instead of closing it.
+			defer close(w.done)
 			dctx, done := context.WithTimeout(context.WithoutCancel(ctx), closeTimeout)
 			defer done()
 			ws.finish(dctx, w, halted)
@@ -158,6 +175,9 @@ func (ws *workspaces) finish(ctx context.Context, w *workspace, halted bool) {
 	if w.sess == nil {
 		return
 	}
+	if (w.handingOff || w.handOffAsked.Load()) && !halted && ws.letGo(ctx, w) {
+		return
+	}
 	rep := ws.syncBack(ctx, w)
 	if !halted {
 		// The run is over: a file it made and never described still gets
@@ -177,10 +197,16 @@ func (ws *workspaces) closeSession(ctx context.Context, w *workspace) {
 	if sess == nil {
 		return
 	}
-	w.sess, w.layout, w.base = nil, nil, nil
 	if err := sess.Close(ctx); err != nil {
 		slog.Error("closing sandbox session", "run_id", w.run.ID, "session", sess.ID(), "error", err)
 	}
+	ws.dropRecord(ctx, w.run.TenantID, w.run.ID)
+	ws.addSandboxTime(ctx, w)
+	w.sess, w.layout, w.base = nil, nil, nil
+}
+
+// addSandboxTime adds the time the session has been held to the run.
+func (ws *workspaces) addSandboxTime(ctx context.Context, w *workspace) {
 	held := time.Since(w.openedAt).Milliseconds()
 	_, err := ws.pool.Exec(ctx, `
 		UPDATE agent_runs SET sandbox_ms = sandbox_ms + $3 WHERE tenant_id = $1 AND id = $2`,
@@ -204,9 +230,9 @@ func (ws *workspaces) session(ctx context.Context, w *workspace) (SandboxSession
 		return w.sess, nil
 	}
 	ws.mu.Lock()
-	sb := ws.sandbox
+	sb, draining := ws.sandbox, ws.draining
 	ws.mu.Unlock()
-	if sb == nil {
+	if sb == nil || draining {
 		return nil, ErrNoRunner
 	}
 	sess, err := sb.Open(ctx, SandboxOpenRequest{TenantID: w.run.TenantID, RunID: w.run.ID, TTL: workspaceTTL})
@@ -219,6 +245,12 @@ func (ws *workspaces) session(ctx context.Context, w *workspace) (SandboxSession
 		// had deleted or never seen the rest: throw it away instead.
 		ws.closeSession(context.WithoutCancel(ctx), w)
 		return nil, fmt.Errorf("loading kept files into the sandbox: %w", err)
+	}
+	// Recorded so that another Kit process can resume this run in this
+	// sandbox with the same base versions. Without the record a resumed
+	// run gets a fresh sandbox instead: never a guess at the base.
+	if err := ws.saveRecord(ctx, w, false); err != nil {
+		slog.Error("recording workspace", "run_id", w.run.ID, "error", err)
 	}
 	return sess, nil
 }
@@ -277,12 +309,20 @@ func (s *AgentService) blockNoRunner(ctx context.Context, w *workspace) {
 
 // beginWork is workspaces.begin for the run path: it builds the caller
 // the run's files are read and written as. If that fails the run still
-// goes ahead; its workspace tools then report that they can't be used.
-func (s *AgentService) beginWork(ctx context.Context, run *Run) (context.Context, func(halted bool)) {
+// goes ahead; its workspace tools then report that they can't be used. A
+// stretch that carries on a recovered run gets its sandbox back here.
+func (s *AgentService) beginWork(ctx context.Context, rc *runCtx) (context.Context, func(halted bool)) {
+	run := rc.run
 	c, err := s.agentCaller(ctx, run.TenantID, run.AgentUserID)
 	if err != nil {
 		slog.Error("preparing run workspace", "run_id", run.ID, "error", err)
 		return ctx, func(bool) {}
 	}
-	return s.work.begin(ctx, run, c)
+	workCtx, end := s.work.begin(ctx, run, c)
+	if rc.recovery != nil {
+		if w := s.work.get(run.ID); w != nil {
+			s.work.reattach(workCtx, w, rc.recovery)
+		}
+	}
+	return workCtx, end
 }

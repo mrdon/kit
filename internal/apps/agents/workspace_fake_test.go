@@ -6,6 +6,7 @@ package agents_test
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -21,6 +22,19 @@ func fake(t *testing.T, _ *pgxpool.Pool, _ *services.Caller) agents.SandboxUnder
 		Sandbox: f,
 		Opened:  func() int { return len(f.Opened()) },
 		Live:    f.Live,
+		Blip: func() {
+			f.Blip(400 * time.Millisecond)
+			time.AfterFunc(600*time.Millisecond, func() { f.Blip(0) })
+		},
+		Vanish:       f.Vanish,
+		LoseSessions: f.Vanish,
+		Redeploy: func(crash bool) agents.Sandbox {
+			if crash {
+				f.Crash()
+			}
+			return f // the fake stands for the runner, which a deploy leaves alone
+		},
+		Release: f.Release,
 	}
 }
 
@@ -52,7 +66,22 @@ func underTest(t *testing.T, pool *pgxpool.Pool, admin *services.Caller, st *san
 			return n
 		}
 	}
-	return agents.SandboxUnderTest{Sandbox: st.Sandbox, Opened: count(""), Live: count(" AND status = 'open'")}
+	return agents.SandboxUnderTest{
+		Sandbox: st.Sandbox, Opened: count(""), Live: count(" AND status = 'open'"),
+		Blip: st.Cut, Vanish: st.StopRunner, LoseSessions: st.Runner.DropSessions,
+		Redeploy: st.Redeploy, Release: st.ReleaseHalted,
+	}
+}
+
+// quickRunner is realRunner with the R3 timings shortened: a grace period
+// and an owner lease of well under a second, so the scenarios that wait
+// them out stay fast.
+func quickRunner(t *testing.T, pool *pgxpool.Pool, admin *services.Caller) agents.SandboxUnderTest {
+	st := sandboxtest.StartWith(t, pool, admin, sandboxtest.Options{
+		Grace: 600 * time.Millisecond, LeaseTTL: 600 * time.Millisecond, ReattachWait: 10 * time.Second,
+	})
+	t.Logf("RAN AGAINST A REAL RUNNER: bubblewrap sandbox, presence via Redis: %v", st.Redis)
+	return underTest(t, pool, admin, st)
 }
 
 func TestWorkspace_KeptFileSurvivesToTheNextRun_Fake(t *testing.T) {
@@ -142,4 +171,52 @@ func realRunnerWithLimits(t *testing.T, pool *pgxpool.Pool, admin *services.Call
 
 func TestWorkspace_KeptFileSurvivesToTheNextRun_RealRunnerWithLimits(t *testing.T) {
 	agents.ScenarioKeptFiles(t, realRunnerWithLimits)
+}
+
+func TestResume_ConnectionDropMidCommandRunsItOnce_Fake(t *testing.T) {
+	agents.ScenarioDropMidCommand(t, fake)
+}
+
+func TestResume_ConnectionDropMidCommandRunsItOnce_RealRunner(t *testing.T) {
+	agents.ScenarioDropMidCommand(t, quickRunner)
+}
+
+func TestResume_RunnerGonePastGraceIsTheLostSandboxPath_Fake(t *testing.T) {
+	agents.ScenarioRunnerGone(t, fake)
+}
+
+func TestResume_RunnerGonePastGraceIsTheLostSandboxPath_RealRunner(t *testing.T) {
+	agents.ScenarioRunnerGone(t, quickRunner)
+}
+
+func TestResume_ShutdownSavesKeepAndTheNextProcessCarriesOn_Fake(t *testing.T) {
+	agents.ScenarioShutdownAndResume(t, fake)
+}
+
+func TestResume_ShutdownSavesKeepAndTheNextProcessCarriesOn_RealRunner(t *testing.T) {
+	agents.ScenarioShutdownAndResume(t, quickRunner)
+}
+
+func TestResume_KitKilledMidCommandResumesWithoutRunningItTwice_Fake(t *testing.T) {
+	agents.ScenarioCrashAndResume(t, fake)
+}
+
+func TestResume_KitKilledMidCommandResumesWithoutRunningItTwice_RealRunner(t *testing.T) {
+	agents.ScenarioCrashAndResume(t, quickRunner)
+}
+
+func TestResume_KilledWithACallOutsideTheSandboxEndsCleanly_Fake(t *testing.T) {
+	agents.ScenarioCrashUnsafeEndsCleanly(t, fake)
+}
+
+func TestResume_KilledWithACallOutsideTheSandboxEndsCleanly_RealRunner(t *testing.T) {
+	agents.ScenarioCrashUnsafeEndsCleanly(t, quickRunner)
+}
+
+func TestResume_SandboxGoneGetsAFreshOneAndIsTold_Fake(t *testing.T) {
+	agents.ScenarioCrashSandboxGone(t, fake)
+}
+
+func TestResume_SandboxGoneGetsAFreshOneAndIsTold_RealRunner(t *testing.T) {
+	agents.ScenarioCrashSandboxGone(t, quickRunner)
 }

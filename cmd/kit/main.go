@@ -328,7 +328,7 @@ func main() {
 	// instead of running jobs on stale code.
 	scheduler.ConfigureAgentLane(cfg.AgentLaneMax, cfg.AgentLanePerTenant)
 	sched := scheduler.New(pool, enc, app.Agent)
-	sched.SetGate(startFence(ctx, pool))
+	sched.SetGate(claimGate.over(startFence(ctx, pool)))
 
 	// Gated-tool wiring (§11 of decision-cards-as-gated-tool-calls plan).
 	//
@@ -483,15 +483,7 @@ func main() {
 		}
 	}()
 
-	<-shutdown
-	slog.Info("shutting down")
-
-	shutdownCtx, shutdownCancel := context.WithTimeout(ctx, 30*time.Second)
-	defer shutdownCancel()
-
-	if err := server.Shutdown(shutdownCtx); err != nil {
-		slog.Error("shutdown error", "error", err)
-	}
-
-	slog.Info("shutdown complete")
+	// Waits for the HTTP drain and for agent runs that have a sandbox
+	// open to save their files and hand off (shutdown.go).
+	awaitShutdown(ctx, shutdown, productionSteps(server))
 }
