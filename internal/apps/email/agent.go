@@ -11,8 +11,11 @@ import (
 	"github.com/mrdon/kit/internal/tools/approval"
 )
 
-func registerEmailAgentTools(r *tools.Registry, a *App) {
+func registerEmailAgentTools(r *tools.Registry, a *App, withSend bool) {
 	for _, meta := range emailTools {
+		if meta.Name == "send_email" && !withSend {
+			continue
+		}
 		def := tools.Def{
 			Name:        meta.Name,
 			Description: meta.Description,
@@ -23,6 +26,7 @@ func registerEmailAgentTools(r *tools.Registry, a *App) {
 		if meta.Name == "send_email" {
 			def.DefaultPolicy = tools.PolicyGate
 			def.GateCardPreview = sendEmailGatePreview
+			def.GatePrepare = sendEmailGatePrepare(a)
 		}
 		r.Register(def)
 	}
@@ -101,7 +105,7 @@ func handleSearchEmails(a *App) tools.HandlerFunc {
 			}
 		}
 		caller := ec.Caller()
-		acct, refusal, err := a.accountFor(ec.Ctx, caller)
+		acct, refusal, err := a.accountFor(ec.Ctx, caller, Read)
 		if refusal != "" || err != nil {
 			return refusal, err
 		}
@@ -137,7 +141,7 @@ func handleReadEmail(a *App) tools.HandlerFunc {
 			return "uid is required.", nil
 		}
 		caller := ec.Caller()
-		acct, refusal, err := a.accountFor(ec.Ctx, caller)
+		acct, refusal, err := a.accountFor(ec.Ctx, caller, Read)
 		if refusal != "" || err != nil {
 			return refusal, err
 		}
@@ -167,7 +171,7 @@ func handleMarkRead(a *App) tools.HandlerFunc {
 			read = *inp.Read
 		}
 		caller := ec.Caller()
-		acct, refusal, err := a.accountFor(ec.Ctx, caller)
+		acct, refusal, err := a.accountFor(ec.Ctx, caller, Read)
 		if refusal != "" || err != nil {
 			return refusal, err
 		}
@@ -205,12 +209,12 @@ func handleSendEmail(a *App) tools.HandlerFunc {
 		}
 
 		caller := ec.Caller()
-		acct, refusal, err := a.accountFor(ec.Ctx, caller)
+		acct, refusal, err := a.accountFor(ec.Ctx, caller, Send)
 		if refusal != "" || err != nil {
 			return refusal, err
 		}
 
-		msgID, err := sendOnce(ec.Ctx, a.pool, resolveTok, caller.TenantID, owner(caller), acct, args)
+		msgID, err := sendOnce(ec.Ctx, a.pool, resolveTok, caller.TenantID, acct.OwnerID, acct, args)
 		if err != nil {
 			return "", err
 		}

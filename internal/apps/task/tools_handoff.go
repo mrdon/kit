@@ -64,6 +64,7 @@ func init() {
 				"deadline":     services.Field("string", "YYYY-MM-DD, if the request has one."),
 				"asked_by":     services.Field("string", fmt.Sprintf("Name or email of who asked (at most %d characters).", routeAskedByMax)),
 				"title":        services.Field("string", fmt.Sprintf("Task title (at most %d characters).", routeTitleMax)),
+				"source_uid":   map[string]any{"type": "integer", "description": "The uid of the message of this batch the request came from. Pass it so a reply sent for the task threads under that message."},
 			}, "target_agent", "key", "ask", "title"),
 		},
 	)
@@ -125,18 +126,19 @@ func handoffAgentHandler(svc *TaskService, tool string) tools.HandlerFunc {
 func handleRouteTask(svc *TaskService) tools.HandlerFunc {
 	return func(ec *tools.ExecContext, input json.RawMessage) (string, error) {
 		var inp struct {
-			Target   string `json:"target_agent"`
-			Key      string `json:"key"`
-			Ask      string `json:"ask"`
-			Deadline string `json:"deadline"`
-			AskedBy  string `json:"asked_by"`
-			Title    string `json:"title"`
+			Target    string `json:"target_agent"`
+			Key       string `json:"key"`
+			Ask       string `json:"ask"`
+			Deadline  string `json:"deadline"`
+			AskedBy   string `json:"asked_by"`
+			Title     string `json:"title"`
+			SourceUID uint32 `json:"source_uid"`
 		}
 		if err := json.Unmarshal(input, &inp); err != nil {
 			return "", fmt.Errorf("parsing input: %w", err)
 		}
 		text, _, err := routeTool(ec.Ctx, svc, ec.Caller(), RouteInput{
-			Target: inp.Target, Key: inp.Key, Ask: inp.Ask, AskedBy: inp.AskedBy, Title: inp.Title,
+			Target: inp.Target, Key: inp.Key, Ask: inp.Ask, AskedBy: inp.AskedBy, Title: inp.Title, SourceUID: inp.SourceUID,
 		}, inp.Deadline)
 		return text, err
 	}
@@ -154,6 +156,7 @@ func mcpRouteTask(svc *TaskService) mcpserver.ToolHandlerFunc {
 		text, refused, err := routeTool(ctx, svc, caller, RouteInput{
 			Target: req.GetString("target_agent", ""), Key: req.GetString("key", ""), Ask: req.GetString("ask", ""),
 			AskedBy: req.GetString("asked_by", ""), Title: req.GetString("title", ""),
+			SourceUID: uint32(max(req.GetInt("source_uid", 0), 0)),
 		}, req.GetString("deadline", ""))
 		return mcpText(text, refused, err)
 	})

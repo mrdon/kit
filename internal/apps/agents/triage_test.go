@@ -16,6 +16,7 @@ import (
 	"github.com/mrdon/kit/internal/anthropic"
 	"github.com/mrdon/kit/internal/apps/email"
 	"github.com/mrdon/kit/internal/apps/email/emailtest"
+	"github.com/mrdon/kit/internal/delegations"
 	"github.com/mrdon/kit/internal/llmkeys/llmkeystest"
 	"github.com/mrdon/kit/internal/models"
 	"github.com/mrdon/kit/internal/services"
@@ -232,7 +233,13 @@ func TestTriage_AMailboxToolWorksOnlyInARunAboutItsOwner(t *testing.T) {
 	// A caller that is an agent with someone else as its subject gets
 	// that person's mailbox and nobody else's: Omar has none.
 	agentCaller.SubjectUserID = &m.omar.UserID
-	if _, err := email.MailboxOwner(agentCaller); err != nil {
+	if _, err := email.MailboxOwner(m.ctx, m.pool, agentCaller, email.Read); err == nil {
+		t.Fatal("an agent Omar has not delegated to was given his mailbox")
+	}
+	if _, err := delegations.NewService(m.pool).Grant(m.ctx, m.omar, "Reader", delegations.MailRead); err != nil {
+		t.Fatalf("Omar delegating to Reader: %v", err)
+	}
+	if _, err := email.MailboxOwner(m.ctx, m.pool, agentCaller, email.Read); err != nil {
 		t.Fatalf("an agent in a run about Omar: %v", err)
 	}
 	if out, err := m.loopTool(agentCaller, "read_email", map[string]any{"uid": 1}); err == nil && strings.Contains(out, "SECRET") {

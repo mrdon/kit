@@ -87,6 +87,13 @@ type Task struct {
 	// raises names whose mail it came from (FromMailUserID).
 	FromMail       bool       `json:"from_mail,omitempty"`
 	FromMailUserID *uuid.UUID `json:"from_mail_user_id,omitempty"`
+	// ReplyMessageID, ReplyFrom and ReplySubject name the message a routed
+	// task is a reply to, read off the run's batch by code. send_email in a
+	// run on the task threads under it. They are other people's words: never
+	// shown unquoted, never part of the JSON the task is sent as.
+	ReplyMessageID string `json:"-"`
+	ReplyFrom      string `json:"-"`
+	ReplySubject   string `json:"-"`
 }
 
 // TaskEvent represents an entry in the activity log.
@@ -156,13 +163,13 @@ type TaskUpdates struct {
 // taskColumns is the SELECT list for app_tasks, always aliased as t. in the
 // query — the alias is required because list queries JOIN scopes which has
 // its own id/tenant_id columns.
-const taskColumns = `t.id, t.tenant_id, t.title, t.description, t.status, t.priority, t.category, t.blocked_reason, t.scope_id, t.assignee_user_id, t.due_date, t.snoozed_until, t.resolutions, t.created_at, t.updated_at, t.closed_at, t.origin_slack_channel, t.origin_slack_thread_ts, t.on_behalf_of, t.origin_slack_message_ts, t.trigger_binding_id, t.untrusted_input, t.from_mail, t.from_mail_user_id`
+const taskColumns = `t.id, t.tenant_id, t.title, t.description, t.status, t.priority, t.category, t.blocked_reason, t.scope_id, t.assignee_user_id, t.due_date, t.snoozed_until, t.resolutions, t.created_at, t.updated_at, t.closed_at, t.origin_slack_channel, t.origin_slack_thread_ts, t.on_behalf_of, t.origin_slack_message_ts, t.trigger_binding_id, t.untrusted_input, t.from_mail, t.from_mail_user_id, t.reply_message_id, t.reply_from, t.reply_subject`
 
 func scanTask(row interface{ Scan(...any) error }) (*Task, error) {
 	var t Task
 	var description, category, blockedReason *string
 	var dueDate, snoozedUntil *time.Time
-	var originChannel, originThread, originMessage *string
+	var originChannel, originThread, originMessage, replyID, replyFrom, replySubject *string
 	var resolutionsJSON []byte
 	err := row.Scan(
 		&t.ID, &t.TenantID, &t.Title, &description,
@@ -171,6 +178,7 @@ func scanTask(row interface{ Scan(...any) error }) (*Task, error) {
 		&resolutionsJSON,
 		&t.CreatedAt, &t.UpdatedAt, &t.ClosedAt,
 		&originChannel, &originThread, &t.OnBehalfOf, &originMessage, &t.TriggerBindingID, &t.UntrustedInput, &t.FromMail, &t.FromMailUserID,
+		&replyID, &replyFrom, &replySubject,
 	)
 	if err != nil {
 		return nil, err
@@ -184,6 +192,7 @@ func scanTask(row interface{ Scan(...any) error }) (*Task, error) {
 	if originMessage != nil {
 		t.OriginSlackMessageTS = *originMessage
 	}
+	t.ReplyMessageID, t.ReplyFrom, t.ReplySubject = deref(replyID), deref(replyFrom), deref(replySubject)
 	if description != nil {
 		t.Description = *description
 	}
@@ -212,14 +221,16 @@ func scanTask(row interface{ Scan(...any) error }) (*Task, error) {
 func createTask(ctx context.Context, pool *pgxpool.Pool, t *Task) (existed bool, err error) {
 	err = pool.QueryRow(ctx, `
 		INSERT INTO app_tasks (tenant_id, title, description, status, priority, scope_id, assignee_user_id, due_date, dedup_key,
-			origin_slack_channel, origin_slack_thread_ts, on_behalf_of, origin_slack_message_ts, trigger_binding_id, untrusted_input, from_mail, from_mail_user_id)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+			origin_slack_channel, origin_slack_thread_ts, on_behalf_of, origin_slack_message_ts, trigger_binding_id, untrusted_input, from_mail, from_mail_user_id,
+			reply_message_id, reply_from, reply_subject)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
 		ON CONFLICT (tenant_id, dedup_key) WHERE dedup_key IS NOT NULL DO NOTHING
 		RETURNING id, created_at, updated_at`,
 		t.TenantID, t.Title, nilIfEmpty(t.Description), t.Status, t.Priority,
 		t.ScopeID, t.AssigneeUserID, t.DueDate, nilIfEmpty(t.DedupKey),
 		nilIfEmpty(t.OriginSlackChannel), nilIfEmpty(t.OriginSlackThreadTS), t.OnBehalfOf,
 		nilIfEmpty(t.OriginSlackMessageTS), t.TriggerBindingID, t.UntrustedInput, t.FromMail, t.FromMailUserID,
+		nilIfEmpty(t.ReplyMessageID), nilIfEmpty(t.ReplyFrom), nilIfEmpty(t.ReplySubject),
 	).Scan(&t.ID, &t.CreatedAt, &t.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// DO NOTHING suppressed the insert: a task with this dedup_key already
@@ -608,4 +619,11 @@ func removeTaskResolution(ctx context.Context, pool *pgxpool.Pool, tenantID, tas
 		return fmt.Errorf("removing resolution: %w", err)
 	}
 	return nil
+}
+
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
 }

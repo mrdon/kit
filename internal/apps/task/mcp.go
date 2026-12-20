@@ -49,6 +49,8 @@ func taskMCPHandler(name string, svc *TaskService) mcpserver.ToolHandlerFunc {
 		return mcpCancelTask(svc)
 	case toolListHandoff, toolAddHandoff, toolRemoveHandoff:
 		return mcpHandoffAgent(svc, name)
+	case toolListDelegations, toolGrantDelegation, toolRevokeDelegation:
+		return mcpDelegation(svc, name)
 	case toolRouteTask:
 		return mcpRouteTask(svc)
 	default:

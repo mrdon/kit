@@ -232,6 +232,7 @@ type batchMail struct {
 	UIDValidity uint32
 	From        string
 	Subject     string
+	MessageID   string
 }
 
 // errNotInBatch: the UID is not one the run in flight was shown.
@@ -247,14 +248,14 @@ func mailInFlight(ctx context.Context, pool *pgxpool.Pool, k triageKey, batch *u
 	var m batchMail
 	var validity int64
 	err := pool.QueryRow(ctx, `
-		SELECT tm.uid_validity, tm.from_addr, tm.subject
+		SELECT tm.uid_validity, tm.from_addr, tm.subject, tm.message_id
 		FROM app_task_triage_mail tm
 		JOIN app_task_triage_mailboxes mb
 		  ON mb.tenant_id = tm.tenant_id AND mb.binding_id = tm.binding_id AND mb.user_id = tm.user_id
 		WHERE tm.tenant_id = $1 AND tm.binding_id = $2 AND tm.user_id = $3 AND tm.uid = $4
 		  AND tm.batch_id = mb.pending_batch_id AND tm.uid_validity = mb.uid_validity
 		  AND ($5::uuid IS NULL OR tm.batch_id = $5)`,
-		k.TenantID, k.BindingID, k.UserID, int64(uid), batch).Scan(&validity, &m.From, &m.Subject)
+		k.TenantID, k.BindingID, k.UserID, int64(uid), batch).Scan(&validity, &m.From, &m.Subject, &m.MessageID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return m, errNotInBatch
 	}

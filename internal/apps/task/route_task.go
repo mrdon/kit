@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/mrdon/kit/internal/apps/email"
+	"github.com/mrdon/kit/internal/delegations"
 	"github.com/mrdon/kit/internal/models"
 	"github.com/mrdon/kit/internal/services"
 )
@@ -53,6 +54,10 @@ type RouteInput struct {
 	Deadline *time.Time
 	AskedBy  string
 	Title    string
+	// SourceUID names a message of the run's batch the request came from.
+	// Code looks it up; the task then remembers its Message-ID, sender and
+	// subject so a reply threads under it. 0 means none.
+	SourceUID uint32
 }
 
 // RouteResult says what happened, and nothing of the task's own content.
@@ -152,6 +157,9 @@ func (s *TaskService) RouteTask(ctx context.Context, c *services.Caller, in Rout
 		return nil, err
 	}
 	t.FromMail, t.FromMailUserID = true, &subject
+	if err := s.stampRoute(ctx, c, t, k, batch, in.SourceUID); err != nil {
+		return nil, err
+	}
 	prior, found, err := s.taskByKey(ctx, c.TenantID, t.DedupKey)
 	if err != nil {
 		return nil, err
@@ -175,6 +183,39 @@ func (s *TaskService) RouteTask(ctx context.Context, c *services.Caller, in Rout
 	_ = appendEvent(ctx, s.pool, c.TenantID, t.ID, &c.UserID, "comment", "Routed from a person's mail", "", "")
 	notifyAgentWork(ctx, AgentWorkAssigned, c, t)
 	return &RouteResult{Title: in.Title}, nil
+}
+
+// stampRoute sets what a routed task carries beyond its fields, all in code:
+// the person as its subject when the target holds mail.read from them, and
+// the message it replies to when the model named one of this run's batch.
+func (s *TaskService) stampRoute(ctx context.Context, c *services.Caller, t *Task, k triageKey, batch *uuid.UUID, uid uint32) error {
+	subject := *c.SubjectUserID
+	delegated, err := delegations.Has(ctx, s.pool, c.TenantID, subject, *t.AssigneeUserID, delegations.MailRead)
+	if err != nil {
+		return err
+	}
+	if delegated {
+		t.OnBehalfOf = &subject
+	}
+	if uid == 0 {
+		return nil
+	}
+	m, err := mailInFlight(ctx, s.pool, k, batch, uid)
+	if err != nil {
+		return err
+	}
+	t.ReplyMessageID = email.CleanMessageID(strings.TrimSpace(replyID(m.MessageID)))
+	t.ReplyFrom, t.ReplySubject = email.CleanLine(m.From), email.CleanLine(m.Subject)
+	return nil
+}
+
+// replyID is the Message-ID a stored key stands for: the key adds a hash
+// after the closing bracket when two messages claimed one ID.
+func replyID(key string) string {
+	if i := strings.LastIndex(key, ">#"); i >= 0 {
+		return key[:i+1]
+	}
+	return key
 }
 
 // taskByKey is the task that already has a dedup key; found is false when
@@ -268,7 +309,7 @@ func routeToolText(res *RouteResult, err error) (string, bool, error) {
 		return fmt.Sprintf("commented: %s (already routed; the new details were added to it)", res.Title), false, nil
 	case err == nil:
 		return "created: " + res.Title, false, nil
-	case errors.Is(err, ErrRouteNotSubjectRun), errors.Is(err, ErrRouteTarget), errors.Is(err, ErrRouteClosed), errors.Is(err, errRunQuota):
+	case errors.Is(err, ErrRouteNotSubjectRun), errors.Is(err, ErrRouteTarget), errors.Is(err, ErrRouteClosed), errors.Is(err, errRunQuota), errors.Is(err, errNotInBatch):
 		msg := err.Error()
 		if errors.Is(err, errRunQuota) {
 			msg = "this run has already made as many tasks as its batch allows. Finish with what you have and say so in the briefing"

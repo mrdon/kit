@@ -50,6 +50,8 @@ func taskAgentHandler(name string, svc *TaskService) tools.HandlerFunc {
 		return handleCancelTask(svc)
 	case toolListHandoff, toolAddHandoff, toolRemoveHandoff:
 		return handoffAgentHandler(svc, name)
+	case toolListDelegations, toolGrantDelegation, toolRevokeDelegation:
+		return delegationAgentHandler(svc, name)
 	case toolRouteTask:
 		return handleRouteTask(svc)
 	default:

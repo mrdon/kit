@@ -26,10 +26,12 @@ import (
 
 // Server is one fake mail host.
 type Server struct {
-	t    testing.TB
-	mem  *imapmemserver.Server
-	host string
-	port int
+	t        testing.TB
+	mem      *imapmemserver.Server
+	host     string
+	port     int
+	smtp     *smtpBox
+	smtpPort int
 }
 
 // NewServer starts a fake IMAP host and stops it when the test ends.
@@ -52,7 +54,8 @@ func NewServer(t testing.TB) *Server {
 	t.Cleanup(func() { _ = srv.Close() })
 	host, portStr, _ := net.SplitHostPort(ln.Addr().String())
 	port, _ := strconv.Atoi(portStr)
-	return &Server{t: t, mem: mem, host: host, port: port}
+	box, smtpPort := startSMTP(t)
+	return &Server{t: t, mem: mem, host: host, port: port, smtp: box, smtpPort: smtpPort}
 }
 
 type quiet struct{}
@@ -89,7 +92,7 @@ func (s *Server) Connect(ctx context.Context, pool *pgxpool.Pool, enc *crypto.En
 	}
 	cfg := map[string]any{
 		"imap_host": s.host, "imap_port": strconv.Itoa(s.port), "imap_security": "none",
-		"smtp_host": s.host, "smtp_security": "none",
+		"smtp_host": s.host, "smtp_port": strconv.Itoa(s.smtpPort), "smtp_security": "none",
 	}
 	if _, err := models.CompletePendingIntegration(ctx, pool, tenantID, pending.ID, &address, &sealed, nil, cfg); err != nil {
 		s.t.Fatalf("completing email integration: %v", err)

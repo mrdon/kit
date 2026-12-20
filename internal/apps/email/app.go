@@ -75,7 +75,8 @@ func (a *App) RegisterAgentTools(ctx context.Context, registerer any, caller *se
 	if !a.callerHasAccount(ctx, caller) {
 		return
 	}
-	registerEmailAgentTools(r, a)
+	_, sendErr := MailboxOwner(ctx, a.pool, caller, Send)
+	registerEmailAgentTools(r, a, sendErr == nil)
 }
 
 // callerHasAccount checks whether the given caller has a configured
@@ -88,7 +89,7 @@ func (a *App) callerHasAccount(ctx context.Context, caller *services.Caller) boo
 	}
 	// For a named agent this is the person its run is about: with no such
 	// person there is no mailbox, and the tools are not offered at all.
-	uid, err := MailboxOwner(caller)
+	uid, err := MailboxOwner(ctx, a.pool, caller, Read)
 	if err != nil {
 		return false
 	}

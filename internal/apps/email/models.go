@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // ErrNotConfigured is returned by LoadAccount when the current user has no
@@ -42,6 +44,8 @@ const (
 // user's mailbox. The Password field carries plaintext only for the
 // duration of an in-flight tool call; nothing serializes it back out.
 type Account struct {
+	// OwnerID is the person whose mailbox this is.
+	OwnerID      uuid.UUID
 	EmailAddress string
 	IMAPHost     string
 	IMAPPort     int

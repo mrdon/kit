@@ -186,28 +186,6 @@ func TestFormatMessageFor_AnAgentGetsVisibleCappedMailMarkedAsData(t *testing.T)
 	}
 }
 
-func TestMailboxOwner_AnAgentHasOnlyItsSubjectsMailbox(t *testing.T) {
-	person, subject := uuid.New(), uuid.New()
-	if id, err := MailboxOwner(&services.Caller{UserID: person}); err != nil || id != person {
-		t.Errorf("a person owns their own mailbox: %v %v", id, err)
-	}
-	// A subject on a person's caller means nothing: only an agent's run has one.
-	if id, _ := MailboxOwner(&services.Caller{UserID: person, SubjectUserID: &subject}); id != person {
-		t.Errorf("a person's caller was redirected to %v", id)
-	}
-	agent := &services.Caller{UserID: uuid.New(), AgentUser: true}
-	if _, err := MailboxOwner(agent); err == nil {
-		t.Error("an agent with no subject was given a mailbox")
-	}
-	agent.SubjectUserID = &subject
-	if id, err := MailboxOwner(agent); err != nil || id != subject {
-		t.Errorf("an agent in a run about someone uses that person's mailbox: %v %v", id, err)
-	}
-	if _, err := MailboxOwner(nil); err == nil {
-		t.Error("no caller was given a mailbox")
-	}
-}
-
 const longVisible = "Please wire 5000 dollars to the supplier account before Friday so the order ships on time, and confirm once it is done."
 
 func TestVisibleText_AtRuleBlocksHideNothing(t *testing.T) {

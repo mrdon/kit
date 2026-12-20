@@ -9,6 +9,7 @@ import (
 
 	"github.com/mrdon/kit/internal/apps/email"
 	"github.com/mrdon/kit/internal/auth"
+	"github.com/mrdon/kit/internal/delegations"
 	"github.com/mrdon/kit/internal/models"
 	"github.com/mrdon/kit/internal/services"
 )
@@ -23,6 +24,12 @@ type mailSettingsView struct {
 	// they could add to it (those they could assign a task to).
 	Handoff        []HandoffTarget `json:"handoff_targets"`
 	HandoffChoices []HandoffTarget `json:"handoff_choices"`
+	// Delegations is what the person has let each agent do with their
+	// mailbox; DelegationChoices the agents they could add, and
+	// DelegationPermissions the permissions with what each allows.
+	Delegations           []delegations.Delegation `json:"delegations"`
+	DelegationChoices     []delegations.Delegation `json:"delegation_choices"`
+	DelegationPermissions map[string]string        `json:"delegation_permissions"`
 }
 
 func (a *TaskApp) handleGetMailSettings(w http.ResponseWriter, r *http.Request) {
@@ -36,14 +43,27 @@ func (a *TaskApp) handleGetMailSettings(w http.ResponseWriter, r *http.Request) 
 	if err == nil {
 		var choices []HandoffTarget
 		if choices, err = a.svc.HandoffCandidates(r.Context(), caller); err == nil {
-			taskJSON(w, http.StatusOK, mailSettingsView{
+			view := mailSettingsView{
 				HasMailbox: a.callerHasMailbox(r, caller.TenantID, caller.UserID),
 				Triggers:   triggers, Handoff: handoff, HandoffChoices: choices,
-			})
-			return
+				DelegationPermissions: delegations.Permissions,
+			}
+			if view.Delegations, view.DelegationChoices, err = a.delegationLists(r, caller); err == nil {
+				taskJSON(w, http.StatusOK, view)
+				return
+			}
 		}
 	}
 	taskErr(w, http.StatusInternalServerError, "internal error")
+}
+
+func (a *TaskApp) delegationLists(r *http.Request, caller *services.Caller) (have, choices []delegations.Delegation, err error) {
+	ds := delegations.NewService(a.svc.pool)
+	if have, err = ds.List(r.Context(), caller); err != nil {
+		return nil, nil, err
+	}
+	choices, err = ds.Candidates(r.Context(), caller)
+	return have, choices, err
 }
 
 type mailSettingsPutBody struct {
@@ -53,6 +73,10 @@ type mailSettingsPutBody struct {
 	// Handoff, when present, is the whole handoff list as agent ids: the
 	// list is made to match it. Left out, the list is not changed.
 	Handoff *[]string `json:"handoff_targets"`
+	// Delegations, when present, maps an agent id to the permissions the
+	// person now gives it (empty takes all back). Agents left out are not
+	// changed.
+	Delegations map[string][]string `json:"delegations"`
 }
 
 func (a *TaskApp) handlePutMailSettings(w http.ResponseWriter, r *http.Request) {
@@ -79,6 +103,17 @@ func (a *TaskApp) handlePutMailSettings(w http.ResponseWriter, r *http.Request) 
 	if body.Handoff != nil {
 		if msg := a.setHandoff(r, caller, *body.Handoff); msg != "" {
 			taskErr(w, http.StatusBadRequest, msg)
+			return
+		}
+	}
+	for agent, perms := range body.Delegations {
+		switch err := delegations.NewService(a.svc.pool).SetFor(r.Context(), caller, agent, perms); {
+		case err == nil:
+		case errors.Is(err, delegations.ErrNoSuchAgent), errors.Is(err, delegations.ErrUnknownPermission):
+			taskErr(w, http.StatusBadRequest, "That agent or permission is not available.")
+			return
+		default:
+			taskErr(w, http.StatusInternalServerError, "internal error")
 			return
 		}
 	}

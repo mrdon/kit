@@ -59,7 +59,7 @@ func mcpSearchEmails(a *App) mcpserver.ToolHandlerFunc {
 			since = d
 		}
 
-		acct, refusal, err := a.accountFor(ctx, caller)
+		acct, refusal, err := a.accountFor(ctx, caller, Read)
 		if refusal != "" {
 			return mcp.NewToolResultError(refusal), nil
 		}
@@ -86,7 +86,7 @@ func mcpReadEmail(a *App) mcpserver.ToolHandlerFunc {
 		}
 		folder := req.GetString("folder", "")
 
-		acct, refusal, err := a.accountFor(ctx, caller)
+		acct, refusal, err := a.accountFor(ctx, caller, Read)
 		if refusal != "" {
 			return mcp.NewToolResultError(refusal), nil
 		}
@@ -111,7 +111,7 @@ func mcpMarkRead(a *App) mcpserver.ToolHandlerFunc {
 		read := req.GetBool("read", true)
 		folder := req.GetString("folder", "")
 
-		acct, refusal, err := a.accountFor(ctx, caller)
+		acct, refusal, err := a.accountFor(ctx, caller, Read)
 		if refusal != "" {
 			return mcp.NewToolResultError(refusal), nil
 		}

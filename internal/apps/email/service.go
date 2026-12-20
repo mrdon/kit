@@ -44,6 +44,7 @@ func LoadAccount(ctx context.Context, pool *pgxpool.Pool, enc *crypto.Encryptor,
 	}
 
 	acct := &Account{
+		OwnerID:      userID,
 		EmailAddress: integ.Username,
 		Username:     integ.Username,
 		Password:     password,

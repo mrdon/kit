@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../api';
-import type { EmailTrigger, HandoffTarget } from '../api/core';
+import type { Delegation, EmailTrigger, HandoffTarget } from '../api/core';
 import { useSetChatContext } from '../chatContext';
 
 // Per-user page: choose which agents may triage your new mail. Nothing reads
@@ -13,9 +13,27 @@ export default function EmailIntakeSettings() {
   const [triggers, setTriggers] = useState<EmailTrigger[]>([]);
   const [handoff, setHandoff] = useState<string[]>([]);
   const [choices, setChoices] = useState<HandoffTarget[]>([]);
+  const [grants, setGrants] = useState<Record<string, string[]>>({});
+  const [agents, setAgents] = useState<Delegation[]>([]);
+  const [perms, setPerms] = useState<Record<string, string>>({});
   const [err, setErr] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [busy, setBusy] = useState(false);
+
+  const loadDelegations = (r: {
+    delegations?: Delegation[];
+    delegation_choices?: Delegation[];
+    delegation_permissions?: Record<string, string>;
+  }) => {
+    const have = r.delegations ?? [];
+    const byId = new Map<string, Delegation>();
+    [...(r.delegation_choices ?? []), ...have].forEach((d) =>
+      byId.set(d.agent_user_id, d),
+    );
+    setAgents([...byId.values()]);
+    setGrants(Object.fromEntries(have.map((d) => [d.agent_user_id, d.permissions])));
+    setPerms(r.delegation_permissions ?? {});
+  };
 
   useEffect(() => {
     api
@@ -25,6 +43,7 @@ export default function EmailIntakeSettings() {
         setTriggers(r.triggers ?? []);
         setHandoff((r.handoff_targets ?? []).map((t) => t.agent_user_id));
         setChoices(r.handoff_choices ?? []);
+        loadDelegations(r);
         setLoaded(true);
       })
       .catch((e) => setErr(e.message));
@@ -41,10 +60,14 @@ export default function EmailIntakeSettings() {
           triggers.map((t) => [t.binding_id, t.opted_in]),
         ),
         handoff_targets: handoff,
+        delegations: Object.fromEntries(
+          agents.map((a) => [a.agent_user_id, grants[a.agent_user_id] ?? []]),
+        ),
       });
       setTriggers(r.triggers ?? []);
       setHandoff((r.handoff_targets ?? []).map((t) => t.agent_user_id));
       setChoices(r.handoff_choices ?? []);
+      loadDelegations(r);
       setSaved(true);
     } catch (e) {
       setErr((e as Error).message);
@@ -90,7 +113,7 @@ export default function EmailIntakeSettings() {
         </p>
       )}
 
-      {triggers.length > 0 && (
+      {(triggers.length > 0 || agents.length > 0) && (
         <form onSubmit={save} className="stack-form" style={{ maxWidth: '32rem' }}>
           {triggers.map((t) => (
             <label className="switch" key={t.binding_id}>
@@ -140,6 +163,42 @@ export default function EmailIntakeSettings() {
               <span>Allow mail to be routed to {c.name}</span>
             </label>
           ))}
+          <h2>Acting for you</h2>
+          <p className="page-sub">
+            You can let an agent work as you on your mailbox. “Read” lets it
+            search and read your mail for context. “Send” lets it send from your
+            mailbox, but every message waits for your approval on a card and
+            nobody else can approve it. Take a permission back at any time.
+          </p>
+          {agents.length === 0 && (
+            <p className="page-sub">No agent is available.</p>
+          )}
+          {agents.map((a) =>
+            Object.keys(perms)
+              .sort()
+              .map((p) => (
+                <label className="switch" key={a.agent_user_id + p}>
+                  <input
+                    type="checkbox"
+                    checked={(grants[a.agent_user_id] ?? []).includes(p)}
+                    onChange={(e) => {
+                      const cur = grants[a.agent_user_id] ?? [];
+                      setGrants({
+                        ...grants,
+                        [a.agent_user_id]: e.target.checked
+                          ? [...cur, p]
+                          : cur.filter((x) => x !== p),
+                      });
+                    }}
+                  />
+                  <span className="switch-track" aria-hidden="true" />
+                  <span>
+                    Let {a.name} {perms[p]}
+                    {!a.live && ' (agent is off: does nothing now)'}
+                  </span>
+                </label>
+              )),
+          )}
           <div className="drawer-actions">
             <button className="btn" type="submit" disabled={busy}>
               {busy ? 'Saving…' : 'Save'}

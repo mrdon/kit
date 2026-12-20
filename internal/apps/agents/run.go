@@ -324,6 +324,14 @@ func (a *AgentsApp) buildRunInput(ctx context.Context, rc *runCtx, modelID strin
 	if err != nil {
 		return agent.RunInput{}, err
 	}
+	policy, delegated, err := a.subjectToolGuard(ctx, rc, policy)
+	if err != nil {
+		return agent.RunInput{}, err
+	}
+	gateRole := gateRoles(roleName)
+	if delegated {
+		gateRole = nil // a delegated run's cards go to the person alone
+	}
 	reply := cfg.replyTarget(rc.task)
 	userText, err := a.runUserText(ctx, rc, roleName)
 	if err != nil {
@@ -345,7 +353,7 @@ func (a *AgentsApp) buildRunInput(ctx context.Context, rc *runCtx, modelID strin
 			Policy:         policy,
 			// Approval cards go to the team that owns the task, and a
 			// Skip has to wake this run just as an Approve does.
-			GateRoleScopes:   gateRoles(roleName),
+			GateRoleScopes:   gateRole,
 			GateResumeOnSkip: true,
 			// The subject, when the run has one, is what opens the
 			// agent's memory about that person.

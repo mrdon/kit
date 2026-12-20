@@ -24,6 +24,7 @@ import (
 	"github.com/mrdon/kit/internal/apps/task"
 	"github.com/mrdon/kit/internal/auth"
 	"github.com/mrdon/kit/internal/crypto"
+	"github.com/mrdon/kit/internal/delegations"
 	"github.com/mrdon/kit/internal/models"
 	"github.com/mrdon/kit/internal/scheduler"
 	"github.com/mrdon/kit/internal/services"
@@ -108,6 +109,7 @@ func (a *AgentsApp) Init(pool *pgxpool.Pool) {
 		CodeWake:    a.svc.codeWake,
 	}
 	services.AgentRequesterCheck = a.svc.checkRequesterAdmin
+	delegations.OnRevoked = onDelegationRevoked
 	cards.SetAgentAnswerHook(a.svc.onCardAnswered)
 	agenthooks.SetTaskOfJob(a.svc.taskOfJob)
 	services.OnAgentRolesChanged = a.svc.onRolesChanged

@@ -150,6 +150,17 @@ export interface EmailIntake {
   triggers: EmailTrigger[];
   handoff_targets: HandoffTarget[];
   handoff_choices: HandoffTarget[];
+  delegations: Delegation[];
+  delegation_choices: Delegation[];
+  delegation_permissions: Record<string, string>;
+}
+
+// What this person has let one agent do with their mailbox.
+export interface Delegation {
+  agent_user_id: string;
+  name: string;
+  permissions: string[];
+  live: boolean;
 }
 
 // An agent this person's mail may be routed to.
@@ -171,6 +182,8 @@ export interface EmailIntakeBody {
   triggers: Record<string, boolean>;
   // The whole handoff list, as agent ids. Left out, it is not changed.
   handoff_targets?: string[];
+  // Agent id to the permissions now given it. Agents left out are not changed.
+  delegations?: Record<string, string[]>;
 }
 
 export interface TaskFilters {
