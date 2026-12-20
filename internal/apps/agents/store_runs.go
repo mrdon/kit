@@ -269,7 +269,11 @@ func endRun(ctx context.Context, q querier, tenantID, runID uuid.UUID, status, s
 	if err != nil {
 		return false, fmt.Errorf("ending agent run: %w", err)
 	}
-	return tag.RowsAffected() > 0, nil
+	ended := tag.RowsAffected() > 0
+	if ended && onRunEnded != nil {
+		onRunEnded(ctx, tenantID, runID, status)
+	}
+	return ended, nil
 }
 
 // requestWake records on a live run that something happened on its task

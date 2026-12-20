@@ -29,6 +29,9 @@ type AgentTask struct {
 	// RoleName is the role that owns the task. The agent must have been
 	// given that role, exactly as it must for a person to assign it one.
 	RoleName string
+	// RoleID names the role by id instead, for a caller that holds it
+	// already (a trigger binding). It wins over RoleName.
+	RoleID uuid.UUID
 
 	Title       string
 	Description string
@@ -46,6 +49,10 @@ type AgentTask struct {
 	// This is the only place a task's subject is ever set, and it is
 	// reachable from Go only: no tool or MCP call carries one.
 	Subject *uuid.UUID
+
+	// BindingID is the trigger binding that is opening the task, kept on
+	// it so the end of a run reaches the binding's kind (Settled).
+	BindingID *uuid.UUID
 }
 
 // AgentTaskResult says what OpenForAgent did.
@@ -70,13 +77,17 @@ func (s *TaskService) OpenForAgent(ctx context.Context, in AgentTask) (AgentTask
 	if strings.TrimSpace(in.DedupKey) == "" {
 		return AgentTaskResult{}, errors.New("a code trigger needs a dedup key")
 	}
-	if strings.TrimSpace(in.Title) == "" || strings.TrimSpace(in.RoleName) == "" {
+	if strings.TrimSpace(in.Title) == "" || (strings.TrimSpace(in.RoleName) == "" && in.RoleID == uuid.Nil) {
 		return AgentTaskResult{}, errors.New("a code trigger needs a title and a role")
 	}
 	if OnAgentWork.CheckCode == nil || OnAgentWork.CodeWake == nil {
 		return AgentTaskResult{Skipped: "agents are not available"}, nil
 	}
-	roleID, err := services.ResolveRoleID(ctx, s.pool, in.TenantID, in.RoleName)
+	roleID := in.RoleID
+	var err error
+	if roleID == uuid.Nil {
+		roleID, err = services.ResolveRoleID(ctx, s.pool, in.TenantID, in.RoleName)
+	}
 	if errors.Is(err, services.ErrNotFound) {
 		return AgentTaskResult{Skipped: fmt.Sprintf("there is no %q role", in.RoleName)}, nil
 	}
@@ -100,6 +111,7 @@ func (s *TaskService) OpenForAgent(ctx context.Context, in AgentTask) (AgentTask
 		return AgentTaskResult{}, err
 	}
 	t.OnBehalfOf = in.Subject
+	t.TriggerBindingID = in.BindingID
 	existed, err := createTask(ctx, s.pool, t)
 	if err != nil {
 		return AgentTaskResult{}, fmt.Errorf("creating task: %w", err)

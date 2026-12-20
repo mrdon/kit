@@ -310,6 +310,9 @@ func (s *AgentService) GrantTool(ctx context.Context, c *services.Caller, ref, t
 	if !isGrantable(tool) {
 		return nil, fmt.Errorf("%q: %w", tool, ErrToolUnknown)
 	}
+	if err := s.checkGrantAgainstBindings(ctx, c.TenantID, a.UserID, tool); err != nil {
+		return nil, err
+	}
 	if err := grantTool(ctx, s.pool, c.TenantID, a.UserID, tool, c.UserID); err != nil {
 		return nil, err
 	}

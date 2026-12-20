@@ -238,6 +238,9 @@ func (a *AgentsApp) preflight(ctx context.Context, rc *runCtx) (stop bool, err e
 	case rc.agent.DeletedAt != nil || !rc.agent.Enabled:
 		return true, a.failRun(ctx, rc, rc.agent.Name+" was disabled before it could run")
 	}
+	if stop, err := a.untrustedStart(ctx, rc); stop || err != nil {
+		return true, err
+	}
 	return a.overBudgetAtStart(ctx, rc)
 }
 
@@ -331,6 +334,9 @@ func (a *AgentsApp) buildRunInput(ctx context.Context, rc *runCtx, modelID strin
 // settle records how a stretch ended. interrupted is true when the
 // scheduler's context was cancelled under the run.
 func (a *AgentsApp) settle(ctx context.Context, rc *runCtx, res agent.RunResult, runErr error, interrupted bool) error {
+	if interrupted || isInfraError(runErr) {
+		ctx = markInfra(ctx) // the trigger's Settled hook is told it was not the work's fault
+	}
 	// finish_task_run (or the task being closed under it) may already have
 	// ended the run; then there is nothing left to record.
 	current, err := getRun(ctx, a.pool, rc.tenant.ID, rc.run.ID)
@@ -405,4 +411,17 @@ func (a *AgentsApp) endWithNote(ctx context.Context, rc *runCtx, status, summary
 	// way out.
 	_, err := a.svc.endWithNoteQuiet(ctx, rc.run, status, summary, errText, note, reason)
 	return err
+}
+
+// untrustedStart fails a run on a task whose trigger reads untrusted
+// input when its agent now holds a tool that leaves Kit.
+func (a *AgentsApp) untrustedStart(ctx context.Context, rc *runCtx) (bool, error) {
+	if rc.task == nil {
+		return false, nil
+	}
+	why, err := a.svc.untrustedAtRunStart(ctx, rc.tenant.ID, rc.agent.UserID, rc.task.TriggerBindingID)
+	if err != nil || why == "" {
+		return false, err
+	}
+	return true, a.failRun(ctx, rc, why)
 }

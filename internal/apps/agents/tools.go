@@ -124,6 +124,8 @@ func (s *AgentService) callTool(ctx context.Context, c *services.Caller, name st
 		return s.toolGetRun(ctx, c, args)
 	case toolScheduleAgent, toolUpdateSchedule, toolListSchedules:
 		return s.scheduleTool(ctx, c, name, args)
+	case toolListTriggerKinds, toolCreateBinding, toolUpdateBinding, toolDeleteBinding, toolListBindings, toolSetOptin:
+		return s.triggerTool(ctx, c, name, args)
 	case toolAddBuiltin:
 		return s.toolAddBuiltin(ctx, c, args)
 	case toolHandoff:
@@ -366,6 +368,8 @@ func toolError(err error) string {
 	switch {
 	case errors.Is(err, services.ErrForbidden):
 		return "Only admins can manage agents."
+	case errors.Is(err, ErrBindingForbidden):
+		return ErrBindingForbidden.Error() + "."
 	case errors.Is(err, models.ErrJobNotFound):
 		return ErrScheduleNotFound.Error()
 	case errors.Is(err, ErrAgentNotFound):

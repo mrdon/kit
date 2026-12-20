@@ -27,6 +27,9 @@ func registerAgentTools(ctx context.Context, r *tools.Registry, caller *services
 		if isFinish && (caller == nil || !caller.AgentUser) {
 			continue
 		}
+		if isTriggerTool(meta.Name) && caller != nil && caller.AgentUser {
+			continue // an agent does not wire its own triggers
+		}
 		if readsRuns(meta.Name) && caller != nil && caller.AgentUser {
 			continue // an agent does not read runs, its own or anyone's
 		}

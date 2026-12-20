@@ -1,0 +1,173 @@
+package agenthooks
+
+// Trigger kinds: how an app or integration says "there is work" without
+// importing the agents app. A kind is registered from the app's Init; a
+// person connects it to an agent with a binding (data, in the agents app).
+// The agents app runs each poll kind on the scheduler and opens tasks
+// through the Open function it hands to Poll.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"sort"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+// DefaultPollCron is how often a poll kind runs unless it says otherwise.
+const DefaultPollCron = "*/15 * * * *"
+
+// TriggerKind is a registered kind of trigger.
+type TriggerKind struct {
+	// Name is the stable identity, "<app>.<what>" ("email.new_mail").
+	Name        string
+	Description string
+	// Settings is a JSON schema for a binding's settings, shown to
+	// whoever creates one. Validate, when set, enforces what a schema
+	// can't.
+	Settings json.RawMessage
+	Validate func(settings json.RawMessage) error
+
+	// UntrustedInput: what the kind opens tasks from is text anyone can
+	// write (mail). Such a kind refuses to bind to an agent that holds any
+	// tool that leaves Kit.
+	UntrustedInput bool
+	// SetsSubject: the kind may put a person on the tasks it opens as
+	// their subject. No other kind can.
+	SetsSubject bool
+	// Personal: the kind reads a person's own data, so it fires for a
+	// person only if they opted in to the binding.
+	Personal bool
+
+	// PollCron overrides DefaultPollCron.
+	PollCron string
+	// Poll looks for work for one binding and opens tasks with in.Open.
+	// Kinds with no Poll (a schedule) fire some other way.
+	Poll func(ctx context.Context, in PollInput) error
+	// Payload, when set, builds the data a run on one of the kind's tasks
+	// starts from. The task itself holds only ids.
+	Payload func(ctx context.Context, b Binding, t TaskRef) (string, error)
+	// Settled, when set, is told how every run on one of the kind's tasks
+	// ended, however it ended.
+	Settled func(ctx context.Context, b Binding, t TaskRef, out Outcome)
+}
+
+// Binding is one connection of a kind to an agent.
+type Binding struct {
+	ID          uuid.UUID
+	TenantID    uuid.UUID
+	Kind        string
+	AgentUserID uuid.UUID
+	RoleID      uuid.UUID
+	Settings    json.RawMessage
+}
+
+// TaskRef names a task a binding opened.
+type TaskRef struct {
+	ID      uuid.UUID
+	Title   string
+	Subject *uuid.UUID
+}
+
+// PollInput is what one poll of one binding gets.
+type PollInput struct {
+	Binding Binding
+	// People are the people who opted in to the binding. Always nil for a
+	// kind that is not Personal.
+	People []uuid.UUID
+	// Open opens one task for the binding's agent in its role.
+	Open func(ctx context.Context, spec TaskSpec) (Opened, error)
+}
+
+// TaskSpec is a task a poll opens. DedupKey is required: it matches
+// across every status, so a finished task is not opened again.
+type TaskSpec struct {
+	Title       string
+	Description string
+	Priority    string
+	DueDate     *time.Time
+	DedupKey    string
+	// Subject is the person the task is about. Refused unless the kind
+	// SetsSubject, and, for a Personal kind, unless they opted in.
+	Subject *uuid.UUID
+}
+
+// Opened says what Open did. Skipped is why nothing was opened (the agent
+// cannot take it); it is not an error.
+type Opened struct {
+	TaskID  uuid.UUID
+	Existed bool
+	Skipped string
+}
+
+var (
+	// ErrKindRegistered is returned when a name is taken.
+	ErrKindRegistered = errors.New("trigger kind already registered")
+	kinds             = map[string]TriggerKind{}
+	kindListeners     []func(TriggerKind)
+)
+
+// RegisterTriggerKind adds a kind. A name registers once; a second
+// registration of it is an error, so two apps can't collide silently.
+func RegisterTriggerKind(k TriggerKind) error {
+	if k.Name == "" {
+		return errors.New("a trigger kind needs a name")
+	}
+	mu.Lock()
+	if _, ok := kinds[k.Name]; ok {
+		mu.Unlock()
+		return ErrKindRegistered
+	}
+	kinds[k.Name] = k
+	ls := append([]func(TriggerKind){}, kindListeners...)
+	mu.Unlock()
+	for _, l := range ls {
+		l(k)
+	}
+	return nil
+}
+
+// UnregisterTriggerKind removes a kind. Tests only.
+func UnregisterTriggerKind(name string) {
+	mu.Lock()
+	defer mu.Unlock()
+	delete(kinds, name)
+}
+
+// TriggerKindByName finds a registered kind.
+func TriggerKindByName(name string) (TriggerKind, bool) {
+	mu.RLock()
+	defer mu.RUnlock()
+	k, ok := kinds[name]
+	return k, ok
+}
+
+// TriggerKinds lists the registered kinds by name.
+func TriggerKinds() []TriggerKind {
+	mu.RLock()
+	defer mu.RUnlock()
+	out := make([]TriggerKind, 0, len(kinds))
+	for _, k := range kinds {
+		out = append(out, k)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+// OnTriggerKind calls f for every kind registered now and later. The
+// agents app uses it to put each poll kind on the scheduler, whichever
+// app's Init ran first.
+func OnTriggerKind(f func(TriggerKind)) {
+	mu.Lock()
+	kindListeners = append(kindListeners, f)
+	existing := make([]TriggerKind, 0, len(kinds))
+	for _, k := range kinds {
+		existing = append(existing, k)
+	}
+	mu.Unlock()
+	for _, k := range existing {
+		f(k)
+	}
+}

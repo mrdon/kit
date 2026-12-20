@@ -108,6 +108,8 @@ func (a *AgentsApp) Init(pool *pgxpool.Pool) {
 	services.OnAgentRolesChanged = a.svc.onRolesChanged
 	scheduler.RegisterJobRunner(&runner{app: a})
 	scheduler.RegisterJobRunner(&cronRunner{app: a})
+	onRunEnded = a.svc.settleRun
+	a.registerTriggerKinds()
 	a.registerSchedule()
 	a.registerDigest()
 }

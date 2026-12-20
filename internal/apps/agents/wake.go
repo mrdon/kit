@@ -195,6 +195,7 @@ func (s *AgentService) Enqueue(ctx context.Context, agentID uuid.UUID, t *task.T
 	case why != nil:
 		s.noteAndBlock(ctx, t.TenantID, agentID, t.ID, why.note, "Agent run refused: "+why.status)
 		s.reflectOutcomeDetached(ctx, t.TenantID, t.ID)
+		s.settleRun(ctx, t.TenantID, run.ID, run.Status) // refused: it never queued, so never ended
 	case run != nil && s.kicker != nil:
 		s.kicker.Kick()
 	}
