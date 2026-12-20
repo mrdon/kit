@@ -516,6 +516,62 @@ mailbox owner with all their tools, for up to 25 users in one job. As an agent:
     corrections, stale memories) and `get_config_history`.
   - A built-in `kit-review` skill: the procedure and the levers.
 
+As built (P6):
+
+- **Console.** `internal/apps/agents/web.go`, `web_runs.go`, `web_types.go`; pages in
+  `web/console/src/pages/Agents.tsx` and `pages/agents/`. Every handler calls the
+  `AgentService` method the matching tool calls. All routes are `console.AdminJSON`
+  except `GET agent-runs` and `GET agent-runs/{id}`, which are `console.JSON`: the
+  service decides what a caller sees, as `list_agent_runs` and `get_agent_run` do. The
+  form saves through `SaveConfig` (`config_edit.go`): every part is checked before any
+  is written, the parts are applied with the per-part methods the tools use, and the
+  whole save is one version.
+- **A subject run's summary is withheld too**, not only its transcript
+  (`hideFromOthers` in `runs_read.go`): the summary is the model's account of what it
+  read. Admins get status, cost, tokens and the error. This differs from P5, where an
+  admin saw the summary.
+- **Versions.** `agent_config_versions` holds a full JSON snapshot per version
+  (`services.AgentConfig`: profile, roles, tools, schedules) rather than charter and
+  tools columns, so a diff and a restore need nothing else. A version is written
+  after the change, by the service method that made it (`recordVersion`), and only if
+  the snapshot differs from the latest one; composite operations run their parts in a
+  batch context and write once. Role changes made on the roles page reach it through
+  `services.OnAgentRolesChanged`. Existing agents get a version 1 from the migration.
+  The version in force for a run is derived by time (`versionInForceSQL`), so the run
+  path writes nothing.
+- **Restore** (`AgentService.Restore`) is an edit: the same checks, one new version
+  with `restored_from`. It does not restore `enabled` or a schedule's paused state,
+  and a schedule it re-creates is paused: those two switches start work, and undoing
+  a charter should not also start mail triage.
+- **Signals** are derived, not written on the run path. `CollectSignals`
+  (`signals_collect.go`) fills `agent_signals` from the run row, the transcript (tool
+  results that begin `Error: `, by tool name, never their text), the cards the run
+  filed (`app_card_decisions.origin_session_id` / `origin_job_id`), and the task's
+  event log. It is idempotent (unique on run, kind, source) and runs hourly, before
+  the prune (which deletes the transcripts and jobs it reads) and before any read.
+  "Draft edited" is `app_card_decisions.revised_at`, stamped by
+  `revise_decision_option`: the only edit Kit can know about. A draft's outcome is
+  read from the chosen option's id or label (approve/decline words), since a draft's
+  options are free text; anything else is "answered". A subject run's signals carry
+  no detail text. The doc's "edited (with the diff)" and "stale memories" are not
+  built. Kept-file reads are not an input (the sandbox branch is not merged).
+- **Review digest.** `agents.review_digest` (`digest.go`), a scheduled task,
+  `LLMBound`, Mondays. One Sonnet call per enabled agent with at least 3 finished
+  runs since its last digest; the answer is a `propose_changes` tool call, checked in
+  code: at most 3 proposals, and `field`/`value` are kept only for six fields a review
+  may touch (`charter_append`, the three limits, `model`, `revoke_tool`) with a value
+  that field can take. One briefing card for the admin role, with console links that
+  open the form prefilled (`?review=&proposal=`). It writes `agent_review_digests`
+  and nothing else. The prompt carries setup, counts and quoted notes inside a
+  per-call random fence; subject runs contribute counts only.
+- **Tools** (both surfaces, admin): `get_agent_signals` (the doc's
+  `get_review_digest`), `get_config_history`, `restore_agent_config`,
+  `get_agent_review`; `note` on the editing tools; `task_id` on `list_agent_runs`.
+- **Built-in switches.** `agenthooks.Builtin` gained `Status`, `Switch` and
+  `Schedule`; `agent_profiles.builtin_kind` records which built-in an agent is. The
+  Copywriter's switch is the events tool's own code; Inbox Triage's is its schedule.
+- **`kit-review`** is an admin-only built-in skill.
+
 ## Later (cut from the first build)
 
 - Sandbox, kept files and scripts: their own track, `docs/agent-sandbox.md`.
@@ -604,6 +660,11 @@ As built (P5), and where it differs from the list above:
 - Anthropic 429 retry (`httptest`); key validator; ctx key overrides global; `Stamp`
   cache invalidation.
 - Pruner keeps waiting runs.
+- P6 (`internal/apps/agents/`): `console_test.go` (admin end to end, non-admins,
+  another tenant's ids, a subject run's transcript, built-in switches),
+  `versions_test.go` (one version per edit path, restore), `signals_test.go` (a
+  scripted scenario), `digest_test.go` (card, proposals, no change, no subject data,
+  tenant key), `review_skill_test.go`.
 
 ## Docs to update when building
 
