@@ -109,11 +109,12 @@ func buildAllTools(pool *pgxpool.Pool, svc *services.Services, a *agent.Agent, e
 		{services.RuleTools, wrap(ruleMCPHandler)},
 		{services.MemoryTools, wrap(memoryMCPHandler)},
 		{services.RoleTools, wrap(roleMCPHandler)},
-		{services.JobTools, jobMCPHandler},
+		{services.JobTools, withScriptJobs(jobMCPHandler)},
 		{services.TenantTools, wrap(tenantMCPHandler)},
 		{services.UserTools, wrap(userMCPHandler)},
 		{services.SessionTools, wrap(sessionMCPHandler)},
 		{services.FileTools, wrap(fileMCPHandler)},
+		{services.ScriptTools, wrap(scriptMCPHandler)},
 	}
 
 	var out []mcpserver.ServerTool
@@ -129,13 +130,8 @@ func buildAllTools(pool *pgxpool.Pool, svc *services.Services, a *agent.Agent, e
 			})
 		}
 	}
-	// purge_kept_file is gated on every call: see alwaysGatedMCP.
-	purge := services.PurgeFileTool
-	purgeSchema, _ := json.Marshal(purge.Schema)
-	out = append(out, mcpserver.ServerTool{
-		Tool:    mcp.NewToolWithRawSchema(purge.Name, purge.Description, purgeSchema),
-		Handler: alwaysGatedMCP(purge.Name, purge.AdminOnly, tools.GateCardPreview{Title: "Purge a kept file for good?"}),
-	})
+	// purge_kept_file and approve_script are gated on every call.
+	out = append(out, purgeFileServerTool(), approveScriptServerTool(svc))
 	// App-contributed tools already have their own schemas; inject + wrap
 	// them too so require_approval works consistently across surfaces. The
 	// appName threads per-tenant enablement gating into each handler.
@@ -150,6 +146,16 @@ func buildAllTools(pool *pgxpool.Pool, svc *services.Services, a *agent.Agent, e
 	out = append(out, wrapAppTool(buildGetJobStatusTool(pool, svc), ""))
 
 	return out, appByTool
+}
+
+// purgeFileServerTool registers purge_kept_file: see alwaysGatedMCP.
+func purgeFileServerTool() mcpserver.ServerTool {
+	purge := services.PurgeFileTool
+	schema, _ := json.Marshal(purge.Schema)
+	return mcpserver.ServerTool{
+		Tool:    mcp.NewToolWithRawSchema(purge.Name, purge.Description, schema),
+		Handler: alwaysGatedMCP(purge.Name, purge.AdminOnly, tools.GateCardPreview{Title: "Purge a kept file for good?"}),
+	}
 }
 
 // wrapAppTool re-marshals the tool's already-registered schema with the
@@ -214,7 +220,7 @@ func collectToolVisibility() (adminOnly map[string]bool, roleGated map[string][]
 		services.SkillTools, services.RuleTools, services.MemoryTools,
 		services.RoleTools, services.JobTools, services.TenantTools,
 		services.UserTools, services.SessionTools, services.FileTools,
-		{services.PurgeFileTool},
+		services.ScriptTools, {services.PurgeFileTool}, {services.ApproveScriptTool},
 	}
 	record := func(m services.ToolMeta) {
 		if m.AdminOnly {

@@ -132,6 +132,7 @@ type Services struct {
 	Users           *UserService
 	Sessions        *SessionService
 	Files           *FileService
+	Scripts         *ScriptService
 	WidgetTokens    *WidgetTokenService
 	WidgetAnalytics *WidgetAnalyticsService
 	Enc             *crypto.Encryptor
@@ -143,6 +144,7 @@ type Services struct {
 // pass nil to disable Slack team.info-backed features like
 // TenantService.EnsureSlackDomain.
 func New(pool *pgxpool.Pool, enc *crypto.Encryptor, baseURL string, teamInfo SlackTeamInfoFetcher) *Services {
+	files := NewFileService(pool)
 	return &Services{
 		Skills:          NewSkillService(pool),
 		Rules:           &RuleService{pool: pool},
@@ -152,7 +154,8 @@ func New(pool *pgxpool.Pool, enc *crypto.Encryptor, baseURL string, teamInfo Sla
 		Tenants:         &TenantService{pool: pool, enc: enc, teamInfo: teamInfo},
 		Users:           &UserService{pool: pool},
 		Sessions:        &SessionService{pool: pool},
-		Files:           NewFileService(pool),
+		Files:           files,
+		Scripts:         NewScriptService(pool, files),
 		WidgetTokens:    NewWidgetTokenService(pool, baseURL),
 		WidgetAnalytics: NewWidgetAnalyticsService(pool),
 		Enc:             enc,

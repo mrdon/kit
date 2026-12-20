@@ -64,12 +64,18 @@ func jobHandler(name string, r *Registry) HandlerFunc {
 	switch name {
 	case "create_job":
 		return func(ec *ExecContext, input json.RawMessage) (string, error) {
+			if out, handled, err := scriptJobCall(ec, name, input); handled || err != nil {
+				return out, err
+			}
 			return handleCreateTask(ec, input, r)
 		}
 	case "list_jobs":
 		return handleListTasks
 	case "update_job":
 		return func(ec *ExecContext, input json.RawMessage) (string, error) {
+			if out, handled, err := scriptJobCall(ec, name, input); handled || err != nil {
+				return out, err
+			}
 			return handleUpdateTask(ec, input, r)
 		}
 	default:
