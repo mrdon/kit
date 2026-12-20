@@ -79,6 +79,7 @@ func (a *App) Init(pool *pgxpool.Pool) {
 	a.svc = &Service{pool: pool}
 	a.installSyncHook()
 	a.registerScheduledTasks()
+	registerPromoTrigger()
 }
 
 // Configure wires the console session signer, the encryptor, the Redis client

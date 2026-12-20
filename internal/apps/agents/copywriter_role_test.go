@@ -1,9 +1,6 @@
 package agents
 
-import (
-	"strings"
-	"testing"
-)
+import "testing"
 
 // The role whose people approve promo drafts is held by id. Held by name,
 // a renamed role left the setting pointing at nothing: no drafts, and no
@@ -13,20 +10,20 @@ func TestCopywriter_KeepsWorkingWhenItsRoleIsRenamed(t *testing.T) {
 	p.event("Trivia Night")
 	p.copywriter()
 
-	var roleID, stored any
+	var stored, roleID any
 	if err := p.pool.QueryRow(p.ctx, `
-		SELECT c.role_id, r.id FROM app_event_promo_copywriter c
-		JOIN roles r ON r.tenant_id = c.tenant_id AND r.name = $2
-		WHERE c.tenant_id = $1`, p.tenant.ID, roleMarketing).Scan(&stored, &roleID); err != nil || stored == nil || stored != roleID {
-		t.Fatalf("the setting should hold the role's id: stored %v, role %v (%v)", stored, roleID, err)
+		SELECT b.role_id, r.id FROM trigger_bindings b
+		JOIN roles r ON r.tenant_id = b.tenant_id AND r.name = $2
+		WHERE b.tenant_id = $1 AND b.kind = 'events.promo_due'`, p.tenant.ID, roleMarketing).Scan(&stored, &roleID); err != nil || stored == nil || stored != roleID {
+		t.Fatalf("the binding should hold the role's id: stored %v, role %v (%v)", stored, roleID, err)
 	}
 	if _, err := p.pool.Exec(p.ctx, `UPDATE roles SET name = 'promotions' WHERE tenant_id = $1 AND name = $2`,
 		p.tenant.ID, roleMarketing); err != nil {
 		t.Fatal(err)
 	}
-	out, isErr := p.appMCP("events", p.admin, "events_promo_copywriter", map[string]any{})
-	if isErr || !strings.Contains(out, "approval by the promotions role") {
-		t.Errorf("after the rename the setting reads %q, want it to name the role as it is now", out)
+	bs, _ := p.svc.ListBindings(p.ctx, p.admin, "events.promo_due", "")
+	if len(bs) != 1 || bs[0].RoleName != "promotions" {
+		t.Errorf("after the rename the binding reads %+v, want it to name the role as it is now", bs)
 	}
 	if n := p.sync(); n != 1 {
 		t.Fatalf("after the rename the sync opened %d task(s), want the due item's draft (1)", n)

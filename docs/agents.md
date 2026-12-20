@@ -127,17 +127,18 @@ Turn it on:
 1. `add_builtin_agent` with `kind: copywriter` and `roles` (the team that owns promo,
    say `marketing`). This creates the agent with its charter and tools. It does
    nothing yet.
-2. `events_promo_copywriter` with `agent: Copywriter` and `role: marketing`. From the
-   next sync (twice an hour) each due promo item gets one draft.
+2. `create_trigger_binding` with `kind: events.promo_due`, `agent: Copywriter` and
+   `role: marketing`. From the next poll (twice an hour) each due promo item gets
+   one draft.
 
 On the card, **Approve and mark done** marks the promo item done, in your name.
 **Decline** leaves it due on the promo list for a person to do. The Copywriter does
 not post anything: you copy the approved text to where it goes. One draft is made per
 promo item; a recurring item gets a new one each time it comes due again.
 
-Turn it off: `events_promo_copywriter` with `off: true`. No new drafts are asked for,
-the promo list works exactly as it did before, and cards already filed can still be
-answered. Turn it back on with step 2.
+Turn it off: switch the binding off (`update_trigger_binding` with `enabled: false`) or
+delete it. No new drafts are asked for, the promo list works exactly as it did before,
+and cards already filed can still be answered.
 
 ### Inbox Triage (email intake)
 
@@ -233,7 +234,7 @@ checks apply and the same history is written.
 - A built-in agent has a **switch** at the top of its page: on or off, and what the
   path it replaces is doing right now (for Inbox Triage, whether Kit's own email
   intake is reading the mailboxes or standing down). Flipping it is the same as
-  `events_promo_copywriter` or `schedule_agent` / `update_agent_schedule`.
+  `schedule_agent` / `update_agent_schedule`.
 - **Schedules** adds, edits, pauses and deletes schedules.
 - **Runs** is the history: status, what triggered it, who it was about, cost, tokens
   (hover for cached input), whose Anthropic key paid, how long it took, and its

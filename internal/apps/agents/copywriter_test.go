@@ -5,6 +5,7 @@ package agents
 // for the task's role, and approving the card marks the item done in code.
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/mrdon/kit/internal/anthropic"
+	"github.com/mrdon/kit/internal/apps"
 	"github.com/mrdon/kit/internal/apps/cards"
 	"github.com/mrdon/kit/internal/apps/events"
 	// The Copywriter is granted the poster tools, which exist only in a
@@ -20,6 +22,7 @@ import (
 	_ "github.com/mrdon/kit/internal/apps/posters"
 	"github.com/mrdon/kit/internal/apps/task"
 	"github.com/mrdon/kit/internal/llmkeys/llmkeystest"
+	"github.com/mrdon/kit/internal/services"
 )
 
 // promoWorld is a workspace with published events that each have one
@@ -78,13 +81,14 @@ func (p *promoWorld) item(e *events.Event) *events.PromoItem {
 	return nil
 }
 
+// sync runs the promo trigger's poll and returns how many tasks it opened.
 func (p *promoWorld) sync() int {
 	p.t.Helper()
-	n, err := p.ev.SyncPromoDrafts(p.ctx, p.tenant.ID)
-	if err != nil {
-		p.t.Fatalf("syncing promo drafts: %v", err)
+	before := p.taskCount()
+	if err := p.poll(events.TriggerPromoDue); err != nil {
+		p.t.Fatalf("polling promo drafts: %v", err)
 	}
-	return n
+	return p.taskCount() - before
 }
 
 func (p *promoWorld) taskCount() int {
@@ -97,16 +101,14 @@ func (p *promoWorld) taskCount() int {
 }
 
 // copywriter makes the built-in Copywriter in the marketing role and
-// turns promo drafting on, both through the admin tools.
+// turns promo drafting on by binding the events.promo_due trigger to it.
 func (p *promoWorld) copywriter() *AgentDetail {
 	p.t.Helper()
 	out := p.mustMCP(p.admin, toolAddBuiltin, map[string]any{"kind": events.BuiltinCopywriter, "roles": []any{roleMarketing}})
-	if !strings.Contains(out, "events_promo_copywriter") || !strings.Contains(out, "not doing anything yet") {
+	if !strings.Contains(out, events.TriggerPromoDue) || !strings.Contains(out, "not doing anything yet") {
 		p.t.Fatalf("add_builtin_agent should say how to turn it on: %s", out)
 	}
-	if out, isErr := p.appMCP("events", p.admin, "events_promo_copywriter", map[string]any{"agent": "Copywriter", "role": roleMarketing}); isErr || !strings.Contains(out, "now drafts promo copy") {
-		p.t.Fatalf("turning promo drafting on: %s", out)
-	}
+	p.bind(events.TriggerPromoDue, "Copywriter")
 	d, err := p.svc.Get(p.ctx, p.admin, "Copywriter")
 	if err != nil {
 		p.t.Fatalf("loading the Copywriter: %v", err)
@@ -161,25 +163,116 @@ func TestCopywriter_BuiltinIsMadeInOneStepAndOffUntilTurnedOn(t *testing.T) {
 		t.Fatalf("an agent that exists but is not set as the copywriter got %d task(s)", n)
 	}
 
-	// The setting, on both surfaces, admin only, and reversible.
-	set := map[string]any{"agent": "copywriter", "role": roleMarketing}
-	if out, _ := p.appMCP("events", p.maya, "events_promo_copywriter", set); !strings.Contains(out, "Only admins") {
-		t.Errorf("a non-admin changed the copywriter: %s", out)
+	// The tool that used to set it is gone from both surfaces: the binding
+	// decides now, and an agent's binding is made like any other.
+	for _, a := range apps.All() {
+		if a.Name() != "events" {
+			continue
+		}
+		for _, m := range a.ToolMetas() {
+			if m.Name == "events_promo_copywriter" {
+				t.Error("events_promo_copywriter is still declared")
+			}
+		}
+		for _, tool := range a.RegisterMCPTools(p.pool, services.New(p.pool, nil, "", nil)) {
+			if tool.Tool.Name == "events_promo_copywriter" {
+				t.Error("events_promo_copywriter is still an MCP tool")
+			}
+		}
 	}
-	if out, _ := p.appMCP("events", p.admin, "events_promo_copywriter", map[string]any{"agent": "Copywriter", "role": "kitchen"}); !strings.Contains(out, "does not work in") {
-		t.Errorf("a role the agent is not in should be refused: %s", out)
+	if _, err := p.loopTool(p.admin, "events_promo_copywriter", map[string]any{"off": true}); err == nil {
+		t.Error("the agent loop still runs events_promo_copywriter")
 	}
-	if out, err := p.loopTool(p.admin, "events_promo_copywriter", set); err != nil || !strings.Contains(out, "now drafts promo copy") {
-		t.Fatalf("turning it on in the loop: %q, %v", out, err)
+
+	// A binding needs an agent that works in its role; the other kinds'
+	// rules apply, and a person outside the role cannot make one.
+	in := BindingInput{Kind: events.TriggerPromoDue, Agent: ptr("Copywriter"), Role: ptr("kitchen")}
+	if _, err := p.svc.CreateBinding(p.ctx, p.admin, in); err == nil || !strings.Contains(err.Error(), "role") {
+		t.Errorf("a role the agent is not in should be refused: %v", err)
 	}
-	if out, _ := p.appMCP("events", p.admin, "events_promo_copywriter", map[string]any{}); !strings.Contains(out, "drafted by Copywriter") {
-		t.Errorf("the status should name the agent: %s", out)
+	in.Role = ptr(roleMarketing)
+	if _, err := p.svc.CreateBinding(p.ctx, p.omar, in); err == nil {
+		t.Error("someone outside the role made a binding")
 	}
-	if out, _ := p.appMCP("events", p.admin, "events_promo_copywriter", map[string]any{"off": true}); !strings.Contains(out, "is off") {
-		t.Errorf("turning it off: %s", out)
+	b := p.bind(events.TriggerPromoDue, "Copywriter")
+	if n := p.sync(); n != 1 {
+		t.Fatalf("with a binding the poll opened %d task(s), want the one due item", n)
 	}
-	if n := p.sync(); n != 0 || p.taskCount() != 0 {
-		t.Fatalf("turned off again, the sync still opened %d task(s)", n)
+	// Switched off, it opens nothing more; drafts already filed stay.
+	if _, err := p.svc.UpdateBinding(p.ctx, p.admin, b.ID, BindingInput{Enabled: ptr(false)}); err != nil {
+		t.Fatal(err)
+	}
+	p.event("Cask Tapping")
+	if n := p.sync(); n != 0 || p.taskCount() != 1 {
+		t.Fatalf("turned off, the poll opened %d task(s)", n)
+	}
+}
+
+func TestCopywriter_RefusedBindingOpensNothing(t *testing.T) {
+	p := newPromoWorld(t)
+	p.event("Trivia Night")
+	p.copywriter()
+	if _, err := p.svc.Update(p.ctx, p.admin, "Copywriter", UpdateInput{Enabled: ptr(false)}); err != nil {
+		t.Fatalf("disabling the agent: %v", err)
+	}
+	if n := p.sync(); n != 0 || len(p.runs()) != 0 {
+		t.Fatalf("a binding of a disabled agent opened %d task(s) and %d run(s)", n, len(p.runs()))
+	}
+	bs, _ := p.svc.ListBindings(p.ctx, p.admin, events.TriggerPromoDue, "")
+	if len(bs) != 1 || bs[0].Status != bindingRefused || !strings.Contains(bs[0].LastError, "disabled") {
+		t.Errorf("bindings = %+v, want one refused because the agent is disabled", bs)
+	}
+	// Back on, the due item is drafted: nothing was lost while it was refused.
+	if _, err := p.svc.Update(p.ctx, p.admin, "Copywriter", UpdateInput{Enabled: ptr(true)}); err != nil {
+		t.Fatal(err)
+	}
+	if n := p.sync(); n != 1 {
+		t.Errorf("after enabling the agent the poll opened %d task(s), want 1", n)
+	}
+}
+
+func TestCopywriter_ItemWithAnEarlierDraftIsNotAskedForAgain(t *testing.T) {
+	p := newPromoWorld(t)
+	e := p.event("Trivia Night")
+	p.copywriter()
+	// A draft the retired setting opened, under the bare key.
+	item := p.item(e)
+	cw, _ := p.svc.Get(p.ctx, p.admin, "Copywriter")
+	res, err := task.Service().OpenForAgent(p.ctx, task.AgentTask{
+		TenantID: p.tenant.ID, App: "events", AgentUserID: cw.UserID, RoleName: roleMarketing,
+		Title: "Draft earlier", DedupKey: fmt.Sprintf("promo:%s:%s:%s", item.EventID, item.ChannelID, item.StepKey),
+	})
+	if err != nil || res.Skipped != "" {
+		t.Fatalf("opening the earlier draft: %v %q", err, res.Skipped)
+	}
+	if n := p.sync(); n != 0 {
+		t.Errorf("the poll opened %d task(s) for an item that already has a draft", n)
+	}
+}
+
+func TestCopywriter_OldSettingBecomesABinding(t *testing.T) {
+	p := newPromoWorld(t)
+	p.event("Trivia Night")
+	cw := p.agent("Copywriter")
+	var roleID uuid.UUID
+	if err := p.pool.QueryRow(p.ctx, `SELECT id FROM roles WHERE tenant_id = $1 AND name = $2`, p.tenant.ID, roleMarketing).Scan(&roleID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.pool.Exec(p.ctx, `
+		INSERT INTO app_event_promo_copywriter (tenant_id, agent_user_id, role_name, role_id)
+		VALUES ($1, $2, $3, $4)`, p.tenant.ID, cw.UserID, roleMarketing, roleID); err != nil {
+		t.Fatal(err)
+	}
+	// The migration's statement, run again for this tenant.
+	migrated := `INSERT INTO trigger_bindings (tenant_id, id, kind, agent_user_id, role_id, settings, enabled, created_by)
+		SELECT c.tenant_id, gen_random_uuid(), 'events.promo_due', c.agent_user_id, c.role_id, '{}', true, c.set_by
+		FROM app_event_promo_copywriter c WHERE c.role_id IS NOT NULL AND c.tenant_id = $1
+		AND NOT EXISTS (SELECT 1 FROM trigger_bindings b WHERE b.tenant_id = c.tenant_id AND b.kind = 'events.promo_due')`
+	if _, err := p.pool.Exec(p.ctx, migrated, p.tenant.ID); err != nil {
+		t.Fatal(err)
+	}
+	if n := p.sync(); n != 1 {
+		t.Errorf("the migrated setting drafted %d item(s), want 1", n)
 	}
 }
 

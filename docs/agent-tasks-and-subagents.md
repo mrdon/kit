@@ -152,18 +152,34 @@ Every 15 minutes, for each binding and each opted-in person:
   (`set_trigger_optin` is the same switch). The Inbox Triage built-in remains
   as a ready-made agent (charter and tools) to bind.
 
-**`events.promo_due`** (events app). The events sync opens a task for the
-binding's role when a promo item comes due, one per item, with the dedup key
-`promo:<event>:<channel>:<step>`. Replaces the `events_promo_copywriter` trigger
-tool.
+**`events.promo_due`** (events app). A poll kind (twice an hour). It opens one
+task per promo item that comes due, for the binding's agent in its role, with
+the dedup key `promo:<event>:<channel>:<step>` (a cadence step adds the time it
+was last done, as before; the binding namespace is added by the trigger code).
+At most ten per poll. Drafting is unchanged: same task text, same card, and
+approving it marks the item done in code. It replaces the `events_promo_copywriter`
+tool, the `events.promo_drafts` scheduled task and the setting that chose the
+agent: the binding decides now. Migration 148 turns an existing setting into a
+binding, and an item that already has a task under the old bare key is not
+asked for again. `app_event_promo_copywriter` stays, unused.
 
-**`schedule`** (scheduler). Each binding is a `jobs` row of a new job type
-holding a cron expression, a task template (title with `{month}`-style period
-placeholders, description, priority) and a due offset. Each firing calls
-`OpenForAgent` with the period in the dedup key, so a re-fire never makes a
-duplicate. This reuses the scheduler's run history and `last_error`. It is how
-sales tax and month-end work. It does not wait for the last period's task to
-close. The LLM `create_job` jobs stay as they are.
+**`schedule`** (`agents/schedkind`, wired by the agents app). Not polled: each
+binding is a `jobs` row of job type `trigger_schedule` (function lane, no model
+call), made, rescheduled and paused or deleted in the same transaction as the
+binding (`TriggerKind.Saved` / `Removed`). Settings: `cron` (the workspace's
+timezone, as other jobs), `title` and `description` with `{year}`, `{month}`,
+`{month_name}`, `{quarter}` and `{date}` (the title must hold one, unknown ones
+are refused), `priority`, and `due_days` (days after the day it opens). Each
+firing calls `OpenForAgent` through the same Open as a poll, so the refusal
+check, the role and the binding tag apply. The dedup key is `schedule:` plus the
+filled-in title, so a re-fire never makes a duplicate, and a different period
+never collides. The period comes from the scheduled instant, not from when the
+job ran: after downtime the runner makes up each missed instant in order (up to
+62), so a late fire still names the right month, and a month cannot be made twice.
+A resumed or edited binding starts from its next fire; fires missed while it was
+off are not made up. A refused binding (agent off, not in the role) skips that
+instant and shows why. It does not wait for the last period's task to close.
+The LLM `create_job` jobs stay as they are.
 
 ## 4. Routing to another agent
 

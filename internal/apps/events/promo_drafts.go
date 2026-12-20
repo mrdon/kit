@@ -1,7 +1,7 @@
 package events
 
-// Promo drafts: one task per due promo item for the workspace's
-// copywriter, and what happens when the card it drafts is answered.
+// Promo drafts: one task per due promo item for the agent a trigger
+// binding names, and what happens when the card it drafts is answered.
 
 import (
 	"context"
@@ -13,9 +13,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/mrdon/kit/internal/apps"
 	"github.com/mrdon/kit/internal/apps/agents/agenthooks"
-	"github.com/mrdon/kit/internal/apps/task"
-	"github.com/mrdon/kit/internal/models"
 )
 
 // The two choices on every promo draft's card. Fixed here, in code: a
@@ -26,7 +25,7 @@ const (
 	promoDecline = "decline"
 )
 
-// maxNewDraftsPerPass keeps the first sync after the copywriter is turned
+// maxNewDraftsPerPass keeps the first poll after the binding is made
 // on from opening a task for a whole backlog at once. The rest follow on
 // later passes, most pressing first (the list is already in that order).
 const maxNewDraftsPerPass = 10
@@ -58,18 +57,37 @@ func wantsDraft(it PromoItem) bool {
 	return it.Manual && it.State == PromoTodo && !it.DueAt.After(timeNow())
 }
 
-// SyncPromoDrafts opens a task for the workspace's copywriter for each
-// due promo item that does not have one. It returns how many it opened.
-// With no copywriter set, or one that cannot take the work (deleted,
-// disabled, no longer in the role), it does nothing.
-func (s *Service) SyncPromoDrafts(ctx context.Context, tenantID uuid.UUID) (int, error) {
-	cw, ok, err := getCopywriter(ctx, s.pool, tenantID)
-	if err != nil || !ok {
-		return 0, err
+// TriggerPromoDue is the trigger kind a binding uses to have an agent
+// draft each promo item as it comes due.
+const TriggerPromoDue = "events.promo_due"
+
+// registerPromoTrigger adds the kind. Called from the app's Init.
+func registerPromoTrigger() {
+	err := agenthooks.RegisterTriggerKind(agenthooks.TriggerKind{
+		Name: TriggerPromoDue,
+		Description: "A promotion on the events promo list comes due. Opens one task per item for the agent, in the binding's role, " +
+			"to draft the copy onto a card for that role's people; approving the card marks the item done, declining leaves it due. " +
+			"No settings.",
+		PollCron: "9,39 * * * *",
+		Poll:     pollPromoDue,
+	})
+	if err != nil && !errors.Is(err, agenthooks.ErrKindRegistered) {
+		slog.Error("registering the events.promo_due trigger kind", "error", err)
 	}
-	items, err := s.PromoList(ctx, tenantID)
+}
+
+// pollPromoDue opens a task for each due promo item that does not have
+// one. The agents app has already checked the binding (the agent exists,
+// is on, and works in the role) and namespaces the dedup key by binding.
+func pollPromoDue(ctx context.Context, in agenthooks.PollInput) error {
+	app := Instance()
+	if app == nil || app.svc == nil || !apps.IsEnabled(ctx, in.Binding.TenantID, AppName) {
+		return nil
+	}
+	tenantID := in.Binding.TenantID
+	items, err := app.svc.PromoList(ctx, tenantID)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	opened := 0
 	for _, it := range items {
@@ -79,29 +97,51 @@ func (s *Service) SyncPromoDrafts(ctx context.Context, tenantID uuid.UUID) (int,
 		if opened >= maxNewDraftsPerPass {
 			break
 		}
-		res, err := task.Service().OpenForAgent(ctx, task.AgentTask{
-			TenantID: tenantID, App: AppName, AgentUserID: cw.AgentUserID, RoleName: cw.RoleName,
+		// A draft the old copywriter setting opened carries the bare key.
+		if legacy, err := legacyDraftExists(ctx, app.pool, tenantID, promoDedupKey(it)); err != nil || legacy {
+			if err != nil {
+				return err
+			}
+			continue
+		}
+		res, err := in.Open(ctx, agenthooks.TaskSpec{
 			Title:       promoDraftTitle(it),
 			Description: mustRender("user_promo_draft_task.tmpl", promoDraftBrief(it)),
 			DedupKey:    promoDedupKey(it),
 		})
 		if err != nil {
-			return opened, fmt.Errorf("opening a draft task: %w", err)
+			return fmt.Errorf("opening a draft task: %w", err)
 		}
 		if res.Skipped != "" {
-			slog.Info("promo drafts: the copywriter cannot take work", "tenant_id", tenantID, "reason", res.Skipped)
-			return opened, nil
+			slog.Info("promo drafts: the agent cannot take work", "tenant_id", tenantID, "reason", res.Skipped)
+			return nil
 		}
 		// Written for an existing task too, so a pass that died between
 		// the task and its link is healed by the next one.
-		if err := linkPromoDraft(ctx, s.pool, tenantID, res.Task.ID, it); err != nil {
-			return opened, err
+		if err := linkPromoDraft(ctx, app.pool, tenantID, res.TaskID, it); err != nil {
+			return err
 		}
 		if !res.Existed {
 			opened++
 		}
 	}
-	return opened, nil
+	if opened > 0 {
+		slog.Info("promo drafts: opened tasks", "tenant_id", tenantID, "count", opened)
+	}
+	return nil
+}
+
+// legacyDraftExists reports whether a task already stands for an item
+// under the bare key the setting this kind replaced used: switching to a
+// binding must not ask again for what was already drafted.
+func legacyDraftExists(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID, key string) (bool, error) {
+	var exists bool
+	err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM app_tasks WHERE tenant_id = $1 AND dedup_key = $2)`,
+		tenantID, key).Scan(&exists)
+	if err != nil {
+		return false, fmt.Errorf("checking for an earlier draft: %w", err)
+	}
+	return exists, nil
 }
 
 func promoDraftTitle(it PromoItem) string {
@@ -235,13 +275,4 @@ func (s *Service) approvePromoDraft(ctx context.Context, tenantID uuid.UUID, d p
 			"Approved from the copywriter's draft", &by)
 	}
 	return nil // the item is gone: the event passed or was cancelled
-}
-
-// runPromoDrafts is the scheduled pass.
-func (a *App) runPromoDrafts(ctx context.Context, job models.Job) error {
-	n, err := a.svc.SyncPromoDrafts(ctx, job.TenantID)
-	if n > 0 {
-		slog.Info("promo drafts: opened tasks", "tenant_id", job.TenantID, "count", n)
-	}
-	return err
 }

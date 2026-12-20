@@ -459,10 +459,10 @@ assigned to the Copywriter. Tools: `get_event`, the poster tools, `create_decisi
 `finish_task_run`. Memory: channel voice (agent), "never post prices" (role). Output:
 a draft on a decision card; approving marks the item done.
 
-As built (P5): off by default. `events_promo_copywriter` (admin, both surfaces) names
-the agent and the role whose people approve (`app_event_promo_copywriter`, migration
-146); `off: true` removes the setting and the promo list behaves as before. A scheduled
-task (`events.promo_drafts`, twice an hour, only for tenants with the setting) opens at
+As built (P5, since replaced): off by default. It was set with `events_promo_copywriter`
+(`app_event_promo_copywriter`); that tool and its scheduled task are gone, and a binding
+of the `events.promo_due` trigger (`docs/agent-tasks-and-subagents.md`) names the agent
+and the role now. A poll of that kind (twice an hour) opens at
 most ten tasks a pass through `OpenForAgent`. The dedup key is
 `promo:<event>:<channel>:<step>`, and a cadence step adds the time it was last done so
 each recurrence gets its own draft. `app_event_promo_drafts` links the task to the promo

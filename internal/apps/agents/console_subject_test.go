@@ -73,34 +73,12 @@ func TestConsole_BuiltinSwitches(t *testing.T) {
 
 	var copy agentDetailJSON
 	api.ok(w.admin, http.MethodPost, "agents/builtin", map[string]any{"kind": "copywriter", "roles": []string{roleMarketing}}, &copy)
-	if copy.Builtin == nil || copy.Builtin.Kind != "copywriter" || copy.Builtin.On || !copy.Builtin.NeedsRole || !copy.Builtin.CanSwitch ||
-		!strings.Contains(copy.Builtin.Legacy, "by hand") {
-		t.Fatalf("a new Copywriter should be off with the promo list worked by hand: %+v", copy.Builtin)
-	}
-	var sw struct {
-		Message string      `json:"message"`
-		Moved   bool        `json:"moved"`
-		Builtin builtinJSON `json:"builtin"`
-	}
-	// A role it does not work in is refused, in words, and nothing moves.
-	api.ok(w.admin, http.MethodPost, "agents/"+copy.ID+"/builtin-switch", map[string]any{"on": true, "role": "kitchen"}, &sw)
-	if sw.Moved || sw.Builtin.On || !strings.Contains(sw.Message, "does not work in") {
-		t.Errorf("switching on for a role it lacks: %+v", sw)
-	}
-	api.ok(w.admin, http.MethodPost, "agents/"+copy.ID+"/builtin-switch", map[string]any{"on": true, "role": roleMarketing}, &sw)
-	if !sw.Moved || !sw.Builtin.On || !strings.Contains(sw.Builtin.Detail, roleMarketing) {
-		t.Errorf("switching the Copywriter on: %+v", sw)
-	}
-	if out, _ := w.appMCP("events", w.admin, "events_promo_copywriter", map[string]any{}); !strings.Contains(out, "drafted by Copywriter") {
-		t.Errorf("the events tool should agree the Copywriter is on: %s", out)
-	}
-	api.ok(w.admin, http.MethodPost, "agents/"+copy.ID+"/builtin-switch", map[string]any{"on": false}, &sw)
-	if !sw.Moved || sw.Builtin.On {
-		t.Errorf("switching the Copywriter off: %+v", sw)
+	if copy.Builtin == nil || copy.Builtin.Kind != "copywriter" || copy.Builtin.On || copy.Builtin.CanSwitch {
+		t.Fatalf("a new Copywriter should be a built-in with no switch: %+v", copy.Builtin)
 	}
 
-	// Inbox Triage is turned on by binding the email.new_mail trigger, not
-	// by a switch: it has none.
+	// Like the Copywriter (events.promo_due), Inbox Triage is turned on by
+	// binding its trigger, not by a switch: it has none.
 	var triage agentDetailJSON
 	api.ok(w.admin, http.MethodPost, "agents/builtin", map[string]any{"kind": "inbox_triage"}, &triage)
 	if triage.Builtin == nil || triage.Builtin.Kind != "inbox_triage" || triage.Builtin.CanSwitch {
