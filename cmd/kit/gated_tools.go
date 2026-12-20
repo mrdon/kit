@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mrdon/kit/internal/anthropic"
 	"github.com/mrdon/kit/internal/apps/agents"
+	"github.com/mrdon/kit/internal/apps/email"
 	"github.com/mrdon/kit/internal/crypto"
 	"github.com/mrdon/kit/internal/llmkeys"
 	"github.com/mrdon/kit/internal/models"
@@ -40,7 +42,27 @@ func snapshotToolPolicies(ctx context.Context) map[string]tools.Policy {
 	// DefaultPolicy so they're implicitly PolicyAllow — safe to miss.
 	dummy := &services.Caller{IsAdmin: true}
 	reg := tools.NewRegistry(ctx, dummy, false)
-	return reg.Policies()
+	// A tool an app registers only for some callers (send_email: only for
+	// someone with a mailbox) is absent from that registry, so each such
+	// app adds its own policies here. A tool missing from both is treated
+	// as gated by toolPolicyLookup.
+	policies := reg.Policies()
+	maps.Copy(policies, email.ToolPolicies())
+	return policies
+}
+
+// toolPolicyLookup is the card service's view of tool policies. It fails
+// closed: a name the snapshot does not know is PolicyGate, never
+// PolicyAllow, so a card option naming a tool the snapshot missed can
+// never be resolved by the agent or MCP that wrote it. Gating a tool that
+// is in fact harmless only means its card needs a person's tap.
+func toolPolicyLookup(static map[string]tools.Policy) func(string) tools.Policy {
+	return func(name string) tools.Policy {
+		if p, ok := static[name]; ok {
+			return p
+		}
+		return tools.PolicyGate
+	}
 }
 
 // buildResolveToolExecutor returns the callback CardService invokes

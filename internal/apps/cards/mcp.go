@@ -284,8 +284,11 @@ func mcpResolveDecision(svc *CardService) mcpserver.ToolHandlerFunc {
 		if err != nil {
 			return mcp.NewToolResultError("Cannot open Slack: " + err.Error()), nil
 		}
-		card, err := svc.ResolveDecision(ctx, caller, cardID, optionID, slackClient)
+		card, err := svc.ResolveDecisionFromAgent(ctx, caller, cardID, optionID, slackClient)
 		if err != nil {
+			if errors.Is(err, ErrGatedResolveFromAgent) {
+				return mcp.NewToolResultError("This decision runs a tool that needs a person's approval. Approve it in the Kit web app or Slack."), nil
+			}
 			if errors.Is(err, ErrAlreadyTerminal) {
 				return mcp.NewToolResultError("Decision already resolved."), nil
 			}

@@ -347,9 +347,7 @@ func main() {
 	// policies. Dynamic (builder-exposed) tools don't set DefaultPolicy,
 	// so they're always PolicyAllow and safe to miss here.
 	staticPolicies := snapshotToolPolicies(ctx)
-	cards.ConfigurePolicyLookup(func(name string) tools.Policy {
-		return staticPolicies[name]
-	})
+	cards.ConfigurePolicyLookup(toolPolicyLookup(staticPolicies))
 	tools.SetGateCreator(cards.ServiceForGating())
 	kitmcp.SetGateCreator(cards.ServiceForGating())
 	cards.ConfigureToolExecutor(buildResolveToolExecutor(pool, svc, enc, app.Fetcher, llm))
