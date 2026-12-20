@@ -43,6 +43,9 @@ type recovery struct {
 // live with: they act only inside the run's own sandbox.
 var resumableTools = map[string]bool{
 	toolBash: true, toolReadFile: true, toolWriteFile: true, toolEditFile: true, toolGlob: true,
+	// A subagent has no effect outside the sandbox either; it is not carried on
+	// but run again from the start (see user_agent_recovered.tmpl).
+	toolRunSubagent: true,
 }
 
 // resumeOrEnd decides what becomes of a run claimed while 'running'. stop
@@ -232,14 +235,17 @@ func (s *AgentService) salvage(ctx context.Context, run *Run) {
 // recoveredText is the message a resumed stretch starts with.
 func recoveredText(rc *recovery) string {
 	var calls []string
+	subagent := false
 	for _, c := range rc.calls {
+		subagent = subagent || c.Name == toolRunSubagent
 		input, _ := json.Marshal(c.Input)
 		calls = append(calls, "- "+c.Name+" "+promptQuote(string(input), 400))
 	}
 	return mustRender("user_agent_recovered.tmpl", map[string]any{
-		"Calls":   strings.Join(calls, "\n"),
-		"Outcome": outcomeText(rc.outcome),
-		"Sandbox": rc.sandbox,
+		"Calls":    strings.Join(calls, "\n"),
+		"Subagent": subagent,
+		"Outcome":  outcomeText(rc.outcome),
+		"Sandbox":  rc.sandbox,
 	})
 }
 

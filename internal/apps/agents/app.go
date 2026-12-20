@@ -134,6 +134,7 @@ func (a *AgentsApp) RegisterAgentTools(ctx context.Context, registerer any, call
 	}
 	registerAgentTools(ctx, r, caller, isAdmin, a.svc)
 	registerWorkspaceTools(r, caller, a.svc)
+	registerSubagentTool(r, caller)
 }
 
 func (a *AgentsApp) RegisterMCPTools(_ *pgxpool.Pool, _ *services.Services) []mcpserver.ServerTool {

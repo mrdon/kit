@@ -228,34 +228,56 @@ A subagent is a short-lived, fresh-context loop **inside one run**. It is not a
 named agent: it has no identity, no tasks and no budget of its own. Nothing
 crosses between agents, so tasks stay the only bus.
 
-The tool is `run_subagent(instructions, input, tools, model, max_turns)`. It
-returns the subagent's final text.
+The tool is `run_subagent(instructions, input, tools, model, max_turns)`, or
+`run_subagent(preset, input)`. It returns the subagent's final text. It exists
+only inside an agent run (like the workspace tools), so it is not on MCP.
 
 - **Tools are a subset of the parent's grants,** passed explicitly: read tools,
   the sandbox tools (`bash`, `read_file`, `write_file`, `edit_file`, `glob`, in
   `internal/apps/agents/workspace_tools.go`), `run_script`, `load_skill` and
   `load_skill_file`.
 - **Never allowed**, even if the parent holds them: anything that changes Kit
-  state or leaves Kit: cards, creating or commenting on tasks, memory writes,
-  every external-effect tool.
-- **Model:** the same price as the parent's or cheaper. The subagent does not
-  see the parent's charter.
+  state or leaves Kit: cards, creating, updating, commenting on, completing or
+  routing tasks (`route_task`, `finish_task_run` included), memory writes,
+  briefings, every external-effect or gated tool, and `run_subagent` itself.
+  This is an allowlist decided in code (`subagent_policy.go`): a tool qualifies
+  only if it is classified read (`EffectRead`) or is one of the sandbox tools,
+  `run_script`, `load_skill`, `load_skill_file`. An unclassified tool is refused.
+  A refused call returns an error listing what the parent may pass.
+- **Model:** the same price as the parent's or cheaper, compared by list price
+  (`anthropic.RelativePrice`), default the parent's. The subagent does not see
+  the parent's charter: its system prompt is `prompts/system_subagent.tmpl` plus
+  the instructions, and the input is its first user message.
 - **Shared workspace:** the subagent works in the parent's sandbox. The parent
   waits while it runs, so writes can't collide. Parallel subagents (later) each
   get their own subdirectory.
 - **One level deep:** a subagent can't call `run_subagent`.
-- **Turn cap and spend:** default 10 turns per call; spend counts against the
-  parent run's per-run and daily budget.
+- **Turn cap and spend:** default 10 turns per call, at most 30 (more is
+  refused, not clamped). Each subagent model call is charged into the parent
+  stretch's usage tally, so it lands on the run's cost and counts toward the
+  agent's daily budget. Kit has no separate per-run dollar cap, so the daily
+  budget is the one checked: before a call and before every subagent turn,
+  recorded spend plus the stretch's unrecorded spend must be under it, or the
+  subagent stops and the parent is refused further `run_subagent` calls.
 - **Subject rules carry over:** the subagent sees only the input it is handed,
   and in a subject run its reads are limited exactly as the parent's are.
-- **Transcript:** recorded under the parent run, and hidden from admins the same
-  way when the run is about a person.
+- **Transcript:** recorded under the parent run, as `subagent` session events in
+  the parent's session (phases start, turn, tool_results, end, tagged with a
+  per-call id). Replay of the parent's conversation ignores them. Visibility is
+  the parent's: `GetRun` shows them only to a subject run's subject.
 - **Resume:** an unfinished subagent call reruns from scratch when its parent
   resumes. That is safe because it has no effects outside the workspace.
+  `run_subagent` counts as a sandbox tool for resume; the resumed parent is told
+  the call was not carried on and calls it again (a new call id).
 
 **Skills drive it.** A skill's text can say "do X in a subagent". A skill can
 also declare a **preset** in its metadata, with fixed instructions, tools and
-model, so the agent doesn't improvise them. Reviews are just a preset: the
+model, so the agent doesn't improvise them. Skills store only name,
+description and body (SKILL.md frontmatter is split into columns on save), so a
+preset lives in a skill file named `presets.json`: an object of preset name to
+`{instructions, tools, model, max_turns}`; empty `instructions` means the skill's
+own body. The call is `run_subagent(preset: {skill, name}, input)`, and the
+preset's values go through the same checks as a free call. Reviews are just a preset: the
 ai-slop-detector skill becomes the rubric for a fresh-context check that sees
 only the draft. There is no `review_with_skill` tool.
 

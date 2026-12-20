@@ -216,3 +216,11 @@ func TestResume_SandboxGoneGetsAFreshOneAndIsTold_RealRunner(t *testing.T) {
 func TestResume_UnreadableLastTurnEndsTheRunAndSavesItsFiles_Fake(t *testing.T) {
 	agents.ScenarioCrashCorruptTurnEndsCleanly(t, fake)
 }
+
+func TestSubagent_SharesTheSandboxAndTheSubjectLimitsAndHidesItsTranscript_Fake(t *testing.T) {
+	agents.ScenarioSubagentSubject(t, fake)
+}
+
+func TestSubagent_ResumedParentRunsTheSubagentAgainFromScratch_Fake(t *testing.T) {
+	agents.ScenarioSubagentResume(t, fake)
+}

@@ -74,6 +74,7 @@ func toolEffects() map[string]services.ToolEffect {
 		add(services.FileTools)
 		add(services.ScriptTools)
 		add(workspaceTools)
+		add(subagentTools)
 		for _, a := range apps.All() {
 			add(a.ToolMetas())
 		}

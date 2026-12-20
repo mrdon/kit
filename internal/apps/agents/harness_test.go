@@ -454,7 +454,7 @@ type pendingCard struct {
 func dropTenant(t *testing.T, pool *pgxpool.Pool, tenantID uuid.UUID) {
 	t.Helper()
 	ctx := context.Background()
-	for _, table := range []string{"memories", "session_events", "sessions", "app_task_events", "app_tasks"} {
+	for _, table := range []string{"skill_references", "skill_scopes", "skills", "memories", "session_events", "sessions", "app_task_events", "app_tasks"} {
 		if _, err := pool.Exec(ctx, "DELETE FROM "+table+" WHERE tenant_id = $1", tenantID); err != nil {
 			t.Errorf("cleaning %s: %v", table, err)
 		}

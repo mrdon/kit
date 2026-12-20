@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 
 	"github.com/google/uuid"
 
@@ -133,9 +134,24 @@ func (a *AgentsApp) execute(ctx context.Context, job *models.Job) error {
 	}
 	var used usageDelta
 	in.OnUsage = func(model string, u anthropic.Usage) { used.add(rc.run.ID, model, u) }
+	workCtx = withSubagentEnv(workCtx, a.subagentEnvFor(rc, in, modelID, &used))
 
 	res, runErr := a.agent.RunWithResult(workCtx, in)
 	return a.afterLoop(ctx, rc, endWork, res, runErr, used)
+}
+
+// subagentEnvFor is what the run's run_subagent calls work from: the
+// run's own session, caller context, grants and model, and the tally its
+// spend is charged to.
+func (a *AgentsApp) subagentEnvFor(rc *runCtx, in agent.RunInput, modelID string, used *usageDelta) *subagentEnv {
+	return &subagentEnv{
+		loop: a.agent, tenant: rc.tenant, user: rc.user, session: rc.session,
+		job: in.Job, tools: slices.Clone(in.OnlyTools), model: modelID,
+		spend: &runSpend{
+			pool: a.pool, tenant: rc.tenant.ID, agent: rc.agent.UserID, runID: rc.run.ID,
+			agentNm: rc.agent.Name, tz: rc.tenant.Timezone, budget: rc.agent.DailyBudgetUSD, used: used,
+		},
+	}
 }
 
 // afterLoop ends a stretch once the agent loop has returned: the

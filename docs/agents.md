@@ -69,6 +69,26 @@ card never sends anything by itself.
 
 An agent can never approve its own cards, or anyone else's.
 
+### Subagents
+
+An agent granted `run_subagent` can hand a bounded job (read a long file, check a
+draft against a rubric) to a fresh helper that sees only what it is given, and get
+its final answer back. The subagent can read, use the sandbox, run scripts and load
+skills, and nothing else: it can't change Kit or send anything out, whatever the
+agent itself holds, and it can't start another subagent. It runs on the agent's model
+or a cheaper one, for at most 10 turns unless asked for more (up to 30), and what it
+costs counts against the run and the daily budget. Its turns are recorded in the
+run's transcript, which is hidden from admins in a run about a person, same as the
+rest of it. A run cut off by a restart mid-subagent runs it again from the start.
+
+A skill can ship presets so the agent doesn't improvise: attach a `presets.json` file
+to the skill, `{"review": {"tools": ["read_file"], "model": "anthropic:haiku",
+"max_turns": 5}}`, optionally with `instructions` (otherwise the skill's own text is
+the brief). The agent calls `run_subagent` with `preset: {skill, name}` and the
+input. A preset's tools, model and turns are checked by the same rules as a
+hand-written call. `run_subagent` exists only inside an agent run; there is no MCP
+version.
+
 ## Home channel
 
 An agent only posts in a Slack thread it was asked in. For work that did not start in

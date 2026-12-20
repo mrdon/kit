@@ -9,6 +9,11 @@ The command that was running at that moment was not run again. What became of it
 {{ .Outcome }}
 {{- end }}
 
+{{- if .Subagent }}
+
+A run_subagent call is not carried on: its work was lost with the restart, and anything it wrote under tmp/ may be partial. Call it again from the start if you still need it.
+{{- end }}
+
 Kit does not know what the other calls did. Look at the state of your files before you repeat any of them.
 {{- end }}
 
