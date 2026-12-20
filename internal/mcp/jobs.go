@@ -274,7 +274,8 @@ func formatTaskRunStatus(sessionID uuid.UUID, events []models.SessionEvent) stri
 			models.EventTypeToolResults,
 			models.EventTypeDecisionResolved,
 			models.EventTypePolicyEnforced,
-			models.EventTypeWidgetStarted:
+			models.EventTypeWidgetStarted,
+			models.EventTypeSubagent:
 			// Not surfaced in the run-status report.
 		}
 	}

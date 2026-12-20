@@ -117,7 +117,8 @@ func (a *Agent) rebuildHistory(ctx context.Context, tenant *models.Tenant, sessi
 			models.EventTypeSessionComplete,
 			models.EventTypePolicyEnforced,
 			models.EventTypeDryRunCaptures,
-			models.EventTypeWidgetStarted:
+			models.EventTypeWidgetStarted,
+			models.EventTypeSubagent:
 			// Diagnostic / telemetry events — not part of the conversation.
 		}
 	}

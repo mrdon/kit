@@ -29,6 +29,10 @@ const (
 	EventTypePolicyEnforced   SessionEventType = "policy_enforced"
 	EventTypeDryRunCaptures   SessionEventType = "dry_run_captures"
 	EventTypeWidgetStarted    SessionEventType = "widget_started"
+	// EventTypeSubagent records one step of a subagent a run called
+	// (data.phase: start, turn, tool_results, end). It is part of the
+	// run's transcript but never of its replayed conversation.
+	EventTypeSubagent SessionEventType = "subagent"
 )
 
 // PolicyEnforcedAction names the specific policy intervention recorded

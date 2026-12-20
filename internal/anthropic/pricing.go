@@ -122,6 +122,15 @@ func EstimateCostOrMax(model string, u Usage) (usd float64, known bool) {
 	return usd, false
 }
 
+// RelativePrice is what a typical request costs on a model, in dollars:
+// a figure for ranking models by price, not for billing. A model of no
+// known family ranks as the dearest there is, so a model Kit has no price
+// for is never taken for a cheap one.
+func RelativePrice(model string) float64 {
+	usd, _ := EstimateCostOrMax(model, Usage{InputTokens: 50_000, OutputTokens: 5_000})
+	return usd
+}
+
 // Add accumulates another usage record.
 func (u *Usage) Add(x Usage) {
 	u.InputTokens += x.InputTokens

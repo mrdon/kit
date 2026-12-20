@@ -68,6 +68,8 @@ import (
 var modelCallSites = map[string]string{
 	"internal/apps/agents/digest.go:askForProposals -> CreateMessage": "The weekly agent review digest: one call per agent reviewed. " +
 		"RunReviewDigest stamps the tenant before the first one (internal/apps/agents/digest_test.go runs it under WatchUnstamped).",
+	"internal/agent/subagent.go:subagentLoop -> CreateMessage": "A subagent's loop, inside one tool call of a named agent's run. " +
+		"RunSubagent stamps the run's tenant before the loop starts.",
 	"internal/agent/loop.go:callLLM -> CreateMessage": "The agent loop. agent.RunWithResult stamps the run's tenant before anything else, " +
 		"so every caller of the loop is covered: Slack messages, scheduled agent jobs, named-agent runs, card chat, " +
 		"console and poster chat, the public widget, email intake, run_job, onboarding.",
@@ -100,6 +102,7 @@ var modelCallees = map[string]bool{
 // stampPoints is every function that must stamp a tenant's key.
 var stampPoints = map[string]string{
 	"internal/agent/agent.go:RunWithResult":                    "every run of the agent loop",
+	"internal/agent/subagent.go:RunSubagent":                   "a subagent, inside one tool call of a named-agent run",
 	"internal/scheduler/runner.go:dispatchTask":                "every claimed job, whatever its runner",
 	"internal/scheduler/runner.go:RunJobNow":                   "a job run by hand (run_job)",
 	"internal/auth/middleware.go:withCaller":                   "session cookie, bearer token and MCP callers",

@@ -347,7 +347,8 @@ func (s *WidgetAnalyticsService) Read(ctx context.Context, c *Caller, sessionID 
 			models.EventTypeSessionComplete,
 			models.EventTypeDecisionResolved,
 			models.EventTypePolicyEnforced,
-			models.EventTypeDryRunCaptures:
+			models.EventTypeDryRunCaptures,
+			models.EventTypeSubagent:
 			// Diagnostic / non-conversation events — tool calls are
 			// surfaced separately via extractToolCallNames below.
 		}
