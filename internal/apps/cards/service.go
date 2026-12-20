@@ -56,6 +56,7 @@ type CardService struct {
 	enc          *crypto.Encryptor // set by CardsApp.RegisterMCPTools; used for DM lookup
 	kicker       TaskKicker        // set by CardsApp.ConfigureKicker; optional
 	ownCard      func(string) bool
+	reviseHooks  map[string]ReviseHook
 	policyLookup PolicyLookup    // set by CardsApp.ConfigurePolicyLookup; nil = all-allow
 	toolExec     ToolExecutor    // set by CardsApp.ConfigureToolExecutor; required for resolve-with-tool
 	baseURL      string          // set by CardsApp.Configure; used to build HALTED card URLs

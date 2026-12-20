@@ -562,6 +562,62 @@ func TestGrantDelegation_CardArgumentsCannotBeRevised(t *testing.T) {
 	if !errors.Is(err, cards.ErrOwnCardRevise) {
 		t.Fatalf("revising a grant card's arguments = %v, want ErrOwnCardRevise", err)
 	}
+	// Through the card-chat tool the refusal is a plain sentence.
+	out, err := m.loopTool(m.maya, "revise_decision_option", map[string]any{
+		"card_id": card.ID.String(), "option_id": card.Decision.Options[0].OptionID, "tool_arguments": json.RawMessage(other),
+	})
+	if err != nil || !strings.Contains(out, "can't be edited; skip it and ask for a new one") {
+		t.Errorf("revise_decision_option on a grant card = %q, %v; want the plain refusal", out, err)
+	}
+}
+
+// An email draft can be edited from card chat: the card's text follows the
+// new draft, the threading stays, and approving sends exactly what it shows.
+func TestSendCard_ReviseRewritesTheCardAndApprovalSendsTheRevision(t *testing.T) {
+	m, events := delegatedWorld(t)
+	m.delegate("Events", delegations.MailRead, delegations.MailSend)
+	m.subjectTask(events.UserID, danaID)
+	m.llm.script(callTool("send_email", sendCall()))
+	m.runDue()
+	cs := cards.ServiceForGating()
+	cardID := m.cardIDs()[0]
+	card, err := cs.Get(m.ctx, m.maya, cardID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var args map[string]any
+	if err := json.Unmarshal(card.Decision.Options[0].ToolArguments, &args); err != nil {
+		t.Fatal(err)
+	}
+	args["subject"] = "Re: The panel, revised"
+	args["body"] = "Revised: we would love to sponsor."
+	delete(args, "in_reply_to")
+	delete(args, "references")
+	raw, _ := json.Marshal(args)
+	rr := json.RawMessage(raw)
+	if _, err := cs.ReviseDecisionOption(m.ctx, m.maya, cardID, card.Decision.Options[0].OptionID, &rr, nil); err != nil {
+		t.Fatalf("revising the send card: %v", err)
+	}
+	revised, err := cs.Get(m.ctx, m.maya, cardID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(revised.Title, "The panel, revised") {
+		t.Errorf("the card title %q does not show the new subject", revised.Title)
+	}
+	shown, _ := json.Marshal(revised)
+	for _, want := range []string{"Revised: we would love to sponsor.", "dana-1@acme.test"} {
+		if !strings.Contains(string(shown), want) {
+			t.Errorf("the revised card does not show %q: %s", want, shown)
+		}
+	}
+	if _, err := cs.ResolveDecision(m.ctx, m.maya, cardID, "approve", nil); err != nil {
+		t.Fatalf("approving the revised card: %v", err)
+	}
+	sent := m.imap.Sent()
+	if len(sent) != 1 || !strings.Contains(sent[0].Raw, "Revised: we would love to sponsor.") || !strings.Contains(sent[0].Header.Get("In-Reply-To"), "dana-1@acme.test") {
+		t.Fatalf("sent %d messages: %+v, want the revised, still threaded one", len(sent), sent)
+	}
 }
 
 // A grant approved from a card the gate did not build (one written with

@@ -96,6 +96,15 @@ func ConfigureOwnCardLookup(lookup func(toolName string) bool) {
 	instance.svc.ConfigureOwnCardLookup(lookup)
 }
 
+// ConfigureReviseHooks wires, per tool, how an edit of a card's arguments is
+// re-rendered: see ReviseHook.
+func ConfigureReviseHooks(hooks map[string]ReviseHook) {
+	if instance == nil || instance.svc == nil {
+		return
+	}
+	instance.svc.reviseHooks = hooks
+}
+
 // ConfigureToolExecutor wires the per-caller tool executor used by
 // ResolveDecision to invoke a gated tool after approval. Call once
 // from main.go alongside the other Configure* wiring.

@@ -349,6 +349,7 @@ func main() {
 	staticPolicies, ownCard := snapshotTools(ctx)
 	cards.ConfigurePolicyLookup(toolPolicyLookup(staticPolicies))
 	cards.ConfigureOwnCardLookup(func(name string) bool { return ownCard[name] })
+	cards.ConfigureReviseHooks(map[string]cards.ReviseHook{"send_email": email.ReviseSend})
 	tools.SetGateCreator(cards.ServiceForGating())
 	kitmcp.SetGateCreator(cards.ServiceForGating())
 	cards.ConfigureToolExecutor(buildResolveToolExecutor(pool, svc, enc, app.Fetcher, llm))

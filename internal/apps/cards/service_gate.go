@@ -14,6 +14,7 @@ import (
 	"fmt"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/mrdon/kit/internal/models"
 	"github.com/mrdon/kit/internal/services"
@@ -215,7 +216,8 @@ func (s *CardService) ReviseDecisionOption(
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	if err := s.refuseReviseOwnCard(ctx, tx, c.TenantID, cardID, optionID, newToolArguments); err != nil {
+	newToolArguments, err = s.reviseOwnCard(ctx, tx, c.TenantID, cardID, optionID, newToolArguments)
+	if err != nil {
 		return nil, err
 	}
 	opt, err := reviseDecisionOptionTx(ctx, tx, c.TenantID, cardID, optionID, newToolArguments, newPrompt)
@@ -230,23 +232,41 @@ func (s *CardService) ReviseDecisionOption(
 
 // ErrOwnCardRevise is returned when someone tries to change the arguments
 // of an option that runs a tool with an approval card of its own.
-var ErrOwnCardRevise = errors.New("this card shows exactly what will happen, so its arguments cannot be edited: ask for a new one instead")
+var ErrOwnCardRevise = errors.New("this card can not be edited")
 
-// refuseReviseOwnCard stops a change to the arguments of an option that
-// runs send_email, grant_delegation or another tool that prepares its own
-// card. Such a card's text is rendered from its arguments when it is made,
-// and the approved call must match them exactly, so an edit would leave a
-// card that shows one thing and approves another.
-func (s *CardService) refuseReviseOwnCard(ctx context.Context, q querier, tenantID, cardID uuid.UUID, optionID string, newArgs *json.RawMessage) error {
+// ReviseHook re-renders a card for an edit of its tool's arguments: it gets
+// the stored arguments and the edited ones, and returns the arguments the card
+// will hold (an edit may not drop what the card was built with) and the card's
+// title, written from them.
+type ReviseHook func(oldArgs, newArgs json.RawMessage) (args json.RawMessage, title string, err error)
+
+// reviseOwnCard handles an edit of the arguments of an option that runs a
+// tool which prepares its own card (send_email, grant_delegation...). Such a
+// card shows exactly what will run and the approved call must match it, so an
+// edit is accepted only for a tool with a ReviseHook, which rebuilds the
+// card's text from the new arguments in the same transaction; any other such
+// tool refuses. It returns the arguments to store.
+func (s *CardService) reviseOwnCard(ctx context.Context, q pgx.Tx, tenantID, cardID uuid.UUID, optionID string, newArgs *json.RawMessage) (*json.RawMessage, error) {
 	if newArgs == nil || s.ownCard == nil {
-		return nil
+		return newArgs, nil
 	}
 	opt, err := getDecisionOption(ctx, q, tenantID, cardID, optionID)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if opt != nil && opt.ToolName != "" && s.ownCard(opt.ToolName) {
-		return ErrOwnCardRevise
+	if opt == nil || opt.ToolName == "" || !s.ownCard(opt.ToolName) {
+		return newArgs, nil
 	}
-	return nil
+	hook := s.reviseHooks[opt.ToolName]
+	if hook == nil {
+		return nil, ErrOwnCardRevise
+	}
+	args, title, err := hook(opt.ToolArguments, *newArgs)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrOwnCardRevise, err)
+	}
+	if _, err := q.Exec(ctx, `UPDATE app_cards SET title = $3 WHERE tenant_id = $1 AND id = $2`, tenantID, cardID, title); err != nil {
+		return nil, fmt.Errorf("rewriting the card's title: %w", err)
+	}
+	return &args, nil
 }

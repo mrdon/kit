@@ -244,6 +244,7 @@ func (w *world) wireSingletons(loop *agent.Agent) {
 		}
 		return tools.PolicyGate
 	})
+	cards.ConfigureReviseHooks(map[string]cards.ReviseHook{"send_email": email.ReviseSend})
 	cards.ConfigureOwnCardLookup(func(name string) bool { return ownCard[name] })
 	cards.ConfigureToolExecutor(w.resolveExecutor)
 	tools.SetGateCreator(cardSvc)

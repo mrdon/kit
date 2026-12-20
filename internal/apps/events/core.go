@@ -196,15 +196,9 @@ func coreCreate(ctx context.Context, caller *services.Caller, svc *Service, raw 
 // event -- the same link create_event offers, for when that one has expired,
 // has been spent, or the poster is simply being replaced.
 func corePosterUploadURL(ctx context.Context, caller *services.Caller, raw json.RawMessage) (string, error) {
-	var in struct {
-		EventID string `json:"event_id"`
-	}
-	if err := json.Unmarshal(raw, &in); err != nil {
-		return "", fmt.Errorf("parsing input: %w", err)
-	}
-	id, err := uuid.Parse(strings.TrimSpace(in.EventID))
-	if err != nil {
-		return "", errors.New("event_id must be an event id")
+	id, msg, ok := parseEventID(raw)
+	if !ok {
+		return "", errors.New(msg)
 	}
 	app := Instance()
 	if app == nil {
@@ -230,9 +224,9 @@ func coreUpdate(ctx context.Context, caller *services.Caller, svc *Service, raw 
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return "", fmt.Errorf("parsing input: %w", err)
 	}
-	id, err := uuid.Parse(strings.TrimSpace(in.EventID))
-	if err != nil {
-		return "That does not look like an event id.", nil
+	id, msg, ok := parseEventID(raw)
+	if !ok {
+		return msg, nil
 	}
 	p := UpdateParams{
 		Title: in.Title, Summary: in.Summary, Description: in.Description,

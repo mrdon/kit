@@ -129,3 +129,29 @@ func threadUnder(messageID string, args SendArgs) (string, stringList) {
 	}
 	return inReplyTo, refs
 }
+
+// ReviseSend is how an edit of a send_email card is taken: the new draft
+// replaces the old, the threading the card was built with stays unless the
+// edit sets its own, and the card's title is written again from the new
+// arguments, so what is approved is what the card shows.
+func ReviseSend(oldArgs, newArgs json.RawMessage) (json.RawMessage, string, error) {
+	var next, prev SendArgs
+	if err := json.Unmarshal(newArgs, &next); err != nil {
+		return nil, "", fmt.Errorf("reading the revised email: %w", err)
+	}
+	_ = json.Unmarshal(oldArgs, &prev)
+	if len(next.To) == 0 {
+		return nil, "", errors.New("an email needs a recipient")
+	}
+	if strings.TrimSpace(next.InReplyTo) == "" {
+		next.InReplyTo = prev.InReplyTo
+	}
+	if len(next.References) == 0 {
+		next.References = prev.References
+	}
+	out, err := json.Marshal(next)
+	if err != nil {
+		return nil, "", fmt.Errorf("encoding the revised email: %w", err)
+	}
+	return out, sendEmailGatePreview(nil, out).Title, nil
+}

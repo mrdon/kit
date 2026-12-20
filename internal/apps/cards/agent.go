@@ -445,6 +445,9 @@ func handleServiceErr(err error, action string) (string, error) {
 	if errors.Is(err, services.ErrNotFound) || errors.Is(err, ErrCardNotFound) {
 		return "Card not found.", nil
 	}
+	if errors.Is(err, ErrOwnCardRevise) {
+		return "This card can't be edited; skip it and ask for a new one.", nil
+	}
 	return "", fmt.Errorf("%s: %w", action, err)
 }
 
