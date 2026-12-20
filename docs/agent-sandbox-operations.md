@@ -132,9 +132,13 @@ from a runner except while a file it asked for is in transit, rate limits
 pings (and answers a socket that has not said hello only a few times),
 cuts a runner's error messages to 300 bytes with control characters removed
 before they reach a model or a log, cuts an over-long file listing to the
-cap, and ends a session itself at `expires_at` (status `expired`) or the
-moment the runner says it no longer has it (status `lost`), so a slot is
-never held by a session nobody closed. A tenant whose runners are all full
+cap, and ends a session itself at `expires_at` (status `expired`), the
+moment the runner says it no longer has it, or when a disconnected runner
+has not come back within the grace period (status `lost`), so a slot is
+never held by a session nobody closed. A reconnecting runner signs a fresh
+hello like any other; the session ids it lists are honoured only where
+Kit's own rows have them open for that tenant and that runner, and a
+replayed result must echo the request id and hash Kit recorded. A tenant whose runners are all full
 gets "every sandbox runner is busy", which an agent run waits out and
 retries, not "no sandbox runner online", which blocks the task.
 
@@ -443,6 +447,61 @@ working for one person keeps no arguments or output in `script_runs`, and
 if it fails the row says only `failed: details withheld (run about one
 person)`.
 
+## Deploys, restarts and dropped connections (R3 as built)
+
+A run that is using a sandbox survives the runner's connection dropping, a
+Kit deploy and a Kit crash. The design and the exactly-once table are in
+`docs/agent-sandbox.md`, section 2; this is what to know to run it.
+
+| Setting | Value | Where |
+|---|---|---|
+| Grace period for a dropped runner connection | 5 min | `proto.GraceSeconds`, both sides |
+| How long a sandbox waits for a resuming run | 20 min | `sandbox.Options.OwnerGrace` |
+| Owner lease | 90 s, renewed every 30 s | `sandbox.Options.LeaseTTL` |
+| Wait for the runner when re-attaching | 45 s | `sandbox.Options.ReattachWait` |
+| Shutdown: a running workspace call may finish | 5 s | `agents.handOffToolWait` |
+| Shutdown: saving and handing off runs | 25 s | `cmd/kit/shutdown.go` |
+| Shutdown: HTTP drain (at the same time) | 30 s | `cmd/kit/shutdown.go` |
+
+**Give Kit time to stop.** Kit needs up to 30 seconds after SIGTERM. Dokku
+kills a container that has not stopped within its stop timeout, so keep
+`dokku ps:set kit stop-timeout-seconds 40` (or more). A Kit killed before it
+finishes loses nothing durable: each run it did not get to is found by the
+scheduler's stuck-job recovery and resumed from its sandbox, as after a crash.
+
+**What a deploy looks like.** The new container boots and holds off (the
+start fence) while the old one works. The old one gets SIGTERM: it stops
+claiming jobs, saves each sandbox run's `keep/`, releases its session leases
+and puts the jobs back in the queue; then it exits and its runner sockets
+close. Runners reconnect to the new container within a second or two and
+list their sessions; the new container claims the runs, re-attaches each to
+its sandbox, and the model carries on with a note that Kit restarted.
+
+**What a crash looks like.** Nothing is saved at that moment. The runner
+keeps the sandbox, reconnects, and Kit parks the session. When the
+scheduler hands the job back (its heartbeat is stale; up to 15 minutes just
+after a boot), the run resumes in the same sandbox if every call it had in
+flight was a workspace tool; otherwise it ends as interrupted with its kept
+files saved. A sandbox nobody comes back for within 20 minutes is destroyed.
+
+**Runner restarts and self-update.** A runner's sandboxes do not survive its
+own process: after a restart it lists none, Kit marks its sessions lost, and
+each run opens a fresh sandbox from its last saved kept files on its next
+workspace call. Session directories left on disk by a runner that died are
+removed when it next starts. The outbox is in memory, so the result of a
+command that was running when the runner died is gone; the command is not
+run again.
+
+**More than one Kit process.** A session has one owner at a time
+(`sandbox_sessions.owner_id`, a lease in Postgres). A runner is connected to
+one process; another process that wants one of its sessions waits for the
+runner to reach it and takes over only once the lease is free or expired.
+
+**Tables.** Migration 166 adds the lease and in-flight columns to
+`sandbox_sessions` and creates `app_agent_workspaces`: one row per run with a
+sandbox open (its session id and the kept-file versions it started from),
+deleted when the sandbox is closed.
+
 ## Local development
 
 `make dev` starts a local runner beside Kit (`scripts/dev-runner.sh`; `make
@@ -454,6 +513,8 @@ Without bubblewrap it says so and does nothing.
 ## Tests
 
     go test ./internal/sandbox/...  ./cmd/kit-runner/
+    go test ./internal/sandbox/ -run 'Drop|Redeploy|Lease|Hostile|Replay|Reconnect'
+    go test ./internal/apps/agents/ -run 'TestResume_'
     go test ./internal/scripts/... ./internal/apps/agents/ -run 'Script|Store'
 
 Tests that need bubblewrap skip with a message where it is missing or

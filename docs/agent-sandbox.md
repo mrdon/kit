@@ -1,8 +1,9 @@
 # Agent sandbox — kit-runner, kept files and library scripts
 
-Status: **R1, R2 and R4 built** on the `agent-sandbox` branch; R3 proposed.
+Status: **R1 to R4 built** on the `agent-sandbox` branch.
 What R4 built, and where it differs from section 5, is in
-`docs/agent-sandbox-operations.md` under "Library scripts".
+`docs/agent-sandbox-operations.md` under "Library scripts". What R3 built is
+under "As built (R3)" at the end of section 2.
 Written 2026-12-19, split out of `docs/agent-swarm.md` so it can be built as a
 **separate track, in parallel**, by its own agent. Code references checked against
 `main` at `4ddb2f3`.
@@ -213,6 +214,84 @@ survives; the rest is made resumable.
 **Still to check:** Dokku's nginx passing WebSockets through to Kit (believed to be the
 default).
 
+### As built (R3)
+
+Where this differs from the bullets above, this is what the code does.
+
+- **A session belongs to Kit's hub, not to a socket.** When a runner's connection
+  drops, its sessions are held and calls on them wait. The runner reconnects with a
+  fresh signed hello (the same nonce signature as any connection) and lists the
+  sessions it still has; Kit re-binds the ones it was holding. A held session is lost
+  (`ErrSandboxLost`, slot freed) when the grace period ends (5 minutes), when the
+  runner comes back without it, or at once when the runner is revoked. The runner, for
+  its part, destroys every sandbox if Kit stays away longer than its own grace period.
+- **Kit reads the runner's list only against its own rows.** A session id is honoured
+  only if `sandbox_sessions` has it open for that tenant and that runner id. An id
+  Kit does not know is closed on the runner; one Kit has open that the runner did not
+  list is marked lost. A runner that re-registers is a new runner id and has no
+  sessions. A session the runner has that no run in this process is driving is
+  *parked* for up to 20 minutes for a resuming run to take; after that it is destroyed.
+- **Outbox.** `exec`, `write_file` and `changed_files` carry a request id that Kit
+  makes and a hash of the request. The runner runs each id at most once per session
+  and keeps the result until Kit acknowledges it (at most 16 results or 32 MiB per
+  session; ids it has let go of are remembered as gone, never run again). After a
+  reconnect Kit asks for the id: *done* returns the result, *unknown* means the
+  request never arrived and is sent again under the same id, *gone* fails the call.
+  The answer must echo the id and hash Kit asked about; one that does not ends the
+  session. The outbox is in the runner's memory.
+- **Owner lease, in Postgres, not Redis.** `sandbox_sessions.owner_id` and
+  `owner_expires_at`: a process claims a session only if the lease is free, its own or
+  expired, in one statement scoped by tenant; it renews every 30 seconds and the
+  lease lasts 90. A handle that finds it is no longer the owner stops without touching
+  the runner or the row. Postgres was chosen over Redis `SET NX` so the lease and the
+  session row cannot disagree, and so losing Redis cannot produce two owners. There is
+  no forwarding between Kit processes: a runner is connected to one process, and the
+  other waits for it.
+- **The command in flight.** Before Kit sends an `exec` it writes the request id and
+  hash on the session row. A process that takes the session over asks the runner for
+  that id once and gets the result, "never ran" or "result lost"; it is never sent
+  again.
+- **Graceful shutdown** (`cmd/kit/shutdown.go`, `agents.Shutdown`). On SIGTERM Kit
+  stops claiming jobs and opening sandboxes, then, while HTTP drains, for each run
+  with a sandbox open: lets a workspace tool call already running have 5 seconds,
+  stops the run, saves `keep/` through the same sync-back as the end of a run, records
+  the hand-off, releases the lease and gives the job back to the scheduler with the
+  run still `running`. `main` returns only when that is done (bounded at 25 seconds).
+- **Resume** (`run_recover.go`). A run claimed while `running` is carried on when it
+  was handed off, or when the scheduler's stuck-job recovery handed it back and it had
+  a sandbox, **and** every tool call whose result was never recorded is a workspace
+  tool. It re-attaches to its sandbox, or, if that is gone, gets a fresh one from the
+  last saved kept files on its next workspace call; either way a message in the
+  transcript says what happened (`prompts/user_agent_recovered.tmpl`). If any
+  unrecorded call is something else (a comment, a message, a card), Kit cannot know
+  whether it happened: the run is not resumed, what its sandbox still holds under
+  `keep/` is saved, and it ends as interrupted, as before R3. Runs without a sandbox
+  are not resumed either; that part of the proposal ("helps every agent run") was not
+  built.
+- **A killed Kit is found by the scheduler's existing recovery**, not by a boot hook:
+  the claim's heartbeat stops, and the job is handed back when it is stale (in the
+  first 15 minutes after a boot that takes 15 minutes; see `scheduler.staleCutoff`).
+  Scheduler claiming, heartbeats and fencing are unchanged. The parked session waits
+  20 minutes, so a run recovered inside that window gets its sandbox back.
+
+**Exactly once, and where it stops.**
+
+| What happens mid-command | The command | Its result |
+|---|---|---|
+| Connection drops, runner process lives | runs on, once | delivered once after reconnect |
+| Request never reached the runner | sent again under the same id, runs once | delivered |
+| Runner process dies or restarts | dies with it; not run again | session lost, the model is told |
+| Kit is killed | runs on, once | the resumed run is given it once; or told it was lost |
+| Kit shuts down cleanly | 5 seconds to finish, then killed | the resumed run is told which |
+| Result larger than the outbox | ran once | "result lost"; not run again |
+
+A command is never run twice. What is not promised is a result for every command: when
+the runner dies, or the outbox had to let a result go, the model is told the command's
+outcome is unknown and has to look at its files. Kept files are saved by sync-back
+only (at the end of a stretch or at shutdown), each save checked against the version
+the run started from, so a resumed run that saves again writes a new version of what
+changed and nothing twice.
+
 ## 3. Temp files vs kept files
 
 A folder convention. The default is thrown away; keeping is deliberate. Kit enforces it
@@ -243,11 +322,11 @@ when the run ends, so the agent never manages the sandbox's lifetime.
 - `prompts/system_agent_run.tmpl` explains the layout in one paragraph.
 - **Failed or abandoned runs still save** kept files, marked with the failed run. Every
   save is a version, so a bad write rolls back; lost work is worse than a stray file.
-  - This holds while the Kit process lives to do the saving: a run that fails, hits
-    its turn limit or has its context cancelled. It does **not** yet hold across a
-    deploy. On shutdown Kit waits for its HTTP server, not for agent runs, so a run
-    cut off by a restart can lose what it had not saved. That is R3 (grace period,
-    resume on boot).
+  - They are **saved on shutdown** too: on SIGTERM Kit saves `keep/` for every run
+    with a sandbox open before it exits, and the run carries on in the next process
+    (section 2, "As built (R3)"). If Kit is killed outright, nothing is saved at that
+    moment, but the sandbox lives on its runner and the run that resumes, or ends,
+    saves what it holds.
 - **Two runs editing one file:** the save checks the version the run started from. If
   it moved, the new bytes are saved as `<name>.conflict-<run>` and the task gets a
   comment. No silent overwrite. The same goes for a file someone deleted while the run
