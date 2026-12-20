@@ -587,6 +587,7 @@ As built (P6):
 - Batch API for cron runs; card reminders before expiry.
 - Merging people's memories and rules into the agent memory model.
 - Market comparison and borrowable ideas: `docs/agent-market-notes.md`.
+- Next design (tasks as the only trigger, subagents): `docs/agent-tasks-and-subagents.md`.
 
 As built (P5), and where it differs from the list above:
 
