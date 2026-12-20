@@ -113,8 +113,13 @@ func (s *AgentService) DeleteBinding(ctx context.Context, c *services.Caller, id
 	if err != nil {
 		return err
 	}
-	_, err = deleteBinding(ctx, s.pool, c.TenantID, b.ID)
-	return err
+	if _, err = deleteBinding(ctx, s.pool, c.TenantID, b.ID); err != nil {
+		return err
+	}
+	if kind, ok := agenthooks.TriggerKindByName(b.Kind); ok && kind.Deleted != nil {
+		kind.Deleted(ctx, b.hook())
+	}
+	return nil
 }
 
 // bindingFor loads a binding the caller may edit.

@@ -457,7 +457,7 @@ func TestTenantIsolation(t *testing.T) {
 		t.Errorf("tenant B reading tenant A's task: err = %v", err)
 	}
 	// A tenant A agent is not an agent in tenant B: no check, no run.
-	isAgent, err := b.svc.checkAssign(b.ctx, b.admin, func() (role uuid.UUID, err error) { return b.admin.RoleIDs[0], nil }, promo.UserID)
+	isAgent, err := b.svc.checkAssign(b.ctx, b.admin, func() (role, user uuid.UUID, err error) { return b.admin.RoleIDs[0], uuid.Nil, nil }, promo.UserID)
 	if isAgent || err != nil {
 		t.Errorf("tenant B treating tenant A's agent as an agent: isAgent=%v err=%v", isAgent, err)
 	}

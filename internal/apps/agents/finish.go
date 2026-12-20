@@ -176,8 +176,8 @@ func (s *AgentService) prepareFinish(ctx context.Context, run *Run, in FinishInp
 	if *nextID == run.AgentUserID {
 		return nil, nil, nil, errors.New("you can't reassign the task to yourself; use outcome blocked or done")
 	}
-	taskRole := func() (uuid.UUID, error) { return task.ScopeRoleID(ctx, run.TenantID, t.ScopeID) }
-	if _, err := s.checkAssign(ctx, agentCaller, taskRole, *nextID); err != nil {
+	taskOwner := func() (uuid.UUID, uuid.UUID, error) { return task.ScopeOwner(ctx, run.TenantID, t.ScopeID) }
+	if _, err := s.checkAssign(ctx, agentCaller, taskOwner, *nextID); err != nil {
 		return nil, nil, nil, err
 	}
 	if u, _ := models.GetUserByID(ctx, s.pool, run.TenantID, *nextID); u != nil && u.DisplayName != nil {

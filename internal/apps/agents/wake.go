@@ -28,9 +28,9 @@ import (
 // written: the task's role has to be one of the agent's, and whoever is
 // assigning has to be an admin or share a role with it.
 //
-// taskRole is asked for only once the assignee is known to be an agent:
+// taskOwner is asked for only once the assignee is known to be an agent:
 // giving a task to a person needs nothing from the task's scope.
-func (s *AgentService) checkAssign(ctx context.Context, c *services.Caller, taskRole func() (uuid.UUID, error), assigneeID uuid.UUID) (bool, error) {
+func (s *AgentService) checkAssign(ctx context.Context, c *services.Caller, taskOwner func() (uuid.UUID, uuid.UUID, error), assigneeID uuid.UUID) (bool, error) {
 	a, err := getAgent(ctx, s.pool, c.TenantID, assigneeID)
 	if err != nil {
 		return false, err
@@ -38,17 +38,12 @@ func (s *AgentService) checkAssign(ctx context.Context, c *services.Caller, task
 	if a == nil {
 		return false, nil // a person
 	}
-	roleID, err := taskRole()
+	roleID, subject, err := taskOwner()
 	if err != nil {
 		return true, err
 	}
 	if roleID == uuid.Nil {
-		// A personal task: no role to hold. Whoever can see it may hand it
-		// to an agent that is on; the person's opt-in covers the rest.
-		if a.DeletedAt != nil || !a.Enabled {
-			return true, fmt.Errorf("%s can't take work right now; pick another assignee", a.Name)
-		}
-		return true, nil
+		return true, s.checkPersonalAssign(ctx, c.TenantID, a, subject)
 	}
 	if a.DeletedAt != nil {
 		return true, errors.New("that agent has been deleted; pick another assignee")
@@ -79,6 +74,29 @@ func (s *AgentService) checkAssign(ctx context.Context, c *services.Caller, task
 		}
 	}
 	return true, fmt.Errorf("you can only give work to %s if you are an admin or share one of its roles", a.Name)
+}
+
+// checkPersonalAssign: a personal task is about one person, so it goes
+// only to an agent that is on and that the person has opted in to (through
+// a binding of a personal kind). Nobody can hand someone's mail to another
+// agent that happens to exist.
+func (s *AgentService) checkPersonalAssign(ctx context.Context, tenantID uuid.UUID, a *Agent, subject uuid.UUID) error {
+	if a.DeletedAt != nil || !a.Enabled {
+		return fmt.Errorf("%s can't take work right now; pick another assignee", a.Name)
+	}
+	var ok bool
+	if err := s.pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM trigger_bindings b
+			JOIN trigger_optins o ON o.tenant_id = b.tenant_id AND o.binding_id = b.id
+			WHERE b.tenant_id = $1 AND b.agent_user_id = $2 AND b.enabled AND o.user_id = $3 AND o.enabled)`,
+		tenantID, a.UserID, subject).Scan(&ok); err != nil {
+		return fmt.Errorf("checking who the person has opted in to: %w", err)
+	}
+	if !ok {
+		return fmt.Errorf("this task is about one person and %s is not an agent they have opted in to; pick another assignee", a.Name)
+	}
+	return nil
 }
 
 // onTaskEvent is task.OnAgentWork.Notify. It must not fail the task write
@@ -349,6 +367,11 @@ func (s *AgentService) insertRunJob(ctx context.Context, tx pgx.Tx, tenant *mode
 		return nil, err
 	}
 	reply := replyTargetFor(a, t)
+	if _, subject, err := task.ScopeOwner(ctx, tenant.ID, t.ScopeID); err == nil && subject != uuid.Nil {
+		// A personal task is about one person's private data: nothing is
+		// posted to the agent's channel and there is no reply tool.
+		reply = replyTarget{}
+	}
 	runCfg := runJobConfig{
 		RunID: runID, TaskID: &t.ID,
 		OriginChannel: reply.Channel, OriginThread: reply.ThreadTS,

@@ -312,11 +312,11 @@ func returnRunQuota(ctx context.Context, pool *pgxpool.Pool, k triageKey, batch 
 // renumbered reports whether triage has seen this mailbox under more
 // than one UIDVALIDITY, after which a bare UID no longer names one
 // message.
-func renumbered(ctx context.Context, pool *pgxpool.Pool, tenantID, userID uuid.UUID) (bool, error) {
+func renumbered(ctx context.Context, pool *pgxpool.Pool, k triageKey) (bool, error) {
 	var n int
 	err := pool.QueryRow(ctx, `
 		SELECT count(DISTINCT uid_validity) FROM app_task_triage_mail
-		WHERE tenant_id = $1 AND user_id = $2`, tenantID, userID).Scan(&n)
+		WHERE tenant_id = $1 AND binding_id = $2 AND user_id = $3`, k.TenantID, k.BindingID, k.UserID).Scan(&n)
 	if err != nil {
 		return false, fmt.Errorf("checking the mailbox's numbering: %w", err)
 	}

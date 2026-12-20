@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/mrdon/kit/internal/apps"
 	"github.com/mrdon/kit/internal/apps/agents/agenthooks"
@@ -77,6 +78,7 @@ func (a *TaskApp) registerEmailTrigger() {
 		Poll:           a.pollMail,
 		Payload:        a.mailPayload,
 		Settled:        a.mailSettled,
+		Deleted:        a.mailDeleted,
 	})
 	if err != nil && !errors.Is(err, agenthooks.ErrKindRegistered) {
 		slog.Error("registering the email.new_mail trigger kind", "error", err)
@@ -93,6 +95,7 @@ func (a *TaskApp) pollMail(ctx context.Context, in agenthooks.PollInput) error {
 	if a.enc == nil {
 		return errors.New("mailbox credentials are not available")
 	}
+	a.dropOptedOut(ctx, in)
 	var errs []error
 	for _, person := range a.pollOrder(ctx, in) {
 		if err := a.pollPerson(ctx, in, person); err != nil {
@@ -215,22 +218,96 @@ func (a *TaskApp) openBatch(ctx context.Context, in agenthooks.PollInput, k tria
 // batch is dropped with nothing counted against its mail. Either way the
 // poll goes on to read the mailbox again (again is true).
 func (a *TaskApp) carryOn(ctx context.Context, in agenthooks.PollInput, k triageKey, batch uuid.UUID, count int) (again bool, err error) {
-	res, err := a.askForTask(ctx, in, k, batch, count)
-	if err != nil {
+	var res agenthooks.Opened
+	out := agenthooks.OutcomeInfra
+	if a.heldByAnother(ctx, in, k, batch) {
+		// The binding now names a different agent: the old one's task
+		// can't be woken for it. The batch is dropped, uncounted, and
+		// the mail read again by a new task.
+		if err := a.cancelPendingTask(ctx, k, batch, "The binding moved to another agent; its mail is read again in a new task."); err != nil {
+			return false, err
+		}
+		res.Exhausted = true
+	} else if res, err = a.askForTask(ctx, in, k, batch, count); err != nil {
 		return false, err
 	}
-	var out agenthooks.Outcome
 	switch {
 	case res.Closed:
 		out = agenthooks.OutcomeCompleted
 	case res.Exhausted:
-		out = agenthooks.OutcomeInfra
 	default:
 		return false, nil
 	}
 	settled, serr := settleTriagePending(ctx, a.svc.pool, k, batch, out, triageBatchSize, false)
 	a.afterSettle(ctx, k, in.Binding.AgentUserID, batch, settled, serr, a.ownsHandoff(ctx, k))
 	return serr == nil, serr
+}
+
+// heldByAnother reports whether the batch's open task is assigned to
+// someone other than the binding's agent (the binding was repointed).
+func (a *TaskApp) heldByAnother(ctx context.Context, in agenthooks.PollInput, k triageKey, batch uuid.UUID) bool {
+	var assignee *uuid.UUID
+	err := a.svc.pool.QueryRow(ctx, `
+		SELECT assignee_user_id FROM app_tasks
+		WHERE tenant_id = $1 AND dedup_key = $2 AND status NOT IN ('done', 'cancelled')`,
+		k.TenantID, "trigger:"+k.BindingID.String()+":"+batchDedupKey(batch)).Scan(&assignee)
+	return err == nil && assignee != nil && *assignee != in.Binding.AgentUserID
+}
+
+// cancelPendingTask cancels the open task of one batch, found by its key.
+func (a *TaskApp) cancelPendingTask(ctx context.Context, k triageKey, batch uuid.UUID, why string) error {
+	var id uuid.UUID
+	err := a.svc.pool.QueryRow(ctx, `
+		SELECT id FROM app_tasks WHERE tenant_id = $1 AND dedup_key = $2 AND status NOT IN ('done', 'cancelled')`,
+		k.TenantID, "trigger:"+k.BindingID.String()+":"+batchDedupKey(batch)).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("finding a batch's task: %w", err)
+	}
+	return a.cancelBatchTask(ctx, k.TenantID, id, why)
+}
+
+// dropOptedOut clears the batches of people who are no longer polled (they
+// opted out): the batch's task is cancelled and the cursor stays, so the
+// mail is read if they opt in again.
+func (a *TaskApp) dropOptedOut(ctx context.Context, in agenthooks.PollInput) {
+	rows, err := a.svc.pool.Query(ctx, `
+		SELECT user_id, pending_batch_id FROM app_task_triage_mailboxes
+		WHERE tenant_id = $1 AND binding_id = $2 AND pending_batch_id IS NOT NULL AND NOT (user_id = ANY($3))`,
+		in.Binding.TenantID, in.Binding.ID, in.People)
+	if err != nil {
+		slog.Warn("email.new_mail: looking for batches of people who opted out", "error", err)
+		return
+	}
+	type held struct{ user, batch uuid.UUID }
+	var all []held
+	for rows.Next() {
+		var h held
+		if err := rows.Scan(&h.user, &h.batch); err == nil {
+			all = append(all, h)
+		}
+	}
+	rows.Close()
+	for _, h := range all {
+		k := triageKey{TenantID: in.Binding.TenantID, BindingID: in.Binding.ID, UserID: h.user}
+		if err := a.cancelPendingTask(ctx, k, h.batch, "The person turned this off, so their mail was not read."); err != nil {
+			slog.Warn("email.new_mail: cancelling an opted-out batch's task", "error", err)
+		}
+		if _, err := settleTriagePending(ctx, a.svc.pool, k, h.batch, agenthooks.OutcomeCompleted, triageBatchSize, false); err != nil {
+			slog.Warn("email.new_mail: clearing an opted-out batch", "error", err)
+		}
+	}
+}
+
+// mailDeleted drops what was kept for a binding that was deleted.
+func (a *TaskApp) mailDeleted(ctx context.Context, b agenthooks.Binding) {
+	for _, table := range []string{"app_task_triage_mailboxes", "app_task_triage_mail"} {
+		if _, err := a.svc.pool.Exec(ctx, "DELETE FROM "+table+" WHERE tenant_id = $1 AND binding_id = $2", b.TenantID, b.ID); err != nil {
+			slog.Warn("email.new_mail: dropping a deleted binding's rows", "table", table, "error", err)
+		}
+	}
 }
 
 func (a *TaskApp) openTask(ctx context.Context, in agenthooks.PollInput, k triageKey, batch uuid.UUID, count int) error {

@@ -120,7 +120,7 @@ func (q *settleQueue) flush(_ context.Context) {
 // gone); that run is completed, not failed, and Settled hears of it.
 func (a *AgentsApp) preparePayload(ctx context.Context, rc *runCtx) (stop bool, err error) {
 	t := rc.task
-	if t == nil || t.TriggerBindingID == nil || rc.resumed || rc.recovery != nil {
+	if t == nil || t.TriggerBindingID == nil || rc.resumed || rc.recovery != nil || rc.run.Status == StatusWaitingDecision {
 		return false, nil
 	}
 	b, err := getBinding(ctx, a.pool, rc.tenant.ID, *t.TriggerBindingID)

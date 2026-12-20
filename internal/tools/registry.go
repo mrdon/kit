@@ -133,10 +133,7 @@ type ExecContext struct {
 	// memory about that person and nobody else's.
 	SubjectUserID *uuid.UUID
 
-	// RunTaskID is the task a named agent's run is working, if any.
-	// Caller() carries it so a tool can tell which task's batch it is
-	// acting in.
-	RunTaskID *uuid.UUID
+	RunScope // the task a named agent's run is working (run_scope.go)
 
 	// GateRoleScopes scopes any approval card minted in this run to these
 	// roles instead of the whole tenant. A named agent's run sets it to the

@@ -54,6 +54,9 @@ type TriggerKind struct {
 	// (Open queued it and it was turned away) is settled after Poll
 	// returns, never from inside Open, so Poll may hold a lock across Open.
 	Settled func(ctx context.Context, b Binding, t TaskRef, out Outcome)
+	// Deleted, when set, is told after a binding of the kind is deleted,
+	// so the kind can drop what it kept for it.
+	Deleted func(ctx context.Context, b Binding)
 }
 
 // Binding is one connection of a kind to an agent.

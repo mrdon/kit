@@ -115,7 +115,7 @@ func (s *TaskService) triageDedupKey(ctx context.Context, k triageKey, batch *uu
 	if err != nil {
 		return "", err
 	}
-	again, err := renumbered(ctx, s.pool, k.TenantID, subject)
+	again, err := renumbered(ctx, s.pool, k)
 	if err != nil {
 		return "", err
 	}

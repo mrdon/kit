@@ -110,11 +110,11 @@ func (a *AgentsApp) execute(ctx context.Context, job *models.Job) error {
 		return err
 	}
 	if err := a.openSession(ctx, rc); err != nil {
-		return a.failRun(ctx, rc, "could not start: "+err.Error())
+		return a.failRun(a.noStrike(ctx, rc), rc, "could not start: "+err.Error())
 	}
 	modelRef, err := ParseModelRef(rc.agent.DefaultModel)
 	if err != nil {
-		return a.failRun(ctx, rc, err.Error())
+		return a.failRun(a.noStrike(ctx, rc), rc, err.Error())
 	}
 	modelID := modelRef.ModelID()
 	started, err := a.startRun(ctx, rc, modelID, key)
@@ -132,7 +132,7 @@ func (a *AgentsApp) execute(ctx context.Context, job *models.Job) error {
 	defer endWork(false)
 	in, err := a.buildRunInput(ctx, rc, modelID)
 	if err != nil {
-		return a.failRun(ctx, rc, err.Error())
+		return a.failRun(a.noStrike(ctx, rc), rc, err.Error())
 	}
 	var used usageDelta
 	in.OnUsage = func(model string, u anthropic.Usage) { used.add(rc.run.ID, model, u) }
@@ -440,4 +440,14 @@ func gateRoles(roleName string) []string {
 		return nil
 	}
 	return []string{roleName}
+}
+
+// noStrike marks a failure that came before the model was ever called with
+// what a trigger's payload gathered, so the kind's Settled hook does not
+// count it against the work (the mail was never read).
+func (a *AgentsApp) noStrike(ctx context.Context, rc *runCtx) context.Context {
+	if rc.payload != "" {
+		return markInfra(ctx)
+	}
+	return ctx
 }

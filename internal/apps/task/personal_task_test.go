@@ -85,6 +85,8 @@ func checkPersonal(t *testing.T, f *fixture, who string, c *services.Caller, id 
 	if err != nil {
 		t.Fatalf("%s feed: %v", who, err)
 	}
+	// The agent's work is not a card for the person (it is for the agent).
+	want = want && who != "subject"
 	if got := containsStackTask(feed, id); got != want {
 		t.Errorf("%s: feed shows it = %v, want %v", who, got, want)
 	}
@@ -149,5 +151,41 @@ func TestPersonalTask_StaysPersonal(t *testing.T) {
 	row, err := getScopeRow(ctx, f.pool, f.tenant.ID, made.ScopeID)
 	if err != nil || row.RoleID == nil || row.UserID != nil {
 		t.Errorf("an ordinary task's scope = %+v (%v), want a role scope", row, err)
+	}
+}
+
+// A personal task an agent is working (a batch of mail) is the agent's
+// work: it is not a card in the person's swipe feed, though list and get
+// still show it to them.
+func TestPersonalTask_AssignedToAnAgentIsNotInThePersonsFeed(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	saved := OnAgentWork
+	OnAgentWork = AgentWorkHooks{
+		CheckCode: func(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) (string, error) { return "", nil },
+		CodeWake:  func(context.Context, *Task) error { return nil },
+	}
+	t.Cleanup(func() { OnAgentWork = saved })
+	res, err := f.svc.OpenForAgent(ctx, AgentTask{
+		TenantID: f.tenant.ID, App: "email", AgentUserID: f.bob.ID, Title: "Mail for Alice",
+		DedupKey: "personal:feed", Subject: &f.alice.ID, Personal: true,
+	})
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	alice := f.caller(t, f.alice)
+	for _, set := range []stackTaskSet{stackActive, stackAllOpen} {
+		got, err := listStackTasks(ctx, f.pool, alice, 50, set)
+		if err != nil {
+			t.Fatalf("feed: %v", err)
+		}
+		for _, st := range got {
+			if st.ID == res.Task.ID {
+				t.Errorf("an agent's personal task is in the person's feed (set %v)", set)
+			}
+		}
+	}
+	if _, _, err := f.svc.Get(ctx, alice, res.Task.ID); err != nil {
+		t.Errorf("the person can no longer open their own task: %v", err)
 	}
 }

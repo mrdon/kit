@@ -131,6 +131,10 @@ func gateScopes(ec *tools.ExecContext, preview tools.GateCardPreview) ([]string,
 	if len(preview.RoleScopes) > 0 || len(preview.UserScopes) > 0 {
 		return preview.RoleScopes, preview.UserScopes
 	}
+	if len(ec.GateRoleScopes) == 0 && ec.SubjectUserID != nil && ec.Caller().AgentUser {
+		// A run about one person (a personal task): the card goes to them.
+		return nil, []uuid.UUID{*ec.SubjectUserID}
+	}
 	return ec.GateRoleScopes, nil
 }
 

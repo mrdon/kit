@@ -475,9 +475,6 @@ func (s *TaskService) addComment(ctx context.Context, c *services.Caller, t *Tas
 	return nil
 }
 
-// A personal task (a user scope) is read by that person, its assignee and
-// admins, and by no one in a role.
-//
 // canRead and canWrite collapse to the same check now that visibility is
 // purely role-membership. Admin always wins; otherwise the caller must be
 // in the role that owns this task.
@@ -489,8 +486,7 @@ func (s *TaskService) canRead(ctx context.Context, c *services.Caller, t *Task) 
 	if err != nil {
 		return false
 	}
-	// A personal task is also open to its assignee, the agent the person's
-	// opt-in sent it to.
+	// A personal task is also open to its assignee (the agent), never a role.
 	if scope.UserID != nil && t.AssigneeUserID != nil && *t.AssigneeUserID == c.UserID {
 		return true
 	}

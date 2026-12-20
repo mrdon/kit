@@ -26,19 +26,21 @@ func (a *TaskApp) mailPayload(ctx context.Context, b agenthooks.Binding, t agent
 		return "", err
 	}
 	k := triageKey{TenantID: b.TenantID, BindingID: b.ID, UserID: person}
-	skip := func(why string) (string, error) {
+	skip := func(why string) (string, error) { // only for a batch still in flight
 		_ = a.cancelBatchTask(ctx, b.TenantID, t.ID, why)
 		return "", &agenthooks.SkipRun{Why: why}
-	}
-	if !a.optedIn(ctx, b, person) {
-		return skip("The person has turned this off, so their mail was not read.")
 	}
 	mb, placed, err := getTriageMailbox(ctx, a.svc.pool, k)
 	if err != nil {
 		return "", err
 	}
 	if !placed || mb.PendingBatch == nil || *mb.PendingBatch != batch {
-		return skip("This batch of mail was already dealt with.")
+		// Not in flight: a later run on this task (a comment, a
+		// reassign) works from the task and its comments, not from mail.
+		return "", nil
+	}
+	if !a.optedIn(ctx, b, person) {
+		return skip("The person has turned this off, so their mail was not read.")
 	}
 	in, err := a.intakeFor(ctx, k)
 	if err != nil {
@@ -164,13 +166,20 @@ func (a *TaskApp) ownsHandoff(ctx context.Context, k triageKey) bool {
 	return err != nil || owner == k.BindingID // no enabled binding: this one hands over
 }
 
-// openBatchTasks lists this binding's tasks for the person that are not
-// closed.
+// openBatchTasks lists this binding's earlier batch tasks for the person
+// that nothing is working and that failed: not closed, no live run, and
+// the last run (if any) did not complete. A task whose run completed and
+// is waiting on the person (blocked with a question) is theirs to answer
+// and is left alone.
 func (a *TaskApp) openBatchTasks(ctx context.Context, k triageKey) ([]uuid.UUID, error) {
 	rows, err := a.svc.pool.Query(ctx, `
 		SELECT id FROM app_tasks
 		WHERE tenant_id = $1 AND trigger_binding_id = $2 AND on_behalf_of = $3
-		  AND dedup_key LIKE $4 AND status NOT IN ('done', 'cancelled')`,
+		  AND dedup_key LIKE $4 AND status NOT IN ('done', 'cancelled')
+		  AND NOT EXISTS (SELECT 1 FROM agent_runs r WHERE r.tenant_id = app_tasks.tenant_id AND r.task_id = app_tasks.id
+		                  AND r.status IN ('queued', 'running', 'waiting_decision'))
+		  AND COALESCE((SELECT r.status FROM agent_runs r WHERE r.tenant_id = app_tasks.tenant_id AND r.task_id = app_tasks.id
+		                ORDER BY r.created_at DESC, r.id DESC LIMIT 1), 'none') <> 'completed'`,
 		k.TenantID, k.BindingID, k.UserID, "trigger:"+k.BindingID.String()+":"+batchKeyPrefix+"%")
 	if err != nil {
 		return nil, fmt.Errorf("listing earlier batch tasks: %w", err)

@@ -45,11 +45,12 @@ type AgentWorkHooks struct {
 	// CheckAssign is asked before a task is assigned to assigneeID. It
 	// returns isAgent=false for a person, and an error when the assignee
 	// is an agent the caller may not give this task to. The error text is
-	// shown to the caller. taskRole resolves the role that owns the task;
+	// shown to the caller. taskOwner resolves who owns the task: its role, or
+	// for a personal task no role and the person it is about;
 	// it is called only once the assignee is known to be an agent, so a
 	// person-to-person reassign never depends on the task's scope being a
 	// role scope.
-	CheckAssign func(ctx context.Context, c *services.Caller, taskRole func() (uuid.UUID, error), assigneeID uuid.UUID) (isAgent bool, err error)
+	CheckAssign func(ctx context.Context, c *services.Caller, taskOwner func() (roleID, userID uuid.UUID, err error), assigneeID uuid.UUID) (isAgent bool, err error)
 	// Notify is told after the change has been written. It must not fail
 	// the caller's request: whatever goes wrong is the hook's to record.
 	Notify func(ctx context.Context, ev AgentWork)
@@ -74,8 +75,8 @@ func checkAgentAssign(ctx context.Context, c *services.Caller, scopeID uuid.UUID
 	if (current != nil && *current == *next) || *next == c.UserID {
 		return false, nil
 	}
-	return OnAgentWork.CheckAssign(ctx, c, func() (uuid.UUID, error) {
-		return ScopeRoleID(ctx, c.TenantID, scopeID)
+	return OnAgentWork.CheckAssign(ctx, c, func() (uuid.UUID, uuid.UUID, error) {
+		return ScopeOwner(ctx, c.TenantID, scopeID)
 	}, *next)
 }
 
@@ -131,8 +132,8 @@ func checkUpdateAssign(ctx context.Context, pool *pgxpool.Pool, c *services.Call
 	if !staying || OnAgentWork.CheckAssign == nil {
 		return toAgent, nil
 	}
-	_, err = OnAgentWork.CheckAssign(ctx, c, func() (uuid.UUID, error) {
-		return ScopeRoleID(ctx, c.TenantID, scope)
+	_, err = OnAgentWork.CheckAssign(ctx, c, func() (uuid.UUID, uuid.UUID, error) {
+		return ScopeOwner(ctx, c.TenantID, scope)
 	}, *t.AssigneeUserID)
 	return false, err
 }
@@ -158,20 +159,27 @@ func IsClosed(status string) bool { return isClosed(status) }
 // and callers treat it as "no role to check". A tenant-wide scope is an
 // error: no task has one.
 func ScopeRoleID(ctx context.Context, tenantID, scopeID uuid.UUID) (uuid.UUID, error) {
+	role, _, err := ScopeOwner(ctx, tenantID, scopeID)
+	return role, err
+}
+
+// ScopeOwner is who owns a task scope: its role, or for a personal task
+// no role and the person it is about.
+func ScopeOwner(ctx context.Context, tenantID, scopeID uuid.UUID) (roleID, userID uuid.UUID, err error) {
 	if instance == nil || instance.svc == nil {
-		return uuid.Nil, errors.New("task app not initialised")
+		return uuid.Nil, uuid.Nil, errors.New("task app not initialised")
 	}
 	row, err := getScopeRow(ctx, instance.svc.pool, tenantID, scopeID)
 	if err != nil {
-		return uuid.Nil, err
+		return uuid.Nil, uuid.Nil, err
 	}
 	if row.RoleID == nil && row.UserID != nil {
-		return uuid.Nil, nil
+		return uuid.Nil, *row.UserID, nil
 	}
 	if row.RoleID == nil {
-		return uuid.Nil, fmt.Errorf("task scope %s is not a role scope", scopeID)
+		return uuid.Nil, uuid.Nil, fmt.Errorf("task scope %s is not a role scope", scopeID)
 	}
-	return *row.RoleID, nil
+	return *row.RoleID, uuid.Nil, nil
 }
 
 // Service returns the app's TaskService, for apps that act on tasks
