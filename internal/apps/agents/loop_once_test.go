@@ -115,7 +115,6 @@ func TestLoop_AJobSendsItsPromptOnce(t *testing.T) {
 
 func TestLoop_AnAgentRunSendsEachMessageOnce(t *testing.T) {
 	w := newWorld(t)
-	noStartDelay(t)
 	a := w.agent("Promo Poster", "post_to_channel")
 	w.assign("Announce RUNMARK night", a.UserID)
 	w.llm.script(callTool("post_to_channel", map[string]any{"channel": "C0PROMO", "text": "Trivia Thursday"}))
@@ -151,10 +150,11 @@ func TestLoop_AnAgentRunSendsEachMessageOnce(t *testing.T) {
 		}
 	}
 
-	// A scheduled run about nobody.
-	s := w.schedule(a.Name, "Write the CRONMARK report.", "")
+	// A run on a task a schedule trigger opened.
+	b := w.bindSchedule(a.Name, `{"cron":"0 8 2 * *","title":"Write the CRONMARK report {date}"}`)
 	w.llm.script(finishOnly("ok"))
-	w.fire(s)
+	w.fireAt(b, lastFire(t, w))
+	w.drain()
 	calls = w.llm.calls()
-	wantOnce(t, "scheduled run", calls[len(calls)-1], "What to do:\nWrite the CRONMARK report.")
+	wantOnce(t, "schedule trigger run", calls[len(calls)-1], "Task: Write the CRONMARK report")
 }

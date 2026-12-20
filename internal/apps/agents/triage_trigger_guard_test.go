@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mrdon/kit/internal/anthropic"
 	"github.com/mrdon/kit/internal/apps/email"
@@ -183,7 +184,7 @@ func TestMailTrigger_ACopyOfAMessageAlreadyHandledIsNotReadAgain(t *testing.T) {
 	m.optIn(m.maya, b, true)
 	m.pollMail()
 	m.behave()
-	mail := emailtest.Mail{From: "Dana <dana@acme.test>", Subject: "COPYMAIL", MessageID: "copy-1@acme.test", Text: "pay it"}
+	mail := emailtest.Mail{From: "Dana <dana@acme.test>", Subject: "COPYMAIL", MessageID: "copy-1@acme.test", Date: time.Now().Add(-time.Hour).Truncate(time.Second), Text: "pay it"}
 	box.Deliver(mail)
 	m.pollMail()
 	calls := len(m.llm.calls())

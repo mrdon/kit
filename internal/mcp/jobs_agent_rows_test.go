@@ -59,8 +59,8 @@ func TestUpdateJob_RefusesAnAgentsOwnRows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cron, err := models.CreateAgentCronJobTx(ctx, tx, tenant.ID, user.ID, "Triage the new mail", "1,16,31,46 * * * *", "UTC", []byte(stored))
-	if err != nil {
+	bindingID := uuid.New()
+	if err := models.UpsertTriggerScheduleJobTx(ctx, tx, tenant.ID, user.ID, bindingID, "Schedule: Triage the new mail", "1,16,31,46 * * * *", "UTC", true); err != nil {
 		t.Fatal(err)
 	}
 	run, err := models.CreateAgentTaskJobTx(ctx, tx, tenant.ID, user.ID, "Inbox Triage: a run", "UTC", "", []byte(stored))
@@ -69,6 +69,10 @@ func TestUpdateJob_RefusesAnAgentsOwnRows(t *testing.T) {
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
+	}
+	cron, err := models.GetTriggerScheduleJob(ctx, pool, tenant.ID, bindingID)
+	if err != nil || cron == nil {
+		t.Fatalf("loading the schedule job: %v", err)
 	}
 
 	viaMCP := func(args map[string]any) string {
@@ -113,7 +117,7 @@ func TestUpdateJob_RefusesAnAgentsOwnRows(t *testing.T) {
 		} {
 			for surface, call := range map[string]func(map[string]any) string{"mcp": viaMCP, "loop": viaLoop} {
 				out := call(args)
-				if !strings.Contains(out, "belongs to an agent") || !strings.Contains(out, "update_agent_schedule") {
+				if !strings.Contains(out, "belongs to an agent") || !strings.Contains(out, "update_trigger_binding") {
 					t.Errorf("%s, %s on an agent's %s: %q, want a refusal naming the agent tools", surface, name, kind, out)
 				}
 			}
@@ -122,12 +126,7 @@ func TestUpdateJob_RefusesAnAgentsOwnRows(t *testing.T) {
 		if err != nil || after == nil {
 			t.Fatalf("the agent's %s is gone: %v", kind, err)
 		}
-		var before, now any
-		_ = json.Unmarshal([]byte(stored), &before)
-		_ = json.Unmarshal(after.Config, &now)
-		a, _ := json.Marshal(before)
-		b, _ := json.Marshal(now)
-		if after.Description != job.Description || string(a) != string(b) {
+		if after.Description != job.Description || string(after.Config) != string(job.Config) {
 			t.Errorf("the agent's %s was changed: %q %s", kind, after.Description, after.Config)
 		}
 	}

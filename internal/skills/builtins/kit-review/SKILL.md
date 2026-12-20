@@ -52,7 +52,7 @@ Say what you would change and why, with the counts, and get the person's agreeme
 - A tool taken away, over a new one: `revoke_agent_tool`. Granting (`grant_agent_tool`) widens what the agent can do; a tool that leaves Kit files an approval card on every call.
 - Limits: `update_agent` with `max_turns_per_run`, `max_runs_per_task` or `daily_budget_usd`. Raise a limit only when runs were doing useful work when they hit it.
 - Model: `update_agent` `model` (`anthropic:haiku`, `anthropic:sonnet`, `anthropic:opus`).
-- Schedules: `list_agent_schedules`, `update_agent_schedule`.
+- Triggers: `list_trigger_bindings`, `update_trigger_binding` (switch one off, or change its settings).
 
 Pass `note` on any of these with the reason in a line. It is kept in the history, and it is what the next reviewer will read.
 
@@ -60,4 +60,4 @@ Make one change at a time, then look again after a week of runs: `get_agent_sign
 
 ## 6. Undo
 
-`restore_agent_config` (`agent`, `version`, `note`) puts back the charter, model, limits, home channel, roles, tools and schedules of an earlier version, as a new version. It never switches an agent on or off, and a schedule it has to re-create comes back paused.
+`restore_agent_config` (`agent`, `version`, `note`) puts back the charter, model, limits, home channel, roles and tools of an earlier version, as a new version. It never switches an agent on or off, and leaves its trigger bindings alone.

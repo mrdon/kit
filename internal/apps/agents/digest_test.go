@@ -58,7 +58,6 @@ func TestDigest_ProposesOnACardAndChangesNothing(t *testing.T) {
 	w := newWorld(t)
 	api := w.withKeys()
 	noUnstamped := llmkeystest.WatchUnstamped(t)
-	noStartDelay(t)
 	instance.baseURL = "https://kit.test"
 	t.Cleanup(func() { instance.baseURL = "" })
 
@@ -77,14 +76,12 @@ func TestDigest_ProposesOnACardAndChangesNothing(t *testing.T) {
 	}
 	// Helper: three runs about Omar.
 	helper := w.agent("Helper")
-	w.people("test_people", w.omar)
-	s := w.schedule(helper.Name, "Look after each person.", "test_people")
 	for range 3 {
 		w.llm.script(
 			callTool("get_memory", map[string]any{"name": "OMARS-SECRET-NOTE"}),
 			callTool(toolFinishTaskRun, map[string]any{"summary": "OMARS-SUMMARY about his landlord", "outcome": OutcomeDone}),
 		)
-		w.fire(s)
+		w.subjectRun(helper.UserID, w.omar)
 	}
 	// Quiet One: a single run, too little to review.
 	quiet := w.agent("Quiet One")

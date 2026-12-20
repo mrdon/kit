@@ -6,10 +6,9 @@ import (
 )
 
 // The kept-file and library-script blocks are one template, included by
-// the task-run prompt and the scheduled-run prompt alike: both kinds of
-// run are told about the sandbox, shown the kept-file index and shown
-// the approved scripts, in the same words.
-func TestPrompts_TaskAndScheduledRunsCarryTheSameWorkspaceBlocks(t *testing.T) {
+// the task-run prompt: a run is told about the sandbox, shown the
+// kept-file index and shown the approved scripts.
+func TestPrompts_TaskRunsCarryTheWorkspaceBlocks(t *testing.T) {
 	files := filesPromptData{Show: true, Workspace: true, Index: "keep/agent/KEPT-MARKER.csv  12 B"}
 	scripts := scriptsPromptData{Show: true, Workspace: true, Index: `SCRIPT-MARKER "Scores the leads"`}
 	block := mustRender("system_agent_workspace.tmpl", map[string]any{"Files": files, "Scripts": scripts})
@@ -21,11 +20,6 @@ func TestPrompts_TaskAndScheduledRunsCarryTheSameWorkspaceBlocks(t *testing.T) {
 	prompts := map[string]string{
 		"task run": mustRender("system_agent_run.tmpl", map[string]any{
 			"Name": "Scout", "Charter": "Score leads.", "Roles": "marketing", "ReplyTo": "",
-			"Files": files, "Scripts": scripts,
-		}),
-		"scheduled run": mustRender("system_agent_cron.tmpl", map[string]any{
-			"Name": "Scout", "Charter": "Score leads.", "Roles": "marketing",
-			"CanReply": false, "HasSubject": true, "NoExternal": true,
 			"Files": files, "Scripts": scripts,
 		}),
 	}
@@ -40,12 +34,9 @@ func TestPrompts_TaskAndScheduledRunsCarryTheSameWorkspaceBlocks(t *testing.T) {
 	// With neither, both prompts say nothing about them.
 	none := map[string]any{
 		"Name": "Scout", "Charter": "Score leads.", "Roles": "marketing", "ReplyTo": "",
-		"CanReply": false, "HasSubject": false, "NoExternal": false,
 		"Files": filesPromptData{}, "Scripts": scriptsPromptData{},
 	}
-	for _, tmpl := range []string{"system_agent_run.tmpl", "system_agent_cron.tmpl"} {
-		if p := mustRender(tmpl, none); strings.Contains(p, "Your files") || strings.Contains(p, "Library scripts") {
-			t.Errorf("%s mentions files or scripts for an agent with neither", tmpl)
-		}
+	if p := mustRender("system_agent_run.tmpl", none); strings.Contains(p, "Your files") || strings.Contains(p, "Library scripts") {
+		t.Errorf("the task-run prompt mentions files or scripts for an agent with neither")
 	}
 }

@@ -31,7 +31,6 @@ const (
 const (
 	TriggerTask    = "task"
 	TriggerComment = "comment"
-	TriggerCron    = "cron"
 	TriggerCode    = "code"
 )
 
@@ -64,8 +63,6 @@ type Run struct {
 	// WakeRequestedAt is set when a wake arrived while this run was live.
 	WakeRequestedAt *time.Time
 	WakeRequestedBy *uuid.UUID
-	// ScheduleJobID is the schedule a cron run came from.
-	ScheduleJobID *uuid.UUID
 }
 
 // IsLive reports whether the run still holds its task's one live slot.
@@ -80,7 +77,7 @@ const runColumns = `id, tenant_id, agent_user_id, task_id, job_id, session_id, t
 	requested_by, on_behalf_of, model, status, input_tokens, output_tokens,
 	cache_read_tokens, cache_write_tokens, cost_usd::float8, key_source, key_suffix,
 	summary, error, created_at, started_at, waiting_since, finished_at,
-	wake_requested_at, wake_requested_by, schedule_job_id`
+	wake_requested_at, wake_requested_by`
 
 func scanRun(row pgx.Row) (*Run, error) {
 	r := &Run{}
@@ -88,7 +85,7 @@ func scanRun(row pgx.Row) (*Run, error) {
 		&r.Trigger, &r.RequestedBy, &r.OnBehalfOf, &r.Model, &r.Status, &r.InputTokens,
 		&r.OutputTokens, &r.CacheReadTokens, &r.CacheWriteTokens, &r.CostUSD, &r.KeySource,
 		&r.KeySuffix, &r.Summary, &r.Error, &r.CreatedAt, &r.StartedAt, &r.WaitingSince,
-		&r.FinishedAt, &r.WakeRequestedAt, &r.WakeRequestedBy, &r.ScheduleJobID)
+		&r.FinishedAt, &r.WakeRequestedAt, &r.WakeRequestedBy)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil //nolint:nilnil // not found is not an error
 	}
@@ -139,10 +136,10 @@ func collectRuns(rows pgx.Rows) ([]Run, error) {
 func insertRun(ctx context.Context, q querier, r *Run) error {
 	_, err := q.Exec(ctx, `
 		INSERT INTO agent_runs (id, tenant_id, agent_user_id, task_id, job_id, trigger,
-			requested_by, on_behalf_of, model, status, summary, finished_at, schedule_job_id)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+			requested_by, on_behalf_of, model, status, summary, finished_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
 		r.ID, r.TenantID, r.AgentUserID, r.TaskID, r.JobID, r.Trigger,
-		r.RequestedBy, r.OnBehalfOf, r.Model, r.Status, r.Summary, r.FinishedAt, r.ScheduleJobID)
+		r.RequestedBy, r.OnBehalfOf, r.Model, r.Status, r.Summary, r.FinishedAt)
 	if err != nil {
 		return fmt.Errorf("inserting agent run: %w", err)
 	}

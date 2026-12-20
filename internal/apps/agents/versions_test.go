@@ -54,7 +54,6 @@ func TestVersions_EveryToolEditWritesExactlyOne(t *testing.T) {
 		t.Fatalf("creating an agent wrote %d versions, want 1", n)
 	}
 
-	var schedID string
 	mcpEdits := []struct {
 		tool string
 		args map[string]any
@@ -63,7 +62,6 @@ func TestVersions_EveryToolEditWritesExactlyOne(t *testing.T) {
 		{"grant_agent_tool", map[string]any{"agent": "Promo Writer", "tool": "list_tasks"}},
 		{"set_agent_roles", map[string]any{"agent": "Promo Writer", "roles": []any{roleMarketing, "kitchen"}}},
 		{"revoke_agent_tool", map[string]any{"agent": "Promo Writer", "tool": "list_tasks"}},
-		{toolScheduleAgent, map[string]any{"agent": "Promo Writer", "cron_expr": "0 9 * * 1", "instructions": "Plan the week."}},
 	}
 	for _, e := range mcpEdits {
 		w.wrote(id, e.tool+" over MCP", func() { w.mustMCP(w.admin, e.tool, e.args) })
@@ -74,25 +72,6 @@ func TestVersions_EveryToolEditWritesExactlyOne(t *testing.T) {
 	if v, err := getVersion(w.ctx, w.pool, w.tenant.ID, id, 2); err != nil || v.Note != "too wordy" || !strings.Contains(v.Summary, "charter") {
 		t.Errorf("v2 = %+v (err %v), want the note and a summary naming the charter", v, err)
 	}
-	scheds, err := w.svc.ListSchedules(w.ctx, w.admin, id.String())
-	if err != nil || len(scheds) != 1 {
-		t.Fatalf("schedules: %v %v", scheds, err)
-	}
-	schedID = scheds[0].ID.String()
-	for what, args := range map[string]map[string]any{
-		"pausing a schedule":  {"schedule_id": schedID, "paused": true},
-		"changing a schedule": {"schedule_id": schedID, "cron_expr": "0 10 * * 1"},
-		"deleting a schedule": {"schedule_id": schedID, "delete": true},
-	} {
-		if what == "deleting a schedule" {
-			continue // last, below
-		}
-		w.wrote(id, what, func() { w.mustMCP(w.admin, toolUpdateSchedule, args) })
-	}
-	w.wrote(id, "deleting a schedule", func() {
-		w.mustMCP(w.admin, toolUpdateSchedule, map[string]any{"schedule_id": schedID, "delete": true})
-	})
-
 	// Kit's own loop.
 	w.wrote(id, "update_agent in the loop", func() {
 		if _, err := w.loopTool(w.admin, "update_agent", map[string]any{"agent": "Promo Writer", "max_turns_per_run": 7}); err != nil {
@@ -136,35 +115,12 @@ func TestVersions_EveryToolEditWritesExactlyOne(t *testing.T) {
 	}
 }
 
-// A built-in is made in one step and has one version.
-func TestVersions_ABuiltinStartsWithOne(t *testing.T) {
-	w := newWorld(t)
-	out := w.mustMCP(w.admin, toolAddBuiltin, map[string]any{"kind": "copywriter", "roles": []any{roleMarketing}})
-	d, err := w.svc.Get(w.ctx, w.admin, "Copywriter")
-	if err != nil {
-		t.Fatalf("%v: %s", err, out)
-	}
-	if n := w.versionCount(d.UserID); n != 1 {
-		t.Errorf("add_builtin_agent wrote %d versions, want 1", n)
-	}
-	if d.BuiltinKind != "copywriter" {
-		t.Errorf("builtin kind = %q", d.BuiltinKind)
-	}
-	if v := w.latest(d.UserID); len(v.Config.Tools) == 0 || len(v.Config.Roles) != 1 {
-		t.Errorf("the first version should hold the built-in's tools and role: %+v", v.Config)
-	}
-}
-
 // Restoring a version reproduces the configuration it held, as one new
-// version, and leaves the two switches that start work alone.
+// version, and leaves the switch that starts work alone.
 func TestVersions_RestoreReproducesTheEarlierConfig(t *testing.T) {
 	w := newWorld(t)
 	a := w.agent("Promo Writer", "list_tasks", "add_task_comment")
 	id := a.UserID
-	weekly, err := w.svc.CreateSchedule(w.ctx, w.admin, ScheduleInput{Agent: a.Name, Name: "Weekly", CronExpr: "0 9 * * 1", Instructions: "Plan the week."})
-	if err != nil {
-		t.Fatal(err)
-	}
 	good := w.latest(id)
 
 	// Change everything.
@@ -177,8 +133,6 @@ func TestVersions_RestoreReproducesTheEarlierConfig(t *testing.T) {
 		{"revoke_agent_tool", map[string]any{"agent": "Promo Poet", "tool": "list_tasks"}},
 		{"grant_agent_tool", map[string]any{"agent": "Promo Poet", "tool": "get_task"}},
 		{"set_agent_roles", map[string]any{"agent": "Promo Poet", "roles": []any{"kitchen"}}},
-		{toolUpdateSchedule, map[string]any{"schedule_id": weekly.ID.String(), "delete": true}},
-		{toolScheduleAgent, map[string]any{"agent": "Promo Poet", "cron_expr": "0 12 * * *", "instructions": "Write a poem."}},
 		{"update_agent", map[string]any{"agent": "Promo Poet", "enabled": false}},
 	}
 	for _, e := range edits {
@@ -194,25 +148,16 @@ func TestVersions_RestoreReproducesTheEarlierConfig(t *testing.T) {
 		t.Errorf("restore version = source %q from %v note %q", now.Source, now.RestoredFrom, now.Note)
 	}
 
-	// Everything a restore covers is back; schedule ids and the two
-	// switches are not part of that.
+	// Everything a restore covers is back; the enabled switch is not part
+	// of that.
 	want, got := good.Config, now.Config
 	if got.Enabled {
 		t.Error("a restore switched the agent back on; it must leave enabled alone")
 	}
-	if !strings.Contains(out, "does not switch an agent on or off") || !strings.Contains(out, "paused") {
+	if !strings.Contains(out, "does not switch an agent on or off") {
 		t.Errorf("the restore should say what it left alone: %s", out)
 	}
-	if len(got.Schedules) != 1 || !got.Schedules[0].Paused {
-		t.Fatalf("schedules after restore = %+v, want the weekly one, re-created paused", got.Schedules)
-	}
 	want.Enabled, got.Enabled = false, false
-	for i := range want.Schedules {
-		want.Schedules[i].ID, want.Schedules[i].Paused = "", false
-	}
-	for i := range got.Schedules {
-		got.Schedules[i].ID, got.Schedules[i].Paused = "", false
-	}
 	if !reflect.DeepEqual(want, got) {
 		t.Errorf("restored config differs from v%d:\nwant %+v\n got %+v", good.Version, want, got)
 	}

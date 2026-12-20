@@ -131,7 +131,7 @@ var agentTools = []services.ToolMeta{
 	{
 		Name: "list_agent_runs",
 		Description: "List recent agent runs, newest first: status, what triggered each, cost, and the task it was for. " +
-			"Admins see every run, without the summary of a run that was about one person. Anyone else sees only the runs that were about them (a scheduled run over their own mailbox, say).",
+			"Admins see every run, without the summary of a run that was about one person. Anyone else sees only the runs that were about them (a triage run over their own mailbox, say).",
 		Schema: services.Props(map[string]any{
 			"agent":   services.Field("string", "Only this agent's runs (name or UUID). Omit for all agents."),
 			"task_id": services.Field("string", "Only the runs on this task (its UUID)."),

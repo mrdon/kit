@@ -312,18 +312,10 @@ type runJobConfig struct {
 	TaskID        *uuid.UUID `json:"task_id,omitempty"`
 	OriginChannel string     `json:"origin_channel,omitempty"`
 	OriginThread  string     `json:"origin_thread,omitempty"`
-	// ScheduleID is the schedule a cron run came from (cron.go).
-	ScheduleID *uuid.UUID `json:"schedule_id,omitempty"`
-	// NoExternal drops the agent's tools that leave Kit from this run: it
-	// has nobody to put the approval card in front of (cronPolicy).
-	NoExternal bool `json:"no_external,omitempty"`
 }
 
 // policy compiles the tool policy for a run with this config.
 func (c runJobConfig) policy(granted []string) *models.Policy {
-	if c.NoExternal {
-		granted = withoutExternal(granted)
-	}
 	return compilePolicy(granted, c.canReply())
 }
 

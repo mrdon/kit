@@ -99,14 +99,29 @@ func (p *promoWorld) taskCount() int {
 	return n
 }
 
-// copywriter makes the built-in Copywriter in the marketing role and
-// turns promo drafting on by binding the events.promo_due trigger to it.
+// copywriterTools are what a promo copywriter needs: read the event and
+// its poster, and file a draft card. It can post nothing.
+var copywriterTools = []string{"get_event", "list_events", "list_posters", "get_poster", "create_decision"}
+
+// makeCopywriter creates an agent that drafts promo copy, in the
+// marketing role, the way an admin sets one up (docs/agents.md).
+func (p *promoWorld) makeCopywriter() *AgentDetail {
+	p.t.Helper()
+	d, err := p.svc.CreateConfigured(p.ctx, p.admin, CreateInput{
+		Name: "Copywriter", Description: "You write promotional copy for this venue's events, one post at a time.",
+		Model: "anthropic:sonnet",
+	}, []string{roleMarketing}, copywriterTools)
+	if err != nil {
+		p.t.Fatalf("creating the Copywriter: %v", err)
+	}
+	return d
+}
+
+// copywriter makes the Copywriter and turns promo drafting on by binding
+// the events.promo_due trigger to it.
 func (p *promoWorld) copywriter() *AgentDetail {
 	p.t.Helper()
-	out := p.mustMCP(p.admin, toolAddBuiltin, map[string]any{"kind": events.BuiltinCopywriter, "roles": []any{roleMarketing}})
-	if !strings.Contains(out, events.TriggerPromoDue) || !strings.Contains(out, "not doing anything yet") {
-		p.t.Fatalf("add_builtin_agent should say how to turn it on: %s", out)
-	}
+	p.makeCopywriter()
 	p.bind(events.TriggerPromoDue, "Copywriter")
 	d, err := p.svc.Get(p.ctx, p.admin, "Copywriter")
 	if err != nil {
@@ -115,7 +130,7 @@ func (p *promoWorld) copywriter() *AgentDetail {
 	return d
 }
 
-func TestCopywriter_BuiltinIsMadeInOneStepAndOffUntilTurnedOn(t *testing.T) {
+func TestCopywriter_AgentDoesNothingUntilABindingTurnsItOn(t *testing.T) {
 	p := newPromoWorld(t)
 	e := p.event("Trivia Night")
 
@@ -127,39 +142,13 @@ func TestCopywriter_BuiltinIsMadeInOneStepAndOffUntilTurnedOn(t *testing.T) {
 		t.Fatalf("the item should be on the list as to-do: %+v", it)
 	}
 
-	if out := p.mustMCP(p.admin, toolAddBuiltin, map[string]any{}); !strings.Contains(out, "copywriter:") {
-		t.Errorf("add_builtin_agent with no kind should list the kinds: %s", out)
-	}
-	if out, isErr := p.mcp(p.admin, toolAddBuiltin, map[string]any{"kind": "copywriter"}); !isErr || !strings.Contains(out, "pass roles") {
-		t.Errorf("a copywriter with no role should be refused: %s", out)
-	}
-	if out, isErr := p.mcp(p.maya, toolAddBuiltin, map[string]any{"kind": "copywriter", "roles": []any{roleMarketing}}); !isErr {
-		t.Errorf("a non-admin made a built-in agent: %s", out)
-	}
-	if list, _ := p.svc.List(p.ctx, p.admin); len(list) != 0 {
-		t.Fatalf("refused calls left %d agent(s) behind", len(list))
-	}
-
-	// Made, but still off: making the agent does not start the work.
-	out, err := p.loopTool(p.admin, toolAddBuiltin, map[string]any{"kind": "copywriter", "roles": []any{roleMarketing}})
-	if err != nil || !strings.Contains(out, "Created Copywriter") {
-		t.Fatalf("add_builtin_agent in the loop: %q, %v", out, err)
-	}
-	d, err := p.svc.Get(p.ctx, p.admin, "Copywriter")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if d.DefaultModel != "anthropic:sonnet" || !slices.Equal(d.Roles, []string{roleMarketing}) ||
-		!strings.Contains(d.Description, "promotional copy") {
-		t.Errorf("the Copywriter: model %q roles %v charter %.40q", d.DefaultModel, d.Roles, d.Description)
-	}
-	for _, tool := range []string{"get_event", "get_poster", "list_posters", "create_decision"} {
-		if !slices.Contains(d.Granted, tool) {
-			t.Errorf("the Copywriter was not granted %s: %v", tool, d.Granted)
-		}
-	}
+	// An agent exists, but no binding connects it: still nothing.
+	d := p.makeCopywriter()
 	if n := p.sync(); n != 0 || p.taskCount() != 0 {
-		t.Fatalf("an agent that exists but is not set as the copywriter got %d task(s)", n)
+		t.Fatalf("an agent with no binding got %d task(s)", n)
+	}
+	if d.DefaultModel != "anthropic:sonnet" || !slices.Equal(d.Roles, []string{roleMarketing}) {
+		t.Errorf("the Copywriter: model %q roles %v", d.DefaultModel, d.Roles)
 	}
 
 	// The tool that used to set it is gone from both surfaces: the binding

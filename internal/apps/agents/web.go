@@ -20,7 +20,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/mrdon/kit/internal/apps"
-	"github.com/mrdon/kit/internal/apps/agents/agenthooks"
 	"github.com/mrdon/kit/internal/apps/console"
 	"github.com/mrdon/kit/internal/auth"
 	"github.com/mrdon/kit/internal/models"
@@ -48,14 +47,13 @@ func registerConsoleRoutes(mux apps.Mux, a *AgentsApp) {
 	mux.Handle("GET "+base+"agents", admin(a.handleList))
 	mux.Handle("POST "+base+"agents", admin(a.handleCreate))
 	mux.Handle("GET "+base+"agents/meta", admin(a.handleMeta))
-	mux.Handle("POST "+base+"agents/builtin", admin(a.handleAddBuiltin))
 	mux.Handle("GET "+base+"agents/{id}", admin(a.handleGet))
 	mux.Handle("PATCH "+base+"agents/{id}", admin(a.handleUpdate))
 	mux.Handle("DELETE "+base+"agents/{id}", admin(a.handleDelete))
-	mux.Handle("POST "+base+"agents/{id}/builtin-switch", admin(a.handleBuiltinSwitch))
-	mux.Handle("POST "+base+"agents/{id}/schedules", admin(a.handleScheduleCreate))
-	mux.Handle("PATCH "+base+"agent-schedules/{id}", admin(a.handleScheduleUpdate))
-	mux.Handle("DELETE "+base+"agent-schedules/{id}", admin(a.handleScheduleDelete))
+	mux.Handle("GET "+base+"agents/{id}/triggers", admin(a.handleTriggerList))
+	mux.Handle("POST "+base+"agents/{id}/triggers", admin(a.handleTriggerCreate))
+	mux.Handle("PATCH "+base+"agent-triggers/{id}", admin(a.handleTriggerUpdate))
+	mux.Handle("DELETE "+base+"agent-triggers/{id}", admin(a.handleTriggerDelete))
 	mux.Handle("GET "+base+"agents/{id}/spend", admin(a.handleSpend))
 	mux.Handle("GET "+base+"agents/{id}/signals", admin(a.handleSignals))
 	mux.Handle("GET "+base+"agents/{id}/review", admin(a.handleReview))
@@ -89,7 +87,7 @@ func writeErr(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, services.ErrForbidden):
 		console.WriteErr(w, http.StatusForbidden, "Only admins can manage agents.")
-	case errors.Is(err, ErrAgentNotFound), errors.Is(err, ErrVersionNotFound), errors.Is(err, ErrScheduleNotFound),
+	case errors.Is(err, ErrAgentNotFound), errors.Is(err, ErrVersionNotFound), errors.Is(err, ErrBindingNotFound),
 		errors.Is(err, models.ErrJobNotFound), errors.Is(err, services.ErrNotFound):
 		console.WriteErr(w, http.StatusNotFound, "Not found.")
 	case errors.As(err, &pgErr), errors.As(err, &netErr), errors.Is(err, pgx.ErrNoRows),
@@ -109,7 +107,7 @@ func (a *AgentsApp) handleList(w http.ResponseWriter, r *http.Request, c *servic
 	}
 	out := make([]agentDetailJSON, 0, len(list))
 	for i := range list {
-		row := agentDetailJSON{agentJSON: toAgentJSON(&list[i]), Schedules: []scheduleJSON{}}
+		row := agentDetailJSON{agentJSON: toAgentJSON(&list[i])}
 		if sp, err := a.svc.Spend(r.Context(), c, list[i].UserID.String(), 1); err == nil {
 			row.SpentToday = sp.TodayUSD
 		}
@@ -119,28 +117,15 @@ func (a *AgentsApp) handleList(w http.ResponseWriter, r *http.Request, c *servic
 }
 
 type metaJSON struct {
-	Tools       []toolJSON    `json:"tools"`
-	Roles       []string      `json:"roles"`
-	Models      []string      `json:"models"`
-	SubjectSets []namedJSON   `json:"subject_sets"`
-	Builtins    []builtinKind `json:"builtins"`
-}
-
-type namedJSON struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
-}
-
-type builtinKind struct {
-	Kind      string `json:"kind"`
-	Name      string `json:"name"`
-	Summary   string `json:"summary"`
-	NeedsRole bool   `json:"needs_role"`
+	Tools        []toolJSON        `json:"tools"`
+	Roles        []string          `json:"roles"`
+	Models       []string          `json:"models"`
+	TriggerKinds []triggerKindJSON `json:"trigger_kinds"`
 }
 
 // handleMeta is what the form needs to offer choices: the tools that can
-// be granted with what each does, the roles, the model tiers, the groups
-// a schedule can run over and the built-in kinds.
+// be granted with what each does, the roles, the model tiers and the
+// trigger kinds a binding can be made of.
 func (a *AgentsApp) handleMeta(w http.ResponseWriter, r *http.Request, c *services.Caller) {
 	roles, err := models.ListRoles(r.Context(), a.pool, c.TenantID)
 	if err != nil {
@@ -148,7 +133,7 @@ func (a *AgentsApp) handleMeta(w http.ResponseWriter, r *http.Request, c *servic
 		return
 	}
 	out := metaJSON{
-		Tools: []toolJSON{}, Roles: []string{}, SubjectSets: []namedJSON{}, Builtins: []builtinKind{},
+		Tools: []toolJSON{}, Roles: []string{}, TriggerKinds: triggerKinds(),
 		Models: []string{"anthropic:haiku", "anthropic:sonnet", "anthropic:opus"},
 	}
 	for _, t := range GrantableTools() {
@@ -158,12 +143,6 @@ func (a *AgentsApp) handleMeta(w http.ResponseWriter, r *http.Request, c *servic
 		if role.Name != models.RoleMember && role.Name != models.RoleAdmin {
 			out.Roles = append(out.Roles, role.Name)
 		}
-	}
-	for _, set := range agenthooks.SubjectSets() {
-		out.SubjectSets = append(out.SubjectSets, namedJSON{Name: set.Name, Description: set.Description})
-	}
-	for _, b := range agenthooks.Builtins() {
-		out.Builtins = append(out.Builtins, builtinKind{Kind: b.Kind, Name: b.Name, Summary: b.Summary, NeedsRole: b.NeedsRole})
 	}
 	console.WriteJSON(w, http.StatusOK, out)
 }
@@ -220,32 +199,14 @@ func (a *AgentsApp) handleCreate(w http.ResponseWriter, r *http.Request, c *serv
 	a.writeDetail(w, r, c, d.UserID)
 }
 
-func (a *AgentsApp) handleAddBuiltin(w http.ResponseWriter, r *http.Request, c *services.Caller) {
-	var b struct {
-		Kind        string   `json:"kind"`
-		Name        string   `json:"name"`
-		Roles       []string `json:"roles"`
-		HomeChannel string   `json:"home_channel"`
-	}
-	if !console.ReadJSON(w, r, &b, maxAgentBody) {
-		return
-	}
-	d, _, err := a.svc.AddBuiltin(r.Context(), c, AddBuiltinInput{Kind: b.Kind, Name: b.Name, Roles: b.Roles, HomeChannel: b.HomeChannel})
-	if err != nil {
-		writeErr(w, r, err)
-		return
-	}
-	a.writeDetail(w, r, c, d.UserID)
-}
-
 func (a *AgentsApp) handleGet(w http.ResponseWriter, r *http.Request, c *services.Caller) {
 	if id, ok := console.PathUUID(w, r, "id"); ok {
 		a.writeDetail(w, r, c, id)
 	}
 }
 
-// writeDetail answers with an agent's page: the agent, its schedules,
-// its built-in switch, its current version and today's spend.
+// writeDetail answers with an agent's page: the agent, its current
+// version and today's spend.
 func (a *AgentsApp) writeDetail(w http.ResponseWriter, r *http.Request, c *services.Caller, id uuid.UUID) {
 	ctx, ref := r.Context(), id.String()
 	d, err := a.svc.Get(ctx, c, ref)
@@ -253,25 +214,7 @@ func (a *AgentsApp) writeDetail(w http.ResponseWriter, r *http.Request, c *servi
 		writeErr(w, r, err)
 		return
 	}
-	out := agentDetailJSON{agentJSON: toAgentJSON(d), Schedules: []scheduleJSON{}}
-	scheds, err := a.svc.ListSchedules(ctx, c, ref)
-	if err != nil {
-		writeErr(w, r, err)
-		return
-	}
-	for i := range scheds {
-		out.Schedules = append(out.Schedules, toScheduleJSON(&scheds[i]))
-	}
-	st, err := a.svc.BuiltinState(ctx, c, ref)
-	if err != nil {
-		// The page still opens; the switch says why it can't be read.
-		slog.Warn("reading built-in agent state", "agent_id", id, "error", err)
-		st = &BuiltinState{Kind: d.BuiltinKind, Detail: "Its status could not be read just now."}
-	}
-	if st != nil {
-		b := builtinJSON(*st)
-		out.Builtin = &b
-	}
+	out := agentDetailJSON{agentJSON: toAgentJSON(d)}
 	if _, versions, err := a.svc.ListVersions(ctx, c, ref); err == nil && len(versions) > 0 {
 		out.Version = versions[0].Version
 	}
@@ -307,34 +250,6 @@ func (a *AgentsApp) handleDelete(w http.ResponseWriter, r *http.Request, c *serv
 		return
 	}
 	console.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
-}
-
-func (a *AgentsApp) handleBuiltinSwitch(w http.ResponseWriter, r *http.Request, c *services.Caller) {
-	id, ok := console.PathUUID(w, r, "id")
-	if !ok {
-		return
-	}
-	var b struct {
-		On   bool   `json:"on"`
-		Role string `json:"role"`
-	}
-	if !console.ReadJSON(w, r, &b, maxAgentBody) {
-		return
-	}
-	msg, err := a.svc.SwitchBuiltin(r.Context(), c, id.String(), b.On, b.Role)
-	if err != nil {
-		writeErr(w, r, err)
-		return
-	}
-	st, err := a.svc.BuiltinState(r.Context(), c, id.String())
-	if err != nil || st == nil {
-		writeErr(w, r, errors.Join(err, services.ErrNotFound))
-		return
-	}
-	// The owning app answers a request it won't carry out in words
-	// rather than with an error (as its tool does), so the page is told
-	// whether the switch actually moved.
-	console.WriteJSON(w, http.StatusOK, map[string]any{"message": msg, "moved": st.On == b.On, "builtin": builtinJSON(*st)})
 }
 
 func queryInt(r *http.Request, key string) int {

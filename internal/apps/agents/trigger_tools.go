@@ -231,6 +231,9 @@ func formatBindings(vs []BindingView) string {
 		}
 		if v.Personal {
 			fmt.Fprintf(&b, "    you are opted in: %t\n", v.OptedIn)
+			if v.CanEdit {
+				fmt.Fprintf(&b, "    people opted in: %d\n", v.OptedInCount)
+			}
 		}
 	}
 	return strings.TrimRight(b.String(), "\n")

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
@@ -46,14 +47,11 @@ type Agent struct {
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
 	SlackUserID    string
-	// BuiltinKind is the built-in this agent was made from
-	// (add_builtin_agent); empty for one an admin wrote.
-	BuiltinKind string
 }
 
 const agentColumns = `p.tenant_id, p.user_id, COALESCE(u.display_name, ''), p.description,
 	p.default_model, p.icon_emoji, p.enabled, p.max_turns_per_run, p.max_runs_per_task,
-	p.daily_budget_usd::float8, p.created_by, p.deleted_at, p.created_at, p.updated_at, u.slack_user_id, p.home_channel, p.builtin_kind`
+	p.daily_budget_usd::float8, p.created_by, p.deleted_at, p.created_at, p.updated_at, u.slack_user_id, p.home_channel`
 
 const agentFrom = ` FROM agent_profiles p JOIN users u ON u.id = p.user_id AND u.tenant_id = p.tenant_id `
 
@@ -61,7 +59,7 @@ func scanAgent(row pgx.Row) (*Agent, error) {
 	a := &Agent{}
 	err := row.Scan(&a.TenantID, &a.UserID, &a.Name, &a.Description, &a.DefaultModel,
 		&a.IconEmoji, &a.Enabled, &a.MaxTurnsPerRun, &a.MaxRunsPerTask, &a.DailyBudgetUSD,
-		&a.CreatedBy, &a.DeletedAt, &a.CreatedAt, &a.UpdatedAt, &a.SlackUserID, &a.HomeChannel, &a.BuiltinKind)
+		&a.CreatedBy, &a.DeletedAt, &a.CreatedAt, &a.UpdatedAt, &a.SlackUserID, &a.HomeChannel)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil //nolint:nilnil // not found is not an error
 	}
@@ -156,7 +154,10 @@ func updateAgent(ctx context.Context, tx pgx.Tx, a *Agent) error {
 // softDeleteAgent retires an agent: disabled, stamped deleted, stripped of
 // its roles and tools, and renamed so the name can be used again. The
 // users row stays, so the tasks and comments it authored keep their author.
-func softDeleteAgent(ctx context.Context, tx pgx.Tx, a *Agent) error {
+//
+// It returns the bindings it removed, so the caller can run each kind's
+// Deleted hook once the transaction has committed.
+func softDeleteAgent(ctx context.Context, tx pgx.Tx, a *Agent) ([]TriggerBinding, error) {
 	steps := []struct {
 		what string
 		sql  string
@@ -168,41 +169,62 @@ func softDeleteAgent(ctx context.Context, tx pgx.Tx, a *Agent) error {
 			[]any{a.TenantID, a.UserID}},
 		{"removing agent tools", `DELETE FROM agent_tools WHERE tenant_id = $1 AND agent_user_id = $2`,
 			[]any{a.TenantID, a.UserID}},
-		{"removing agent schedules", `DELETE FROM jobs WHERE tenant_id = $1 AND created_by = $2 AND job_type = $3`,
-			[]any{a.TenantID, a.UserID, models.JobTypeAgentCron}},
 		{"renaming deleted agent", `UPDATE users SET display_name = $3 WHERE tenant_id = $1 AND id = $2 AND is_agent`,
 			[]any{a.TenantID, a.UserID, fmt.Sprintf("%s (deleted %s)", a.Name, a.UserID.String()[:8])}},
 	}
-	if err := removeAgentBindings(ctx, tx, a); err != nil {
-		return err
+	removed, err := removeAgentBindings(ctx, tx, a)
+	if err != nil {
+		return nil, err
 	}
 	for _, s := range steps {
 		if _, err := tx.Exec(ctx, s.sql, s.args...); err != nil {
-			return fmt.Errorf("%s: %w", s.what, err)
+			return nil, fmt.Errorf("%s: %w", s.what, err)
 		}
 	}
-	return nil
+	return removed, nil
 }
 
 // removeAgentBindings deletes the agent's trigger bindings, letting each
 // kind drop what it keeps for them (a schedule's job) in the same
-// transaction.
-func removeAgentBindings(ctx context.Context, tx pgx.Tx, a *Agent) error {
+// transaction. It returns them for the Deleted hooks, which run after
+// the commit (runDeletedHooks).
+func removeAgentBindings(ctx context.Context, tx pgx.Tx, a *Agent) ([]TriggerBinding, error) {
 	bs, err := listBindings(ctx, tx, a.TenantID, "", &a.UserID, false)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for i := range bs {
 		if kind, ok := agenthooks.TriggerKindByName(bs[i].Kind); ok && kind.Removed != nil {
 			if err := kind.Removed(ctx, tx, bs[i].hook()); err != nil {
-				return fmt.Errorf("removing trigger binding: %w", err)
+				return nil, fmt.Errorf("removing trigger binding: %w", err)
 			}
 		}
 		if _, err := deleteBinding(ctx, tx, a.TenantID, bs[i].ID); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return nil
+	return bs, nil
+}
+
+// runDeletedHooks tells each removed binding's kind it is gone, so it can
+// drop what it kept (a mail trigger's pending batches, open batch tasks
+// and mailbox rows). Best effort: the delete has already committed, so a
+// failure is logged, not returned.
+func runDeletedHooks(ctx context.Context, removed []TriggerBinding) {
+	for i := range removed {
+		kind, ok := agenthooks.TriggerKindByName(removed[i].Kind)
+		if !ok || kind.Deleted == nil {
+			continue
+		}
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					slog.Error("a trigger kind's Deleted hook panicked", "kind", removed[i].Kind, "binding_id", removed[i].ID, "panic", r)
+				}
+			}()
+			kind.Deleted(ctx, removed[i].hook())
+		}()
+	}
 }
 
 // grantTool records a grant. Granting twice is a no-op.
@@ -302,7 +324,7 @@ func listUsableAgents(ctx context.Context, q querier, tenantID uuid.UUID, roleID
 		err := rows.Scan(&a.TenantID, &a.UserID, &a.Name, &a.Description, &a.DefaultModel,
 			&a.IconEmoji, &a.Enabled, &a.MaxTurnsPerRun, &a.MaxRunsPerTask, &a.DailyBudgetUSD,
 			&a.CreatedBy, &a.DeletedAt, &a.CreatedAt, &a.UpdatedAt, &a.SlackUserID, &a.HomeChannel,
-			&a.BuiltinKind, &a.RoleIDs, &a.RoleNames)
+			&a.RoleIDs, &a.RoleNames)
 		if err != nil {
 			return nil, fmt.Errorf("scanning usable agent: %w", err)
 		}

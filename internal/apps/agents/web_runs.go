@@ -1,6 +1,6 @@
 package agents
 
-// Console API: runs, spend, signals, reviews, versions and schedules.
+// Console API: runs, spend, signals, reviews and versions.
 
 import (
 	"net/http"
@@ -218,64 +218,4 @@ func (a *AgentsApp) handleRestore(w http.ResponseWriter, r *http.Request, c *ser
 		out["version"] = res.Version.Version
 	}
 	console.WriteJSON(w, http.StatusOK, out)
-}
-
-type scheduleBody struct {
-	Name         *string `json:"name"`
-	CronExpr     *string `json:"cron_expr"`
-	Instructions *string `json:"instructions"`
-	Subjects     string  `json:"subjects"`
-	Paused       *bool   `json:"paused"`
-	Note         string  `json:"note"`
-}
-
-func (a *AgentsApp) handleScheduleCreate(w http.ResponseWriter, r *http.Request, c *services.Caller) {
-	id, ok := console.PathUUID(w, r, "id")
-	if !ok {
-		return
-	}
-	var b scheduleBody
-	if !console.ReadJSON(w, r, &b, maxAgentBody) {
-		return
-	}
-	sched, err := a.svc.CreateSchedule(WithChangeNote(r.Context(), b.Note), c, ScheduleInput{
-		Agent: id.String(), Name: deref(b.Name), CronExpr: deref(b.CronExpr),
-		Instructions: deref(b.Instructions), Subjects: b.Subjects,
-	})
-	if err != nil {
-		writeErr(w, r, err)
-		return
-	}
-	console.WriteJSON(w, http.StatusOK, toScheduleJSON(sched))
-}
-
-func (a *AgentsApp) handleScheduleUpdate(w http.ResponseWriter, r *http.Request, c *services.Caller) {
-	id, ok := console.PathUUID(w, r, "id")
-	if !ok {
-		return
-	}
-	var b scheduleBody
-	if !console.ReadJSON(w, r, &b, maxAgentBody) {
-		return
-	}
-	sched, err := a.svc.UpdateSchedule(WithChangeNote(r.Context(), b.Note), c, id, ScheduleUpdate{
-		CronExpr: b.CronExpr, Instructions: b.Instructions, Name: b.Name, Paused: b.Paused,
-	})
-	if err != nil {
-		writeErr(w, r, err)
-		return
-	}
-	console.WriteJSON(w, http.StatusOK, toScheduleJSON(sched))
-}
-
-func (a *AgentsApp) handleScheduleDelete(w http.ResponseWriter, r *http.Request, c *services.Caller) {
-	id, ok := console.PathUUID(w, r, "id")
-	if !ok {
-		return
-	}
-	if _, err := a.svc.UpdateSchedule(r.Context(), c, id, ScheduleUpdate{Delete: true}); err != nil {
-		writeErr(w, r, err)
-		return
-	}
-	console.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

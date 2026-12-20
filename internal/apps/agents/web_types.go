@@ -31,7 +31,6 @@ type agentJSON struct {
 	DailyBudgetUSD float64    `json:"daily_budget_usd"`
 	Roles          []string   `json:"roles"`
 	Tools          []toolJSON `json:"tools"`
-	BuiltinKind    string     `json:"builtin_kind"`
 	UpdatedAt      time.Time  `json:"updated_at"`
 }
 
@@ -41,7 +40,7 @@ func toAgentJSON(d *AgentDetail) agentJSON {
 		IconEmoji: d.IconEmoji, HomeChannel: d.HomeChannel, Enabled: d.Enabled,
 		MaxTurnsPerRun: d.MaxTurnsPerRun, MaxRunsPerTask: d.MaxRunsPerTask, DailyBudgetUSD: d.DailyBudgetUSD,
 		Roles: nonNil(d.Roles), Tools: make([]toolJSON, 0, len(d.Granted)),
-		BuiltinKind: d.BuiltinKind, UpdatedAt: d.UpdatedAt,
+		UpdatedAt: d.UpdatedAt,
 	}
 	for _, t := range d.Granted {
 		effect, _ := ToolEffect(t)
@@ -57,45 +56,8 @@ func nonNil(list []string) []string {
 	return list
 }
 
-type scheduleJSON struct {
-	ID           string     `json:"id"`
-	Name         string     `json:"name"`
-	CronExpr     string     `json:"cron_expr"`
-	Timezone     string     `json:"timezone"`
-	Instructions string     `json:"instructions"`
-	Subjects     string     `json:"subjects"`
-	Paused       bool       `json:"paused"`
-	NextRunAt    *time.Time `json:"next_run_at"`
-	LastRunAt    *time.Time `json:"last_run_at"`
-	LastError    string     `json:"last_error"`
-}
-
-func toScheduleJSON(s *Schedule) scheduleJSON {
-	out := scheduleJSON{
-		ID: s.ID.String(), Name: s.Name, CronExpr: s.CronExpr, Timezone: s.Timezone,
-		Instructions: s.Instructions, Subjects: s.Subjects, Paused: s.Paused,
-		LastRunAt: s.LastRunAt, LastError: s.LastError,
-	}
-	if !s.Paused && !s.NextRunAt.IsZero() {
-		out.NextRunAt = &s.NextRunAt
-	}
-	return out
-}
-
-type builtinJSON struct {
-	Kind      string `json:"kind"`
-	Summary   string `json:"summary"`
-	On        bool   `json:"on"`
-	Detail    string `json:"detail"`
-	Legacy    string `json:"legacy"`
-	NeedsRole bool   `json:"needs_role"`
-	CanSwitch bool   `json:"can_switch"`
-}
-
 type agentDetailJSON struct {
 	agentJSON
-	Schedules []scheduleJSON `json:"schedules"`
-	Builtin   *builtinJSON   `json:"builtin"`
 	// Version is the configuration version now in force; 0 before any.
 	Version    int     `json:"version"`
 	SpentToday float64 `json:"spent_today_usd"`

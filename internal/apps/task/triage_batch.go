@@ -270,7 +270,7 @@ func mailInFlight(ctx context.Context, pool *pgxpool.Pool, k triageKey, batch *u
 var errRunQuota = errors.New("this run has made as many as its batch allows")
 
 // takeRunQuota counts one more task or briefing against the batch in
-// flight. A run with no batch in flight (a subject set other than mail)
+// flight. A run with no batch in flight (a trigger kind other than mail)
 // is not counted here.
 func takeRunQuota(ctx context.Context, pool *pgxpool.Pool, k triageKey, batch *uuid.UUID, column string) error {
 	if column != "pending_tasks" && column != "pending_briefings" {

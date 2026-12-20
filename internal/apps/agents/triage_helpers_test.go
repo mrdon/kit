@@ -24,27 +24,35 @@ import (
 
 const triageName = "Inbox Triage"
 
+// triageTools is the tool list of the example inbox triage agent in the
+// user guide: it reads mail and makes tasks, and cannot send or post.
+var triageTools = []string{
+	"search_emails", "read_email", "find_similar_tasks", "create_task", "create_briefing",
+	"save_memory", "search_memories", "forget_memory",
+}
+
 type mailWorld struct {
 	*world
 	api  *keyedAPI
 	imap *emailtest.Server
-	// binding is the email.new_mail binding of the built-in Inbox Triage
-	// agent that every person opts in to (mailbox).
+	// binding is the email.new_mail binding of the Inbox Triage agent
+	// that every person opts in to (mailbox).
 	binding *TriggerBinding
 }
 
 // newMailWorld wires the mailbox credentials the way cmd/kit does, makes
-// the built-in triage agent and binds email.new_mail to it, and refuses
+// the triage agent and binds email.new_mail to it, and refuses
 // any network call that is not to this process.
 func newMailWorld(t *testing.T) *mailWorld {
 	t.Helper()
 	m := newMailWorldBare(t)
-	out := m.mustMCP(m.admin, toolAddBuiltin, map[string]any{"kind": task.BuiltinInboxTriage})
-	if !strings.Contains(out, "create_trigger_binding") || !strings.Contains(out, task.TriggerEmailNewMail) {
-		t.Fatalf("add_builtin_agent should say how to turn triage on: %s", out)
-	}
-	if _, err := m.svc.SetRoles(m.ctx, m.admin, triageName, []string{roleMarketing}); err != nil {
-		t.Fatalf("giving triage its role: %v", err)
+	// The setup the user guide describes: haiku, read-only mail tools, a
+	// turn limit that fits a batch of ten.
+	if _, err := m.svc.CreateConfigured(m.ctx, m.admin, CreateInput{
+		Name: triageName, Description: "You triage people's inboxes, one person and one batch of new mail per run.",
+		Model: "anthropic:haiku", MaxTurnsPerRun: 40,
+	}, []string{roleMarketing}, triageTools); err != nil {
+		t.Fatalf("creating the triage agent: %v", err)
 	}
 	m.binding = m.bindMail(triageName)
 	return m
@@ -55,7 +63,6 @@ func newMailWorld(t *testing.T) *mailWorld {
 func newMailWorldBare(t *testing.T) *mailWorld {
 	t.Helper()
 	w := newWorld(t)
-	noStartDelay(t)
 	llmkeystest.RefuseOutsideCalls(t)
 	m := &mailWorld{world: w, api: w.withKeys(), imap: emailtest.NewServer(t)}
 	enc := instance.enc

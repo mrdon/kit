@@ -415,3 +415,6 @@ func DeleteJob(ctx context.Context, pool *pgxpool.Pool, tenantID, jobID uuid.UUI
 	}
 	return nil
 }
+
+// ErrJobNotFound is returned when a job a write names does not exist.
+var ErrJobNotFound = errors.New("job not found")

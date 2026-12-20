@@ -22,16 +22,13 @@ import (
 )
 
 const (
-	// BuiltinInboxTriage is the kind add_builtin_agent knows the agent by.
-	BuiltinInboxTriage = "inbox_triage"
-
 	// triageBatchSize is how many messages one run is shown. A backlog
 	// larger than this is worked off oldest first, a batch per run. A
 	// message that needs a task costs about three turns (read it, look
-	// for a task that covers it, create one), so a full batch fits in
-	// triageMaxTurns with room for the briefing and a few memory calls.
+	// for a task that covers it, create one), so a full batch needs the
+	// agent's turn limit set near 40 (the user guide's inbox triage
+	// example does).
 	triageBatchSize = 10
-	triageMaxTurns  = 40
 	triageInbox     = "INBOX"
 	// triageMailboxBackoff is how long a mailbox that will not open is
 	// left alone between tries.
@@ -42,21 +39,6 @@ const (
 
 func (a *TaskApp) registerTriage() {
 	agenthooks.RegisterBriefingGate("task.triage", a.briefingQuota)
-	agenthooks.RegisterBuiltin(agenthooks.Builtin{
-		Kind:    BuiltinInboxTriage,
-		Name:    "Inbox Triage",
-		Summary: "Reads each opted-in person's new mail and opens tasks for what needs doing.",
-		Charter: mustRender("system_charter_inbox_triage.tmpl", nil),
-		Model:   "anthropic:haiku",
-		Tools: []string{
-			"search_emails", "read_email", toolFindSimilarTasks, "create_task", "create_briefing",
-			"save_memory", "search_memories", "forget_memory",
-		},
-		MaxTurnsPerRun: triageMaxTurns,
-		NextStep: "to turn inbox triage on, call create_trigger_binding with kind=\"" + TriggerEmailNewMail + "\", agent=\"{agent}\" and a role. " +
-			"Then each person turns it on for themselves (Tasks settings, or set_trigger_optin). {agent} checks their inbox every 15 minutes, " +
-			"opens one task about them per batch of new mail, and cannot send or post anything.",
-	})
 }
 
 // briefingQuota counts a briefing against the batch in flight for the run

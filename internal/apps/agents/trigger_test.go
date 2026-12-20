@@ -219,15 +219,12 @@ func TestSubject_NoToolSurfaceCanSetIt(t *testing.T) {
 
 func TestRuns_ASubjectsTranscriptOpensOnlyForThem(t *testing.T) {
 	w := newWorld(t)
-	noStartDelay(t)
 	a := w.agent("Helper")
-	w.people("test_people", w.omar)
-	s := w.schedule(a.Name, "Look after each person.", "test_people")
 	w.llm.script(
 		callTool("get_memory", map[string]any{"name": "SECRET-IN-TRANSCRIPT"}),
 		callTool(toolFinishTaskRun, map[string]any{"summary": "SUMMARY-FOR-OMAR", "outcome": OutcomeDone}),
 	)
-	w.fire(s)
+	w.subjectRun(a.UserID, w.omar)
 	run := w.onlyRun()
 	args := map[string]any{"run_id": run.ID.String()}
 

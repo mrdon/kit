@@ -92,9 +92,6 @@ func (a *AgentsApp) execute(ctx context.Context, job *models.Job) error {
 	if err != nil || rc == nil {
 		return err
 	}
-	if rc.isCron() {
-		return a.executeCron(ctx, rc) // no task: cron_run.go
-	}
 	// However this stretch ends, the message that asked for the work
 	// should say where it stands.
 	defer func() {
@@ -157,7 +154,9 @@ func (a *AgentsApp) afterLoop(ctx context.Context, rc *runCtx, endWork func(bool
 	if err := addRunUsage(sctx, a.pool, rc.tenant.ID, rc.run.ID, used); err != nil {
 		slog.Error("recording agent run usage", "run_id", rc.run.ID, "error", err)
 	}
-	return a.settle(sctx, rc, res, runErr, interrupted)
+	err := a.settle(sctx, rc, res, runErr, interrupted)
+	a.svc.work.noteOnRun(sctx, rc.run) // kept-file problems of a run whose task is gone
+	return err
 }
 
 // startRun marks the run running in its session: started, or carried on
@@ -235,7 +234,7 @@ func (a *AgentsApp) preflight(ctx context.Context, rc *runCtx) (stop bool, err e
 		// that is safe, left alone when another stretch may still have
 		// it, ended as interrupted otherwise (run_recover.go).
 		return a.resumeOrEnd(ctx, rc)
-	case rc.task == nil && !rc.isCron():
+	case rc.task == nil:
 		return true, a.failRun(ctx, rc, "the task this run was for no longer exists")
 	case rc.task != nil && task.IsClosed(rc.task.Status):
 		_, err := endRun(ctx, a.pool, rc.tenant.ID, rc.run.ID, StatusCompleted,
@@ -382,7 +381,7 @@ func (a *AgentsApp) park(ctx context.Context, rc *runCtx) error {
 		return err
 	}
 	if rc.task == nil {
-		return nil // a scheduled run has no task to have been closed
+		return nil
 	}
 	t, err := task.Service().GetUnscoped(ctx, rc.tenant.ID, rc.task.ID)
 	if err != nil {

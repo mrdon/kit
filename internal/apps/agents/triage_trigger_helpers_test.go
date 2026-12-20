@@ -61,21 +61,6 @@ func (m *mailWorld) pollMail() {
 	m.drain()
 }
 
-// drain runs queued runs until none is left.
-func (m *mailWorld) drain() {
-	m.t.Helper()
-	for range 8 {
-		m.runDue()
-		queued := false
-		for _, r := range m.runs() {
-			queued = queued || r.Status == StatusQueued
-		}
-		if !queued {
-			return
-		}
-	}
-}
-
 // boxState is where one binding has read one person's mailbox to.
 type boxState struct {
 	Found    bool

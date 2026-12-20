@@ -72,3 +72,16 @@ func nameTakenOr(err error) error {
 	}
 	return err
 }
+
+// taskOfJob is agenthooks.TaskOfJob: the task the run carried by a job is
+// working, when it has one.
+func (s *AgentService) taskOfJob(ctx context.Context, tenantID, jobID uuid.UUID) (uuid.UUID, bool, error) {
+	run, err := getRunByJob(ctx, s.pool, tenantID, jobID)
+	if err != nil {
+		return uuid.Nil, false, err
+	}
+	if run == nil || run.TaskID == nil {
+		return uuid.Nil, false, nil
+	}
+	return *run.TaskID, true, nil
+}

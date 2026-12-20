@@ -134,20 +134,12 @@ func TestWorkspace_KeepOverflowSavesWhatWasListed_RealRunner(t *testing.T) {
 	agents.ScenarioKeepOverflow(t, realRunner)
 }
 
-func TestWorkspace_ScheduledRunKeepsAFileForItsNextRun_Fake(t *testing.T) {
-	agents.ScenarioCronWorkspace(t, fake)
+func TestWorkspace_RunAboutOnePersonHasOnlyTheirFiles_Fake(t *testing.T) {
+	agents.ScenarioSubjectRunFiles(t, fake)
 }
 
-func TestWorkspace_ScheduledRunKeepsAFileForItsNextRun_RealRunner(t *testing.T) {
-	agents.ScenarioCronWorkspace(t, realRunner)
-}
-
-func TestWorkspace_ScheduledRunAboutOnePersonHasOnlyTheirFiles_Fake(t *testing.T) {
-	agents.ScenarioCronSubjectFiles(t, fake)
-}
-
-func TestWorkspace_ScheduledRunAboutOnePersonHasOnlyTheirFiles_RealRunner(t *testing.T) {
-	agents.ScenarioCronSubjectFiles(t, realRunner)
+func TestWorkspace_RunAboutOnePersonHasOnlyTheirFiles_RealRunner(t *testing.T) {
+	agents.ScenarioSubjectRunFiles(t, realRunner)
 }
 
 func TestWorkspace_FinishIsHeldAfterAFailedWorkspaceCall_Fake(t *testing.T) {

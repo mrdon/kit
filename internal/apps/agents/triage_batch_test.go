@@ -7,7 +7,6 @@ import (
 
 	"github.com/mrdon/kit/internal/anthropic"
 	"github.com/mrdon/kit/internal/apps/email/emailtest"
-	"github.com/mrdon/kit/internal/apps/task"
 )
 
 // shownMail reports which of BATCH-1..n a request put before the model.
@@ -189,9 +188,9 @@ func TestTriage_TwoUnfinishedRunsHalveABatch(t *testing.T) {
 	}
 }
 
-// The built-in is sized so a full batch fits in one run, and has no tool
-// it cannot use.
-func TestTriage_TheBuiltinFitsAFullBatchAndHasNoAttachmentTool(t *testing.T) {
+// The example triage agent is sized so a full batch fits in one run, and
+// has no tool it cannot use.
+func TestTriage_TheExampleSetupFitsAFullBatchAndHasNoAttachmentTool(t *testing.T) {
 	m := newMailWorld(t)
 	d, err := m.svc.Get(m.ctx, m.admin, triageName)
 	if err != nil {
@@ -204,9 +203,5 @@ func TestTriage_TheBuiltinFitsAFullBatchAndHasNoAttachmentTool(t *testing.T) {
 		if tool == "read_attachment" {
 			t.Error("Inbox Triage is granted read_attachment, which cannot read mail attachments")
 		}
-	}
-	out := m.mustMCP(m.admin, toolAddBuiltin, map[string]any{"kind": task.BuiltinInboxTriage, "name": "Second Triage"})
-	if !strings.Contains(out, "create_trigger_binding") {
-		t.Errorf("the built-in should say how to turn it on: %s", out)
 	}
 }

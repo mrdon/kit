@@ -13,9 +13,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/google/uuid"
-
-	"github.com/mrdon/kit/internal/models"
 	"github.com/mrdon/kit/internal/services"
 )
 
@@ -175,9 +172,9 @@ type RestoreResult struct {
 // (a tool that can no longer be granted, a role that is gone or a name
 // since taken refuses the whole restore).
 //
-// Two switches are never moved by a restore, because flipping them starts
-// or stops work: whether the agent is enabled, and whether a schedule is
-// paused. A schedule the restore has to re-create comes back paused.
+// Whether the agent is enabled is never moved by a restore, because
+// flipping it starts or stops work. Trigger bindings are not part of an
+// agent's configuration snapshot and a restore leaves them alone.
 func (s *AgentService) Restore(ctx context.Context, c *services.Caller, ref string, version int) (*RestoreResult, error) {
 	a, err := s.resolveForAdmin(ctx, c, ref)
 	if err != nil {
@@ -205,9 +202,6 @@ func (s *AgentService) Restore(ctx context.Context, c *services.Caller, ref stri
 	inner := asBatch(WithChangeSource(ctx, SourceRestore))
 	res := &RestoreResult{}
 	applyErr := s.applyEdit(inner, c, a, edit)
-	if applyErr == nil {
-		res.Notes, applyErr = s.restoreSchedules(inner, c, a, cfg.Schedules)
-	}
 	if cfg.Enabled != a.Enabled {
 		res.Notes = append(res.Notes, fmt.Sprintf("%s was %s at v%d and is %s now; a restore does not switch an agent on or off.",
 			a.Name, enabledWord(cfg.Enabled), version, enabledWord(a.Enabled)))
@@ -229,78 +223,4 @@ func enabledWord(on bool) string {
 		return "enabled"
 	}
 	return "disabled"
-}
-
-// pairSchedules pairs each wanted schedule with a current one: by id,
-// else by content. used marks the current ones that found a partner.
-func pairSchedules(have []Schedule, want []services.AgentConfigSchedule) (map[int]*Schedule, map[uuid.UUID]bool) {
-	pair := map[int]*Schedule{}
-	used := map[uuid.UUID]bool{}
-	for pass := range 2 {
-		for i, w := range want {
-			if pair[i] != nil {
-				continue
-			}
-			for j := range have {
-				h := &have[j]
-				same := h.ID.String() == w.ID
-				if pass == 1 {
-					same = h.CronExpr == w.CronExpr && h.Instructions == w.Instructions && h.Subjects == w.Subjects
-				}
-				if same && !used[h.ID] {
-					pair[i], used[h.ID] = h, true
-					break
-				}
-			}
-		}
-	}
-	return pair, used
-}
-
-// restoreSchedules makes the agent's schedules those of an old version:
-// ones it no longer had are removed, ones that still exist get their old
-// timing and instructions, and ones since deleted are created again,
-// paused.
-func (s *AgentService) restoreSchedules(ctx context.Context, c *services.Caller, a *Agent, want []services.AgentConfigSchedule) ([]string, error) {
-	jobs, err := models.ListAgentCronJobs(ctx, s.pool, c.TenantID, &a.UserID)
-	if err != nil {
-		return nil, err
-	}
-	have := make([]Schedule, 0, len(jobs))
-	for i := range jobs {
-		have = append(have, *scheduleFromJob(&jobs[i], a.Name))
-	}
-	pair, used := pairSchedules(have, want)
-	for i := range have {
-		if !used[have[i].ID] {
-			if _, err := s.UpdateSchedule(ctx, c, have[i].ID, ScheduleUpdate{Delete: true}); err != nil {
-				return nil, err
-			}
-		}
-	}
-	var notes []string
-	for i, w := range want {
-		if h := pair[i]; h != nil {
-			if h.CronExpr == w.CronExpr && h.Instructions == w.Instructions && h.Name == w.Name {
-				continue
-			}
-			_, err := s.UpdateSchedule(ctx, c, h.ID, ScheduleUpdate{CronExpr: &w.CronExpr, Instructions: &w.Instructions, Name: &w.Name})
-			if err != nil {
-				return notes, err
-			}
-			continue
-		}
-		made, err := s.CreateSchedule(ctx, c, ScheduleInput{
-			Agent: a.UserID.String(), Name: w.Name, CronExpr: w.CronExpr, Instructions: w.Instructions, Subjects: w.Subjects,
-		})
-		if err != nil {
-			return notes, fmt.Errorf("re-creating schedule %q: %w", w.Name, err)
-		}
-		paused := true
-		if _, err := s.UpdateSchedule(ctx, c, made.ID, ScheduleUpdate{Paused: &paused}); err != nil {
-			return notes, err
-		}
-		notes = append(notes, fmt.Sprintf("Schedule %q was created again, paused. Resume it when you want it to run.", w.Name))
-	}
-	return notes, nil
 }

@@ -41,12 +41,11 @@ func JobScheduleRefusal(err error) (string, bool) {
 // link to its run or schedule; editing or deleting it here would go
 // round the agent's own checks and its version history.
 var errAgentJob = &JobScheduleError{Reason: "This job belongs to an agent, so update_job can't change or delete it. " +
-	"Use update_agent_schedule for a schedule, update_trigger_binding for a schedule trigger, and update_agent for the agent itself."}
+	"Use update_trigger_binding for a schedule trigger, and update_agent for the agent itself."}
 
-// refuseAgentJob returns errAgentJob for an agent's schedule or run.
+// refuseAgentJob returns errAgentJob for an agent's run or a schedule trigger's job.
 func refuseAgentJob(job *models.Job) error {
-	if job != nil && (job.JobType == models.JobTypeAgentTask || job.JobType == models.JobTypeAgentCron ||
-		job.JobType == models.JobTypeTriggerSchedule) {
+	if job != nil && (job.JobType == models.JobTypeAgentTask || job.JobType == models.JobTypeTriggerSchedule) {
 		return errAgentJob
 	}
 	return nil
@@ -75,7 +74,7 @@ func (s *JobService) reschedule(ctx context.Context, c *Caller, jobID uuid.UUID,
 	case errors.Is(err, models.ErrJobNotFound):
 		return ErrNotFound
 	case errors.Is(err, models.ErrJobNotReschedulable):
-		return &JobScheduleError{Reason: "This job's schedule can't be changed with update_job: it is a one-time job, one of Kit's own, or an agent's (use update_agent_schedule)."}
+		return &JobScheduleError{Reason: "This job's schedule can't be changed with update_job: it is a one-time job, one of Kit's own, or an agent's (use update_trigger_binding for a schedule trigger)."}
 	case err != nil:
 		return fmt.Errorf("rescheduling job: %w", err)
 	}

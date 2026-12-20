@@ -246,15 +246,12 @@ func TestSignals_MatchWhatTheRunsDid(t *testing.T) {
 // kept with its signals.
 func TestSignals_ASubjectRunIsCountedAndNothingElse(t *testing.T) {
 	w := newWorld(t)
-	noStartDelay(t)
 	a := w.agent("Helper", "add_task_comment")
-	w.people("test_people", w.omar)
-	s := w.schedule(a.Name, "Look after each person.", "test_people")
 	w.llm.script(
 		callTool("list_tasks", map[string]any{"search": "OMARS-SECRET"}),
 		callTool(toolFinishTaskRun, map[string]any{"summary": "OMARS-SUMMARY", "outcome": OutcomeDone}),
 	)
-	w.fire(s)
+	w.subjectRun(a.UserID, w.omar)
 	run := w.onlyRun()
 	got := w.signalsOf(run.ID)
 	if _, ok := got[services.SignalRunCompleted]; !ok || got[services.SignalToolErrors].Quantity != 1 || got[services.SignalToolErrors].Detail != "" {

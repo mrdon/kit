@@ -19,7 +19,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/mrdon/kit/internal/models"
 	"github.com/mrdon/kit/internal/services"
 )
 
@@ -107,22 +106,11 @@ func (s *AgentService) snapshot(ctx context.Context, tenantID, agentID uuid.UUID
 	if err != nil {
 		return cfg, err
 	}
-	jobs, err := models.ListAgentCronJobs(ctx, s.pool, tenantID, &agentID)
-	if err != nil {
-		return cfg, err
-	}
 	cfg = services.AgentConfig{
 		Name: a.Name, Charter: a.Description, Model: a.DefaultModel, IconEmoji: a.IconEmoji,
 		HomeChannel: a.HomeChannel, Enabled: a.Enabled, MaxTurnsPerRun: a.MaxTurnsPerRun,
 		MaxRunsPerTask: a.MaxRunsPerTask, DailyBudgetUSD: a.DailyBudgetUSD,
 		Roles: roles, Tools: tools,
-	}
-	for i := range jobs {
-		sc := scheduleFromJob(&jobs[i], a.Name)
-		cfg.Schedules = append(cfg.Schedules, services.AgentConfigSchedule{
-			ID: sc.ID.String(), Name: sc.Name, CronExpr: sc.CronExpr,
-			Instructions: sc.Instructions, Subjects: sc.Subjects, Paused: sc.Paused,
-		})
 	}
 	return normalConfig(cfg), nil
 }
@@ -135,9 +123,6 @@ func normalConfig(cfg services.AgentConfig) services.AgentConfig {
 	cfg.Tools = append([]string{}, cfg.Tools...)
 	slices.Sort(cfg.Roles)
 	slices.Sort(cfg.Tools)
-	if cfg.Schedules == nil {
-		cfg.Schedules = []services.AgentConfigSchedule{}
-	}
 	return cfg
 }
 

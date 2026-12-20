@@ -272,6 +272,9 @@ type BindingView struct {
 	CanEdit bool
 	// OptedIn: the caller's own switch, for a personal kind.
 	OptedIn bool
+	// OptedInCount is how many people have it switched on; set only for
+	// a personal binding the caller may edit.
+	OptedInCount int
 }
 
 // ListBindings lists the bindings a caller may see: an admin sees all;
@@ -314,6 +317,11 @@ func (s *AgentService) decorate(ctx context.Context, c *services.Caller, v *Bind
 		c.TenantID, v.RoleID).Scan(&v.RoleName)
 	if v.Personal {
 		v.OptedIn = hasOptedIn(ctx, s.pool, c.TenantID, v.ID, c.UserID)
+	}
+	if v.Personal && v.CanEdit {
+		if people, err := optedIn(ctx, s.pool, c.TenantID, v.ID); err == nil {
+			v.OptedInCount = len(people)
+		}
 	}
 	if !v.CanEdit {
 		v.Settings, v.LastError = nil, ""

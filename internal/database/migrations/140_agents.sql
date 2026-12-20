@@ -34,11 +34,7 @@ CREATE TABLE agent_profiles (
     -- asked for in a Slack thread. Set by an admin on the agent; empty
     -- means the agent says nothing in Slack outside the thread it was
     -- asked in.
-    home_channel      TEXT NOT NULL DEFAULT '',
-    -- Which built-in kind an agent was made from (add_builtin_agent), so
-    -- the console can show that built-in's switch beside it. Empty for an
-    -- agent an admin wrote.
-    builtin_kind      TEXT NOT NULL DEFAULT ''
+    home_channel      TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX agent_profiles_tenant ON agent_profiles (tenant_id);
 
@@ -80,7 +76,7 @@ CREATE TABLE agent_runs (
     task_id            UUID REFERENCES app_tasks(id) ON DELETE SET NULL,
     job_id             UUID REFERENCES jobs(id) ON DELETE SET NULL,
     session_id         UUID REFERENCES sessions(id) ON DELETE SET NULL,
-    trigger            TEXT NOT NULL CHECK (trigger IN ('task', 'comment', 'cron', 'code')),
+    trigger            TEXT NOT NULL CHECK (trigger IN ('task', 'comment', 'code')),
     requested_by       UUID REFERENCES users(id) ON DELETE SET NULL,
     on_behalf_of       UUID REFERENCES users(id) ON DELETE SET NULL,
     model              TEXT NOT NULL DEFAULT '',
@@ -109,12 +105,6 @@ CREATE TABLE agent_runs (
     -- when this one ends.
     wake_requested_at  TIMESTAMPTZ,
     wake_requested_by  UUID REFERENCES users(id) ON DELETE SET NULL,
-    -- A schedule is a jobs row of job_type 'agent_cron' owned by an agent
-    -- (jobs.created_by). Each time it fires it queues one run per subject,
-    -- or a single run when it names no subjects; schedule_job_id says
-    -- which schedule a run came from, so a fire can tell that the last run
-    -- for the same subject is still going and leave it alone.
-    schedule_job_id    UUID REFERENCES jobs(id) ON DELETE SET NULL,
     -- Set once a finished run's own signals (how it ended, failed tool
     -- calls) have been collected, so the collector reads each transcript
     -- once.
@@ -125,8 +115,6 @@ CREATE TABLE agent_runs (
 );
 CREATE INDEX agent_runs_agent ON agent_runs (tenant_id, agent_user_id, created_at DESC);
 CREATE INDEX agent_runs_job ON agent_runs (tenant_id, job_id);
-CREATE INDEX agent_runs_schedule ON agent_runs (tenant_id, schedule_job_id, created_at DESC)
-    WHERE schedule_job_id IS NOT NULL;
 CREATE INDEX agent_runs_signals_due ON agent_runs (tenant_id)
     WHERE signals_at IS NULL;
 -- Finding the run a later event on a task belongs to (the collector), and
@@ -154,7 +142,7 @@ CREATE TABLE agent_config_versions (
     agent_user_id  UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     version        INTEGER NOT NULL CHECK (version > 0),
     -- The configuration as JSON: name, charter, model, limits, roles,
-    -- tools and schedules (agents.ConfigSnapshot).
+    -- tools (agents.ConfigSnapshot).
     config         JSONB NOT NULL,
     -- One line saying what changed from the version before.
     summary        TEXT NOT NULL DEFAULT '',

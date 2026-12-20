@@ -13,15 +13,12 @@ import (
 func TestConsole_ASubjectRunsTranscriptIsTheirsAlone(t *testing.T) {
 	w := newWorld(t)
 	api := w.console()
-	noStartDelay(t)
 	a := w.agent("Helper")
-	w.people("test_people", w.omar)
-	s := w.schedule(a.Name, "Look after each person.", "test_people")
 	w.llm.script(
 		callTool("get_memory", map[string]any{"name": "SECRET-IN-TRANSCRIPT"}),
 		callTool(toolFinishTaskRun, map[string]any{"summary": "SUMMARY-ABOUT-OMAR", "outcome": OutcomeDone}),
 	)
-	w.fire(s)
+	w.subjectRun(a.UserID, w.omar)
 	run := w.onlyRun()
 
 	code, raw := api.call(w.admin, http.MethodGet, "agent-runs/"+run.ID.String(), nil, nil)
@@ -61,33 +58,5 @@ func TestConsole_ASubjectRunsTranscriptIsTheirsAlone(t *testing.T) {
 	// The signals an admin reviews with say nothing of the run's content.
 	if _, raw := api.call(w.admin, http.MethodGet, "agents/"+a.UserID.String()+"/signals", nil, nil); strings.Contains(raw, "SUMMARY-ABOUT-OMAR") || strings.Contains(raw, "SECRET") {
 		t.Errorf("signals leak a subject run: %s", raw)
-	}
-}
-
-// The built-in switches: the console shows whether each built-in's work
-// is on and what the path it replaces is doing, and flips it through the
-// same code as the tools.
-func TestConsole_BuiltinSwitches(t *testing.T) {
-	w := newWorld(t)
-	api := w.console()
-
-	var copy agentDetailJSON
-	api.ok(w.admin, http.MethodPost, "agents/builtin", map[string]any{"kind": "copywriter", "roles": []string{roleMarketing}}, &copy)
-	if copy.Builtin == nil || copy.Builtin.Kind != "copywriter" || copy.Builtin.On || copy.Builtin.CanSwitch {
-		t.Fatalf("a new Copywriter should be a built-in with no switch: %+v", copy.Builtin)
-	}
-
-	// Like the Copywriter (events.promo_due), Inbox Triage is turned on by
-	// binding its trigger, not by a switch: it has none.
-	var triage agentDetailJSON
-	api.ok(w.admin, http.MethodPost, "agents/builtin", map[string]any{"kind": "inbox_triage"}, &triage)
-	if triage.Builtin == nil || triage.Builtin.Kind != "inbox_triage" || triage.Builtin.CanSwitch {
-		t.Fatalf("a new Inbox Triage should be a built-in with no switch: %+v", triage.Builtin)
-	}
-
-	// An agent an admin wrote has no switch.
-	plain := w.agent("Promo Writer")
-	if code, out := api.call(w.admin, http.MethodPost, "agents/"+plain.UserID.String()+"/builtin-switch", map[string]any{"on": true}, nil); code != http.StatusBadRequest {
-		t.Errorf("switching a plain agent = %d %s", code, out)
 	}
 }

@@ -1,13 +1,5 @@
 -- +goose Up
 
--- Two schedule_agent calls at once must not make two schedules over the
--- same group of people: the check in code reads before it writes. (A
--- schedule is a jobs row of job_type 'agent_cron'; see
--- agent_runs.schedule_job_id.)
-CREATE UNIQUE INDEX jobs_agent_cron_subjects
-    ON jobs (tenant_id, (config->>'subjects'))
-    WHERE job_type = 'agent_cron' AND config->>'subjects' <> '';
-
 -- The typed link from a draft task to the promo item it is for. When the
 -- decision card the agent drafted on that task is approved, the events
 -- app marks this item done itself; nothing about which item, or whether
@@ -29,4 +21,3 @@ CREATE INDEX app_event_promo_drafts_item
 
 -- +goose Down
 DROP TABLE IF EXISTS app_event_promo_drafts;
-DROP INDEX IF EXISTS jobs_agent_cron_subjects;

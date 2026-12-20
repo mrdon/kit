@@ -3,24 +3,31 @@ package agents
 import (
 	"strings"
 	"testing"
-	"time"
+
+	"github.com/google/uuid"
 )
 
-// The budget is looked at again when a run starts. One fire queues a run
-// per person while there is still budget; the first of them can spend
-// the rest, and the others used to run anyway.
+// The budget is looked at again when a run starts. One poll can queue a
+// run per person while there is still budget; the first of them can spend
+// the rest, and the others used to run anyway. Admins are told once for
+// the binding, not once per task.
 func TestBudget_IsCheckedAgainWhenARunStarts(t *testing.T) {
 	w := newWorld(t)
-	noStartDelay(t)
-	w.people("test_people", w.maya, w.omar)
 	a := w.agent("Sorter", "list_tasks")
-	s := w.schedule("Sorter", "Sort what is new.", "test_people")
-
-	w.makeDue(s.ID, time.Minute)
-	w.runDue() // the fire: both runs queued, the budget untouched
+	b := w.bindSchedule(a.Name, salesTax)
+	tasks := []uuid.UUID{
+		w.subjectTask("Sort Maya's", a.UserID, w.maya).ID,
+		w.subjectTask("Sort Omar's", a.UserID, w.omar).ID,
+	}
+	for _, id := range tasks {
+		if _, err := w.pool.Exec(w.ctx, `UPDATE app_tasks SET trigger_binding_id = $3 WHERE tenant_id = $1 AND id = $2`,
+			w.tenant.ID, id, b.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
 	runs := w.runs()
 	if len(runs) != 2 || runs[0].Status != StatusQueued || runs[1].Status != StatusQueued {
-		t.Fatalf("setup: after the fire, runs = %+v, want two queued", runs)
+		t.Fatalf("setup: runs = %+v, want two queued", runs)
 	}
 	// As if the first run had spent the day's budget.
 	if _, err := w.pool.Exec(w.ctx, `UPDATE agent_runs SET cost_usd = $3 WHERE tenant_id = $1 AND id = $2`,
@@ -53,7 +60,6 @@ func TestBudget_IsCheckedAgainWhenARunStarts(t *testing.T) {
 // A task run is refused at its start the same way.
 func TestBudget_ATaskRunQueuedBeforeTheBudgetRanOutDoesNotStart(t *testing.T) {
 	w := newWorld(t)
-	noStartDelay(t)
 	a := w.agent("Copywriter", "list_tasks")
 	w.assign("Write the poster copy", a.UserID)
 	runs := w.runs()

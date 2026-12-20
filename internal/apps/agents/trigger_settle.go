@@ -68,12 +68,15 @@ func (s *AgentService) settleRun(ctx context.Context, tenantID, runID uuid.UUID,
 		}
 		return // the binding was deleted
 	}
+	if status == StatusFailed {
+		s.alertIfFailing(ctx, run, b)
+	}
 	kind, ok := agenthooks.TriggerKindByName(b.Kind)
 	if !ok || kind.Settled == nil {
 		return
 	}
 	kind.Settled(ctx, b.hook(), agenthooks.TaskRef{ID: t.ID, Title: t.Title, Subject: t.OnBehalfOf},
-		cronOutcome(status, infra))
+		runOutcome(status, infra))
 }
 
 // settleQueue holds the settles that arise while a kind is inside Poll,

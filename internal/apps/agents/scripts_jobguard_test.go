@@ -19,7 +19,6 @@ import (
 // not move its schedule either.
 func ScenarioScriptJobsBesideAgentSchedules(t *testing.T, f SandboxFactory) {
 	sw := newScriptWorld(t, f)
-	noStartDelay(t)
 	id := sw.approved("hello", "tenant", echoSource)
 	cronOf := func(jobID uuid.UUID) (expr, desc string) {
 		t.Helper()
@@ -49,22 +48,23 @@ func ScenarioScriptJobsBesideAgentSchedules(t *testing.T, f SandboxFactory) {
 	scriptJob := sw.schedule(sw.admin, id, map[string]any{"who": "pin"}, map[string]any{"to": "memory", "key": "hello-out"})
 
 	a := sw.agent("Reporter")
-	sched := sw.world.schedule(a.Name, "Write the MORNING-REPORT.", "")
+	binding := sw.bindSchedule(a.Name, salesTax)
+	sched := sw.scheduleJob(binding)
 
 	// The agent's schedule: update_job neither reschedules it nor gives
 	// it script fields, on the tool surface and in the service the MCP
 	// handler calls.
-	out := sw.must(sw.admin, "update_job", map[string]any{"id": sched.ID.String(), "cron_expr": "*/5 * * * *"}, "update_agent_schedule")
+	out := sw.must(sw.admin, "update_job", map[string]any{"id": sched.ID.String(), "cron_expr": "*/5 * * * *"}, "update_trigger_binding")
 	if strings.Contains(out, "Job updated") {
 		t.Errorf("update_job rescheduled an agent's schedule: %s", out)
 	}
 	sw.must(sw.admin, "update_job", map[string]any{"id": sched.ID.String(), "script_args": map[string]any{"who": "x"}}, "apply only to a script job")
 	sw.must(sw.admin, "update_job", map[string]any{"id": sched.ID.String(), "output": map[string]any{"to": "slack"}}, "apply only to a script job")
 	err := services.NewJobService(sw.pool).Update(sw.ctx, sw.admin, sched.ID, services.UpdateInput{CronExpr: ptr("*/5 * * * *")})
-	if reason, refused := services.JobScheduleRefusal(err); !refused || !strings.Contains(reason, "update_agent_schedule") {
+	if reason, refused := services.JobScheduleRefusal(err); !refused || !strings.Contains(reason, "update_trigger_binding") {
 		t.Errorf("JobService.Update rescheduling an agent's schedule: err = %v, want the refusal", err)
 	}
-	if expr, _ := cronOf(sched.ID); expr != "0 9 * * *" {
+	if expr, _ := cronOf(sched.ID); expr != "0 8 2 * *" {
 		t.Errorf("the agent's schedule is now %q", expr)
 	}
 
@@ -106,9 +106,10 @@ func ScenarioScriptJobsBesideAgentSchedules(t *testing.T, f SandboxFactory) {
 		t.Errorf("the script job did not run: %q (%+v)", m, sw.job(scriptJob))
 	}
 	sw.llm.script(callTool(toolFinishTaskRun, map[string]any{"summary": "Report written.", "outcome": OutcomeDone}))
-	sw.world.fire(sched)
-	if run := sw.onlyRun(); run.Trigger != TriggerCron || run.Status != StatusCompleted {
-		t.Errorf("the agent's schedule did not run: %+v", run)
+	sw.fireAt(binding, lastFire(t, sw.world))
+	sw.runDue()
+	if run := sw.onlyRun(); run.Trigger != TriggerCode || run.Status != StatusCompleted {
+		t.Errorf("the schedule trigger's task did not run: %+v", run)
 	}
 }
 

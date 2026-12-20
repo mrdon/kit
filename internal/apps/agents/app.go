@@ -109,7 +109,6 @@ func (a *AgentsApp) Init(pool *pgxpool.Pool) {
 	agenthooks.SetTaskOfJob(a.svc.taskOfJob)
 	services.OnAgentRolesChanged = a.svc.onRolesChanged
 	scheduler.RegisterJobRunner(&runner{app: a})
-	scheduler.RegisterJobRunner(&cronRunner{app: a})
 	scheduler.RegisterJobRunner(&scheduleRunner{app: a})
 	if err := schedkind.Register(); err != nil && !errors.Is(err, agenthooks.ErrKindRegistered) {
 		slog.Error("registering the schedule trigger", "error", err)

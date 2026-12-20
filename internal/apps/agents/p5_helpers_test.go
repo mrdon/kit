@@ -1,13 +1,11 @@
 package agents
 
-// Helpers for the P5 tests: schedules, code triggers, and calling tools
+// Helpers for the P5 tests: code triggers, and calling tools
 // of other apps on both surfaces.
 
 import (
-	"context"
 	"strings"
 	"sync"
-	"testing"
 	"time"
 
 	"github.com/google/uuid"
@@ -15,31 +13,10 @@ import (
 
 	"github.com/mrdon/kit/internal/anthropic"
 	"github.com/mrdon/kit/internal/apps"
-	"github.com/mrdon/kit/internal/apps/agents/agenthooks"
 	"github.com/mrdon/kit/internal/auth"
 	"github.com/mrdon/kit/internal/models"
 	"github.com/mrdon/kit/internal/services"
 )
-
-// noStartDelay makes scheduled runs due the moment they are queued.
-func noStartDelay(t *testing.T) {
-	t.Helper()
-	old := startDelay
-	startDelay = func() time.Duration { return 0 }
-	t.Cleanup(func() { startDelay = old })
-}
-
-// schedule puts an agent on a schedule, as the admin.
-func (w *world) schedule(agent, instructions, subjects string) *Schedule {
-	w.t.Helper()
-	s, err := w.svc.CreateSchedule(w.ctx, w.admin, ScheduleInput{
-		Agent: agent, CronExpr: "0 9 * * *", Instructions: instructions, Subjects: subjects,
-	})
-	if err != nil {
-		w.t.Fatalf("scheduling %s: %v", agent, err)
-	}
-	return s
-}
 
 // makeDue moves a job's next fire into the past.
 func (w *world) makeDue(jobID uuid.UUID, ago time.Duration) {
@@ -51,13 +28,10 @@ func (w *world) makeDue(jobID uuid.UUID, ago time.Duration) {
 	}
 }
 
-// fire makes a schedule due and lets the scheduler fan it out and then
-// run what it queued.
-func (w *world) fire(s *Schedule) {
+// drain runs what is due until nothing is left queued. This world's agent
+// lane takes one job a tick.
+func (w *world) drain() {
 	w.t.Helper()
-	w.makeDue(s.ID, time.Minute)
-	w.runDue() // the fire: queues the runs
-	// The runs. This world's agent lane takes one job a tick.
 	for range 8 {
 		w.runDue()
 		queued := false
@@ -70,6 +44,14 @@ func (w *world) fire(s *Schedule) {
 	}
 }
 
+// subjectRun opens a task about a person for an agent, as a code trigger
+// does, and runs it to the end.
+func (w *world) subjectRun(agentID uuid.UUID, subject *services.Caller) {
+	w.t.Helper()
+	w.subjectTask("Look after "+subject.UserID.String()[:8], agentID, subject)
+	w.drain()
+}
+
 // job reloads a jobs row.
 func (w *world) job(id uuid.UUID) *models.Job {
 	w.t.Helper()
@@ -78,44 +60,6 @@ func (w *world) job(id uuid.UUID) *models.Job {
 		w.t.Fatalf("loading job %s: %v", id, err)
 	}
 	return j
-}
-
-// subjectSetRecorder records what a test subject set's hooks were told.
-type subjectSetRecorder struct {
-	prepared []uuid.UUID
-	finished map[uuid.UUID]bool
-	prepare  func(r agenthooks.Run) (agenthooks.Prepared, error)
-}
-
-// people registers a subject set of the given callers for this test.
-func (w *world) people(name string, who ...*services.Caller) *subjectSetRecorder {
-	w.t.Helper()
-	rec := &subjectSetRecorder{finished: map[uuid.UUID]bool{}}
-	tenant := w.tenant.ID
-	agenthooks.RegisterSubjectSet(agenthooks.SubjectSet{
-		Name: name, Description: "test people",
-		Subjects: func(_ context.Context, tenantID uuid.UUID) ([]uuid.UUID, error) {
-			if tenantID != tenant {
-				return nil, nil
-			}
-			ids := make([]uuid.UUID, 0, len(who))
-			for _, c := range who {
-				ids = append(ids, c.UserID)
-			}
-			return ids, nil
-		},
-		Prepare: func(_ context.Context, r agenthooks.Run) (agenthooks.Prepared, error) {
-			rec.prepared = append(rec.prepared, r.Subject)
-			if rec.prepare != nil {
-				return rec.prepare(r)
-			}
-			return agenthooks.Prepared{Brief: "Nothing gathered."}, nil
-		},
-		Finished: func(_ context.Context, r agenthooks.Run, out agenthooks.Outcome) {
-			rec.finished[r.Subject] = out == agenthooks.OutcomeCompleted
-		},
-	})
-	return rec
 }
 
 // appMCP calls an MCP tool of any app as a caller.

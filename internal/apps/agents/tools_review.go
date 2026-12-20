@@ -29,7 +29,7 @@ const noteDesc = "Optional: why, in a line. Kept with the change in the agent's 
 // version, and so take a note.
 var notedTools = []string{
 	"update_agent", "grant_agent_tool", "revoke_agent_tool", "set_agent_roles",
-	toolScheduleAgent, toolUpdateSchedule, toolRestoreConfig,
+	toolRestoreConfig,
 }
 
 func init() {
@@ -60,7 +60,7 @@ var reviewTools = []services.ToolMeta{
 	},
 	{
 		Name: toolConfigHistory,
-		Description: "An agent's configuration history: every change to its charter, model, limits, roles, tools and schedules, with who made it, " +
+		Description: "An agent's configuration history: every change to its charter, model, limits, roles and tools, with who made it, " +
 			"when, from where and their note. Give a version to see exactly what it changed (the charter as a line diff) and the configuration it left.",
 		Schema: services.PropsReq(map[string]any{
 			"agent":   services.Field("string", agentRefDesc),
@@ -70,9 +70,9 @@ var reviewTools = []services.ToolMeta{
 	},
 	{
 		Name: toolRestoreConfig,
-		Description: "Put an agent's configuration back to an earlier version: charter, model, limits, home channel, roles, tools and schedules. " +
+		Description: "Put an agent's configuration back to an earlier version: charter, model, limits, home channel, roles and tools. " +
 			"It is recorded as a new version, and checked like any edit (a tool that can no longer be granted or a role that is gone refuses it). " +
-			"It never switches the agent on or off and never resumes a schedule: a schedule it has to re-create comes back paused.",
+			"It never switches the agent on or off, and it leaves the agent's trigger bindings alone.",
 		Schema: services.PropsReq(map[string]any{
 			"agent":   services.Field("string", agentRefDesc),
 			"version": services.Field("integer", "The version to go back to, from get_config_history."),

@@ -264,9 +264,16 @@ func (s *AgentService) Delete(ctx context.Context, c *services.Caller, ref strin
 	if err := s.withdraw(ctx, a, "", a.Name+" was deleted", true); err != nil {
 		return nil, err
 	}
-	if err := s.inTx(ctx, func(tx pgx.Tx) error { return softDeleteAgent(ctx, tx, a) }); err != nil {
+	var removed []TriggerBinding
+	err = s.inTx(ctx, func(tx pgx.Tx) error {
+		var txErr error
+		removed, txErr = softDeleteAgent(ctx, tx, a)
+		return txErr
+	})
+	if err != nil {
 		return nil, err
 	}
+	runDeletedHooks(ctx, removed)
 	return a, nil
 }
 

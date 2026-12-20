@@ -122,12 +122,8 @@ func (s *AgentService) callTool(ctx context.Context, c *services.Caller, name st
 		return s.toolListRuns(ctx, c, args)
 	case "get_agent_run":
 		return s.toolGetRun(ctx, c, args)
-	case toolScheduleAgent, toolUpdateSchedule, toolListSchedules:
-		return s.scheduleTool(ctx, c, name, args)
 	case toolListTriggerKinds, toolCreateBinding, toolUpdateBinding, toolDeleteBinding, toolListBindings, toolSetOptin:
 		return s.triggerTool(ctx, c, name, args)
-	case toolAddBuiltin:
-		return s.toolAddBuiltin(ctx, c, args)
 	case toolHandoff:
 		return s.toolHandoffCall(ctx, c, args)
 	case toolFinishTaskRun:
@@ -163,8 +159,8 @@ func (s *AgentService) toolGet(ctx context.Context, c *services.Caller, args too
 		return "", err
 	}
 	out := services.FormatAgentDetail(agentView(d))
-	if scheds, err := s.ListSchedules(ctx, c, d.UserID.String()); err == nil && len(scheds) > 0 {
-		out += "\n\nSchedules:\n" + formatSchedules(scheds)
+	if bs, err := s.ListBindings(ctx, c, "", d.UserID.String()); err == nil && len(bs) > 0 {
+		out += "\n\nTriggers:\n" + formatBindings(bs)
 	}
 	if args.boolean("show_grantable") {
 		out += "\n\nTools that can be granted:\n" + grantableText()
@@ -370,8 +366,8 @@ func toolError(err error) string {
 		return "Only admins can manage agents."
 	case errors.Is(err, ErrBindingForbidden):
 		return ErrBindingForbidden.Error() + "."
-	case errors.Is(err, models.ErrJobNotFound):
-		return ErrScheduleNotFound.Error()
+	case errors.Is(err, ErrBindingNotFound):
+		return ErrBindingNotFound.Error()
 	case errors.Is(err, ErrAgentNotFound):
 		return "No such agent. list_agents shows the ones there are."
 	case errors.Is(err, services.ErrNotFound):

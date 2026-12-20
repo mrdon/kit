@@ -97,7 +97,7 @@ func TestConsole_AnAdminManagesAnAgentEndToEnd(t *testing.T) {
 	if effects["post_to_channel"] != string(services.EffectExternal) || effects["list_tasks"] != string(services.EffectRead) {
 		t.Errorf("meta should class the grantable tools by effect: %v", effects)
 	}
-	if len(meta.Roles) == 0 || len(meta.Builtins) == 0 || len(meta.Models) == 0 {
+	if len(meta.Roles) == 0 || len(meta.TriggerKinds) == 0 || len(meta.Models) == 0 {
 		t.Errorf("meta is missing choices: %+v", meta)
 	}
 
@@ -157,27 +157,6 @@ func TestConsole_AnAdminManagesAnAgentEndToEnd(t *testing.T) {
 		t.Error("the agent should be disabled")
 	}
 	api.ok(w.admin, http.MethodPatch, "agents/"+made.ID, map[string]any{"enabled": true}, &edited)
-
-	// Schedule, pause, delete.
-	var sched scheduleJSON
-	w.wrote(id, "scheduling", func() {
-		api.ok(w.admin, http.MethodPost, "agents/"+made.ID+"/schedules",
-			map[string]any{"name": "Weekly", "cron_expr": "0 9 * * 1", "instructions": "Plan the week."}, &sched)
-	})
-	w.wrote(id, "pausing a schedule", func() {
-		api.ok(w.admin, http.MethodPatch, "agent-schedules/"+sched.ID, map[string]any{"paused": true}, &sched)
-	})
-	if !sched.Paused || sched.NextRunAt != nil {
-		t.Errorf("paused schedule: %+v", sched)
-	}
-	if code, out := api.call(w.admin, http.MethodPost, "agents/"+made.ID+"/schedules",
-		map[string]any{"cron_expr": "not a cron", "instructions": "x"}, nil); code != http.StatusBadRequest {
-		t.Errorf("a bad cron = %d %s", code, out)
-	}
-	api.ok(w.admin, http.MethodGet, "agents/"+made.ID, nil, &edited)
-	if len(edited.Schedules) != 1 || edited.Schedules[0].Name != "Weekly" {
-		t.Errorf("detail schedules: %+v", edited.Schedules)
-	}
 
 	// A run, then what the console shows of it.
 	tk := w.assign("Write a post for trivia night", id)
@@ -269,20 +248,19 @@ func TestConsole_AnAdminManagesAnAgentEndToEnd(t *testing.T) {
 }
 
 // adminRoutes is every admin route of the console API, with the id of an
-// agent, a schedule and a version filled in by the caller.
-func adminRoutes(agentID, scheduleID string) []struct{ method, path string } {
+// agent and of a trigger binding filled in by the caller.
+func adminRoutes(agentID, bindingID string) []struct{ method, path string } {
 	return []struct{ method, path string }{
 		{http.MethodGet, "agents"},
 		{http.MethodPost, "agents"},
 		{http.MethodGet, "agents/meta"},
-		{http.MethodPost, "agents/builtin"},
 		{http.MethodGet, "agents/" + agentID},
 		{http.MethodPatch, "agents/" + agentID},
 		{http.MethodDelete, "agents/" + agentID},
-		{http.MethodPost, "agents/" + agentID + "/builtin-switch"},
-		{http.MethodPost, "agents/" + agentID + "/schedules"},
-		{http.MethodPatch, "agent-schedules/" + scheduleID},
-		{http.MethodDelete, "agent-schedules/" + scheduleID},
+		{http.MethodGet, "agents/" + agentID + "/triggers"},
+		{http.MethodPost, "agents/" + agentID + "/triggers"},
+		{http.MethodPatch, "agent-triggers/" + bindingID},
+		{http.MethodDelete, "agent-triggers/" + bindingID},
 		{http.MethodGet, "agents/" + agentID + "/spend"},
 		{http.MethodGet, "agents/" + agentID + "/signals"},
 		{http.MethodGet, "agents/" + agentID + "/review"},
@@ -299,10 +277,10 @@ func TestConsole_NonAdminsReachNothing(t *testing.T) {
 	w := newWorld(t)
 	api := w.console()
 	a := w.agent("Promo Writer", "list_tasks")
-	s := w.schedule(a.Name, "Plan the week.", "")
+	s := w.bindSchedule(a.Name, salesTax)
 	versions := w.versionCount(a.UserID)
-	body := map[string]any{"name": "Sneaky", "charter": "pwned", "enabled": false, "paused": true, "kind": "copywriter",
-		"cron_expr": "0 9 * * *", "instructions": "x", "roles": []string{}, "tools": []string{}}
+	body := map[string]any{"name": "Sneaky", "charter": "pwned", "enabled": false, "kind": "schedule", "role": roleMarketing,
+		"settings": map[string]any{"cron": "0 9 * * *"}, "roles": []string{}, "tools": []string{}}
 
 	for _, rt := range adminRoutes(a.UserID.String(), s.ID.String()) {
 		if code, out := api.call(w.maya, rt.method, rt.path, body, nil); code != http.StatusForbidden {
@@ -354,7 +332,7 @@ func TestConsole_NonAdminsReachNothing(t *testing.T) {
 func TestConsole_AnotherTenantsIdsAreNotFound(t *testing.T) {
 	w := newWorld(t)
 	a := w.agent("Promo Writer", "list_tasks")
-	s := w.schedule(a.Name, "Plan the week.", "")
+	s := w.bindSchedule(a.Name, salesTax)
 	w.assign("Write a post", a.UserID)
 	w.llm.script(callTool(toolFinishTaskRun, map[string]any{"summary": "Done.", "outcome": OutcomeDone}))
 	w.runDue()
@@ -363,7 +341,7 @@ func TestConsole_AnotherTenantsIdsAreNotFound(t *testing.T) {
 
 	other := newWorld(t)
 	api := other.console()
-	body := map[string]any{"charter": "pwned", "paused": true, "on": true, "cron_expr": "0 9 * * *", "instructions": "x"}
+	body := map[string]any{"charter": "pwned", "enabled": false, "settings": map[string]any{"cron": "0 9 * * *"}}
 	for _, rt := range adminRoutes(a.UserID.String(), s.ID.String()) {
 		if !strings.Contains(rt.path, a.UserID.String()) && !strings.Contains(rt.path, s.ID.String()) {
 			continue // routes that name no id
@@ -392,7 +370,7 @@ func TestConsole_AnotherTenantsIdsAreNotFound(t *testing.T) {
 	if err != nil || d.Description != a.Description || w.versionCount(a.UserID) != versions {
 		t.Errorf("another tenant changed the agent: %+v (%v)", d, err)
 	}
-	if got := w.job(s.ID); got == nil || got.Status != "active" {
-		t.Errorf("another tenant changed the schedule: %+v", got)
+	if got, err := w.svc.ListBindings(w.ctx, w.admin, "", a.Name); err != nil || len(got) != 1 || !got[0].Enabled {
+		t.Errorf("another tenant changed the binding: %+v (%v)", got, err)
 	}
 }

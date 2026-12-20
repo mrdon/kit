@@ -118,7 +118,7 @@ func (ws *workspaces) report(ctx context.Context, w *workspace, rep *syncReport)
 	}
 }
 
-// reportOnRun is report for a run with no task (a scheduled run): what
+// reportOnRun is report for a run whose task is gone: what
 // sync-back refused is held until the run has ended and then put on the
 // run itself, after its summary, where get_agent_run shows it
 // (noteOnRun). A run about one person shows its summary to admins while
@@ -147,7 +147,7 @@ func (ws *workspaces) reportOnRun(w *workspace, lines []string) {
 	ws.runNotes[w.run.ID] = text
 }
 
-// noteOnRun appends what reportOnRun held to a scheduled run's summary,
+// noteOnRun appends what reportOnRun held to the run's summary,
 // once the run has ended: ending a run writes its summary whole, so a
 // note added earlier would be lost. A run parked on an approval keeps
 // its note for the stretch that ends it.

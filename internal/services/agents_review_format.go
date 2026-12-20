@@ -15,28 +15,17 @@ import (
 // AgentConfig is an agent's whole configuration at one moment. It is what
 // a version row stores, so the JSON names are a storage format.
 type AgentConfig struct {
-	Name           string                `json:"name"`
-	Charter        string                `json:"charter"`
-	Model          string                `json:"model"`
-	IconEmoji      string                `json:"icon_emoji"`
-	HomeChannel    string                `json:"home_channel"`
-	Enabled        bool                  `json:"enabled"`
-	MaxTurnsPerRun int                   `json:"max_turns_per_run"`
-	MaxRunsPerTask int                   `json:"max_runs_per_task"`
-	DailyBudgetUSD float64               `json:"daily_budget_usd"`
-	Roles          []string              `json:"roles"`
-	Tools          []string              `json:"tools"`
-	Schedules      []AgentConfigSchedule `json:"schedules"`
-}
-
-// AgentConfigSchedule is one schedule inside an AgentConfig.
-type AgentConfigSchedule struct {
-	ID           string `json:"id"`
-	Name         string `json:"name"`
-	CronExpr     string `json:"cron_expr"`
-	Instructions string `json:"instructions"`
-	Subjects     string `json:"subjects"`
-	Paused       bool   `json:"paused"`
+	Name           string   `json:"name"`
+	Charter        string   `json:"charter"`
+	Model          string   `json:"model"`
+	IconEmoji      string   `json:"icon_emoji"`
+	HomeChannel    string   `json:"home_channel"`
+	Enabled        bool     `json:"enabled"`
+	MaxTurnsPerRun int      `json:"max_turns_per_run"`
+	MaxRunsPerTask int      `json:"max_runs_per_task"`
+	DailyBudgetUSD float64  `json:"daily_budget_usd"`
+	Roles          []string `json:"roles"`
+	Tools          []string `json:"tools"`
 }
 
 // ConfigChange is one field that differs between two configurations.
@@ -80,7 +69,7 @@ func DiffAgentConfig(before, after AgentConfig) []ConfigChange {
 	add("daily_budget_usd", "Daily budget", fmt.Sprintf("$%.2f", before.DailyBudgetUSD), fmt.Sprintf("$%.2f", after.DailyBudgetUSD))
 	add("roles", "Roles", strings.Join(before.Roles, ", "), strings.Join(after.Roles, ", "))
 	add("tools", "Tools", strings.Join(before.Tools, ", "), strings.Join(after.Tools, ", "))
-	return append(out, diffSchedules(before.Schedules, after.Schedules)...)
+	return out
 }
 
 func onOff(b bool) string {
@@ -88,42 +77,6 @@ func onOff(b bool) string {
 		return "on"
 	}
 	return "off"
-}
-
-func scheduleText(s AgentConfigSchedule) string {
-	out := fmt.Sprintf("%s: cron %s", s.Name, s.CronExpr)
-	if s.Subjects != "" {
-		out += ", one run per person in " + s.Subjects
-	}
-	if s.Paused {
-		out += ", paused"
-	}
-	return out + "\n" + s.Instructions
-}
-
-func diffSchedules(before, after []AgentConfigSchedule) []ConfigChange {
-	var out []ConfigChange
-	was := map[string]AgentConfigSchedule{}
-	for _, s := range before {
-		was[s.ID] = s
-	}
-	seen := map[string]bool{}
-	for _, s := range after {
-		seen[s.ID] = true
-		old, ok := was[s.ID]
-		switch {
-		case !ok:
-			out = append(out, ConfigChange{Field: "schedule", Label: "Schedule added", After: scheduleText(s)})
-		case old != s:
-			out = append(out, ConfigChange{Field: "schedule", Label: "Schedule changed", Before: scheduleText(old), After: scheduleText(s)})
-		}
-	}
-	for _, s := range before {
-		if !seen[s.ID] {
-			out = append(out, ConfigChange{Field: "schedule", Label: "Schedule removed", Before: scheduleText(s)})
-		}
-	}
-	return out
 }
 
 // SummarizeConfigChanges is one line naming what changed, for a history
@@ -137,8 +90,6 @@ func SummarizeConfigChanges(changes []ConfigChange) string {
 		switch c.Field {
 		case "charter":
 			parts = append(parts, "charter edited")
-		case "schedule":
-			parts = append(parts, strings.ToLower(c.Label))
 		case "tools", "roles":
 			parts = append(parts, strings.ToLower(c.Label)+" "+listDelta(c.Before, c.After))
 		default:
@@ -313,9 +264,6 @@ func FormatConfigVersion(agent string, v AgentVersionView, cfg AgentConfig, chan
 	fmt.Fprintf(&b, "Model: %s\nEnabled: %s\nLimits: %d turns per run, %d runs per task, $%.2f per day\n",
 		cfg.Model, onOff(cfg.Enabled), cfg.MaxTurnsPerRun, cfg.MaxRunsPerTask, cfg.DailyBudgetUSD)
 	fmt.Fprintf(&b, "Roles: %s\nTools: %s\n", orNone(strings.Join(cfg.Roles, ", ")), orNone(strings.Join(cfg.Tools, ", ")))
-	for _, s := range cfg.Schedules {
-		fmt.Fprintf(&b, "Schedule: %s\n", strings.ReplaceAll(scheduleText(s), "\n", " | "))
-	}
 	b.WriteString("\nCharter:\n" + orNone(cfg.Charter))
 	return b.String()
 }
