@@ -20,6 +20,7 @@ import (
 	"github.com/mrdon/kit/internal/agent"
 	"github.com/mrdon/kit/internal/models"
 	"github.com/mrdon/kit/internal/services"
+	kitslack "github.com/mrdon/kit/internal/slack"
 	"github.com/mrdon/kit/internal/tools"
 )
 
@@ -32,8 +33,9 @@ var subagentTools = []services.ToolMeta{{
 	Effect: services.EffectInternal,
 	Description: "Hand a bounded piece of work to a subagent: a fresh helper that sees only what you give it " +
 		"(instructions plus input), works in your sandbox, and returns its final answer as text. " +
+		"Files it writes in the workspace are yours, and kept files sync back as usual. " +
 		"Use it to keep bulky reading or a second opinion out of your own context, for example summarising a long file or checking a draft against a rubric. " +
-		"You wait while it runs. A subagent can only read, use the sandbox, run scripts and load skills: it cannot change anything in Kit or send anything out, and cannot call run_subagent. " +
+		"You wait while it runs. A subagent can only read, use the sandbox, run scripts and load skills: it cannot change Kit state outside the workspace or send anything out, and cannot call run_subagent. " +
 		"Pass tools it may use (a subset of yours, from those kinds). model, if given, must be as cheap as yours or cheaper (e.g. anthropic:haiku). " +
 		"Its cost counts against your run's budget. " +
 		"Or pass preset to use one a skill ships (skill name and preset name) instead of instructions, tools, model and max_turns. " +
@@ -67,6 +69,10 @@ type subagentEnv struct {
 	// model is the ID the run is on: the ceiling for a subagent's.
 	model string
 	spend *runSpend
+	// slack and where the run is replying: a subagent's read tools look at
+	// Slack with the parent's client.
+	slack             *kitslack.Client
+	channel, threadTS string
 }
 
 type subagentEnvKey struct{}
@@ -99,6 +105,7 @@ type subagentCall struct {
 	tools        []string
 	model        string
 	maxTurns     int
+	preset       string // "skill/name", or "" for a free-form call
 }
 
 func runSubagentHandler(ec *tools.ExecContext, input json.RawMessage) (string, error) {
@@ -139,6 +146,7 @@ func (e *subagentEnv) resolve(ec *tools.ExecContext, args toolArgs) (*subagentCa
 			return nil, err
 		}
 		c.instructions, tools, c.model, turns = preset.Instructions, preset.Tools, preset.Model, preset.MaxTurns
+		c.preset = preset.Skill + "/" + toolArgs(p).str("name")
 	} else {
 		c.instructions = args.str("instructions")
 		c.model = args.str("model")
@@ -176,11 +184,15 @@ func (e *subagentEnv) loadPreset(ec *tools.ExecContext, p toolArgs) (*resolvedPr
 // run does the call: it writes the subagent's system prompt, runs the
 // loop, and turns how it ended into the tool's result.
 func (e *subagentEnv) run(ec *tools.ExecContext, c *subagentCall) (string, error) {
+	// What the call cost is written to the run when the call ends, however
+	// it ends, so a crash later in the stretch cannot lose it.
+	defer e.spend.flush(ec.Ctx)
 	res, err := e.loop.RunSubagent(ec.Ctx, agent.SubagentInput{
 		Tenant: e.tenant, User: e.user, Session: e.session, Job: e.job,
-		CallID: uuid.NewString(), Model: c.model,
-		System: mustRender("system_subagent.tmpl", map[string]any{"Instructions": c.instructions}),
-		Input:  c.input, Tools: c.tools, MaxTurns: c.maxTurns,
+		Slack: e.slack, Channel: e.channel, ThreadTS: e.threadTS,
+		CallID: uuid.NewString(), Model: c.model, Preset: c.preset,
+		System:       mustRender("system_subagent.tmpl", map[string]any{"Instructions": c.instructions}),
+		Instructions: c.instructions, Input: c.input, Tools: c.tools, MaxTurns: c.maxTurns,
 		OnUsage:    e.spend.charge,
 		BeforeTurn: e.spend.check,
 	})

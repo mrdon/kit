@@ -249,7 +249,7 @@ only inside an agent run (like the workspace tools), so it is not on MCP.
   (`anthropic.RelativePrice`), default the parent's. The subagent does not see
   the parent's charter: its system prompt is `prompts/system_subagent.tmpl` plus
   the instructions, and the input is its first user message.
-- **Shared workspace:** the subagent works in the parent's sandbox. The parent
+- **Shared workspace:** the subagent works in the parent's sandbox; what it writes there is the parent's, and kept files sync back as usual. Its Slack client, thread, gate banner and subject are the parent's, and a panic in one of its tools becomes an error result. The parent
   waits while it runs, so writes can't collide. Parallel subagents (later) each
   get their own subdirectory.
 - **One level deep:** a subagent can't call `run_subagent`.
@@ -264,7 +264,7 @@ only inside an agent run (like the workspace tools), so it is not on MCP.
   and in a subject run its reads are limited exactly as the parent's are.
 - **Transcript:** recorded under the parent run, as `subagent` session events in
   the parent's session (phases start, turn, tool_results, end, tagged with a
-  per-call id). Replay of the parent's conversation ignores them. Visibility is
+  per-call id; the start event keeps the preset name, lengths and a 500-character preview of the instructions and input, not the full prompt). Replay of the parent's conversation ignores them. Visibility is
   the parent's: `GetRun` shows them only to a subject run's subject.
 - **Resume:** an unfinished subagent call reruns from scratch when its parent
   resumes. That is safe because it has no effects outside the workspace.

@@ -12,14 +12,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
+	"runtime/debug"
+	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/mrdon/kit/internal/anthropic"
 	"github.com/mrdon/kit/internal/llmkeys"
 	"github.com/mrdon/kit/internal/models"
 	"github.com/mrdon/kit/internal/services"
+	kitslack "github.com/mrdon/kit/internal/slack"
 	"github.com/mrdon/kit/internal/tools"
 )
 
@@ -35,15 +40,27 @@ type SubagentInput struct {
 	// caller (same subject, same run task, same job, hence the same
 	// sandbox); only its tool policy is replaced.
 	Job *JobContext
+	// Slack, Channel, ThreadTS and MessageTS are the parent's: a read tool
+	// that looks at Slack needs the same client the parent has.
+	Slack     *kitslack.Client
+	Channel   string
+	ThreadTS  string
+	MessageTS string
+	// Preset names the skill preset the call came from ("skill/name"), for
+	// the transcript. Empty for a free-form call.
+	Preset string
 	// CallID is the parent's tool_use id for this call; it tags every
 	// recorded event so one call's turns can be told from another's.
 	CallID string
 
-	Model    string
-	System   string
-	Input    string
-	Tools    []string
-	MaxTurns int
+	Model string
+	// System is the full system prompt; Instructions is the part of it the
+	// caller wrote, which is what the transcript keeps a preview of.
+	System       string
+	Instructions string
+	Input        string
+	Tools        []string
+	MaxTurns     int
 
 	// OnUsage receives each model response's usage, so the parent can
 	// charge it to its own run.
@@ -72,10 +89,7 @@ func (a *Agent) RunSubagent(ctx context.Context, in SubagentInput) (SubagentResu
 	// The parent's context already carries its tenant's key; say so again
 	// here, since this is a model call site of its own.
 	ctx = llmkeys.StampTenant(ctx, in.Tenant.ID)
-	policy := &models.Policy{AllowedTools: &in.Tools}
-	job := *in.Job
-	job.Policy = policy
-	ec := a.buildExecContext(ctx, RunInput{Tenant: in.Tenant, User: in.User, Session: in.Session, Job: &job})
+	ec := a.subagentExecContext(ctx, in)
 	reg := tools.NewRegistry(ctx, ec.Caller(), true)
 	reg.RestrictToTools(in.Tools)
 	// A tool that would file an approval card has no place here, whatever
@@ -86,8 +100,9 @@ func (a *Agent) RunSubagent(ctx context.Context, in SubagentInput) (SubagentResu
 
 	rec := subagentRecorder{ctx: context.WithoutCancel(ctx), a: a, in: in}
 	rec.event("start", map[string]any{
-		"model": in.Model, "tools": in.Tools, "max_turns": in.MaxTurns,
-		"instructions": in.System, "input": in.Input,
+		"model": in.Model, "tools": in.Tools, "max_turns": in.MaxTurns, "preset": in.Preset,
+		"instructions_chars": utf8.RuneCountInString(in.Instructions), "instructions_preview": clip(in.Instructions, subagentPreviewRunes),
+		"input_chars": utf8.RuneCountInString(in.Input), "input_preview": clip(in.Input, subagentPreviewRunes),
 	})
 	res, err := a.subagentLoop(ctx, in, ec, reg, defs, rec)
 	end := map[string]any{"turns": res.Turns, "hit_limit": res.HitLimit, "text": res.Text}
@@ -96,6 +111,37 @@ func (a *Agent) RunSubagent(ctx context.Context, in SubagentInput) (SubagentResu
 	}
 	rec.event("end", end)
 	return res, err
+}
+
+// subagentExecContext builds the context the subagent's tools run in: the
+// parent's, with only the tool list narrowed. The parent's policy is kept
+// (its forced gates and pinned arguments), and so are its gate banner,
+// subject and Slack coordinates.
+func (a *Agent) subagentExecContext(ctx context.Context, in SubagentInput) *tools.ExecContext {
+	job := *in.Job
+	var policy models.Policy
+	if in.Job.Policy != nil {
+		policy = *in.Job.Policy
+	}
+	allowed := slices.Clone(in.Tools)
+	policy.AllowedTools = &allowed
+	job.Policy = &policy
+	return a.buildExecContext(ctx, RunInput{
+		Tenant: in.Tenant, User: in.User, Session: in.Session, Job: &job,
+		Slack: in.Slack, Channel: in.Channel, ThreadTS: in.ThreadTS, MessageTS: in.MessageTS,
+	})
+}
+
+// subagentPreviewRunes is how much of a subagent's instructions and input
+// its transcript keeps: enough to tell calls apart without copying a
+// whole document into the session a second time.
+const subagentPreviewRunes = 500
+
+func clip(s string, n int) string {
+	if utf8.RuneCountInString(s) <= n {
+		return s
+	}
+	return string([]rune(s)[:n]) + "…"
 }
 
 func (a *Agent) subagentLoop(ctx context.Context, in SubagentInput, ec *tools.ExecContext, reg *tools.Registry, defs []anthropic.Tool, rec subagentRecorder) (SubagentResult, error) {
@@ -151,7 +197,7 @@ func (a *Agent) subagentTools(ec *tools.ExecContext, reg *tools.Registry, resp *
 		if ec.OnToolCall != nil {
 			ec.OnToolCall(use.Name)
 		}
-		res, err := reg.ExecuteWithResult(ec, use.Name, input)
+		res, err := safeExecute(reg, ec, use.Name, input)
 		out := res.Output
 		switch {
 		case err != nil:
@@ -163,6 +209,19 @@ func (a *Agent) subagentTools(ec *tools.ExecContext, reg *tools.Registry, resp *
 		results = append(results, toolResultBlock(use.ID, out, res.Images))
 	}
 	return results
+}
+
+// safeExecute runs one tool call and turns a panic in it into an error
+// result: a bug in a tool must cost the subagent that call, not the
+// process the run is in.
+func safeExecute(reg *tools.Registry, ec *tools.ExecContext, name string, input json.RawMessage) (res tools.ExecResult, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			slog.Error("subagent tool panicked", "tool", name, "panic", p, "stack", string(debug.Stack()))
+			res, err = tools.ExecResult{}, fmt.Errorf("%s failed unexpectedly (an internal error, not something you did)", name)
+		}
+	}()
+	return reg.ExecuteWithResult(ec, name, input)
 }
 
 // withoutApprovalParam removes the require_approval argument the registry

@@ -3,6 +3,7 @@ package agents
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
@@ -24,10 +25,37 @@ type runSpend struct {
 	tz      string
 	budget  float64
 	used    *usageDelta
+	// sub is what the call in progress has cost, until flush writes it to
+	// the run and takes it out of used (which the stretch writes at its end).
+	sub usageDelta
 }
 
 // charge adds one subagent model response to the run's usage.
-func (s *runSpend) charge(model string, u anthropic.Usage) { s.used.add(s.runID, model, u) }
+func (s *runSpend) charge(model string, u anthropic.Usage) {
+	s.used.add(s.runID, model, u)
+	s.sub.add(s.runID, model, u)
+}
+
+// flush records the finished call's usage on the run now. Until then it
+// is only in memory, and a crash would lose it; the daily budget sees it
+// from here on either way (check counts recorded plus unrecorded).
+func (s *runSpend) flush(ctx context.Context) {
+	d := s.sub
+	s.sub = usageDelta{}
+	if d == (usageDelta{}) {
+		return
+	}
+	ctx = context.WithoutCancel(ctx)
+	if err := addRunUsage(ctx, s.pool, s.tenant, s.runID, d); err != nil {
+		slog.Error("recording subagent usage", "run_id", s.runID, "error", err)
+		return // stays in used, and is written with the stretch's
+	}
+	s.used.In -= d.In
+	s.used.Out -= d.Out
+	s.used.CacheRead -= d.CacheRead
+	s.used.CacheWrite -= d.CacheWrite
+	s.used.CostUSD -= d.CostUSD
+}
 
 // check refuses more work once the agent's daily budget is spent.
 func (s *runSpend) check(ctx context.Context) error {

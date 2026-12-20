@@ -7,6 +7,7 @@ package scheduler
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -421,5 +422,35 @@ func TestLaneHeartbeatKeepsARunningJobsClaimFresh(t *testing.T) {
 	if after := f.row(t, "test.heartbeat.0"); after.Status == models.JobStatusRunning ||
 		(after.ClaimedAt != nil && done.ClaimedAt != nil && after.ClaimedAt.After(*done.ClaimedAt)) {
 		t.Errorf("a finished job is still being heartbeated: status %q", after.Status)
+	}
+}
+
+// A runner that panics fails its own job: the process and the lane's
+// other jobs carry on, and the row is deferred with the panic as its error.
+func TestLanePanickingRunnerFailsOnlyItsJob(t *testing.T) {
+	f := newRegistryFixture(t)
+	RegisterJobRunner(&builtinRunner{s: f.sched})
+	t.Cleanup(func() { ClearJobRunnerForTest(string(models.JobTypeBuiltin)) })
+	var ran atomic.Int64
+	RegisterScheduledTask(ScheduledTask{Key: "test.boom", Description: "x", DefaultCron: "*/5 * * * *",
+		Run: func(context.Context, models.Job) error { panic("boom") }})
+	RegisterScheduledTask(ScheduledTask{Key: "test.fine", Description: "x", DefaultCron: "*/5 * * * *",
+		Run: func(context.Context, models.Job) error { ran.Add(1); return nil }})
+	f.reconcile(t)
+	f.backdate(t, 1)
+
+	lane := newLaneRunner(f.sched, ExecPolicy{Lane: models.JobLaneFunction, MaxParallel: 2, PollInterval: time.Hour})
+	lane.claimAndDispatch(f.ctx, []uuid.UUID{f.tenant.ID})
+	lane.drain() // reaching here at all means the panic did not kill the test process
+
+	got := f.row(t, "test.boom")
+	if got.LastError == nil || !strings.Contains(*got.LastError, "panicked: boom") || got.Status != models.JobStatusActive {
+		t.Fatalf("panicked row = %s / %v, want active, deferred with the panic", got.Status, got.LastError)
+	}
+	if time.Until(got.NextRunAt) < 50*time.Minute {
+		t.Errorf("next_run_at = %v, want about an hour out", got.NextRunAt)
+	}
+	if ran.Load() != 1 {
+		t.Errorf("the other job ran %d times, want 1", ran.Load())
 	}
 }

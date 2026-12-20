@@ -147,6 +147,7 @@ func (a *AgentsApp) subagentEnvFor(rc *runCtx, in agent.RunInput, modelID string
 	return &subagentEnv{
 		loop: a.agent, tenant: rc.tenant, user: rc.user, session: rc.session,
 		job: in.Job, tools: slices.Clone(in.OnlyTools), model: modelID,
+		slack: in.Slack, channel: in.Channel, threadTS: in.ThreadTS,
 		spend: &runSpend{
 			pool: a.pool, tenant: rc.tenant.ID, agent: rc.agent.UserID, runID: rc.run.ID,
 			agentNm: rc.agent.Name, tz: rc.tenant.Timezone, budget: rc.agent.DailyBudgetUSD, used: used,

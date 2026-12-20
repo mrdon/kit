@@ -10,7 +10,9 @@ package scheduler
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -141,6 +143,9 @@ func (l *laneRunner) claimAndDispatch(ctx context.Context, tenantIDs []uuid.UUID
 		go func(job models.Job) {
 			defer l.wg.Done()
 			defer l.inFlight.Add(-1)
+			// A runner that panics must fail its own job, not the process:
+			// this goroutine has nothing above it to catch the panic.
+			defer l.failPanickedJob(ctx, &job)
 			// jobCtx ends when the claim is lost, so a job that no longer
 			// owns its row stops working on it.
 			jobCtx, lost := context.WithCancelCause(ctx)
@@ -149,6 +154,24 @@ func (l *laneRunner) claimAndDispatch(ctx context.Context, tenantIDs []uuid.UUID
 			defer stop()
 			l.s.dispatchTask(jobCtx, &job)
 		}(jobs[i])
+	}
+}
+
+// failPanickedJob turns a panic in a job's runner into a logged failure of
+// that one job: the row is handed back deferred, with the panic as its
+// error, so it is neither lost nor re-claimed in a hot loop.
+func (l *laneRunner) failPanickedJob(ctx context.Context, job *models.Job) {
+	p := recover()
+	if p == nil {
+		return
+	}
+	slog.Error("job runner panicked", "job_id", job.ID, "job_type", job.JobType,
+		"tenant_id", job.TenantID, "panic", p, "stack", string(debug.Stack()))
+	rctx, cancel := releaseCtx(ctx)
+	defer cancel()
+	if err := models.DeferClaimedJob(rctx, l.s.pool, job.TenantID, job.ID, job.ClaimToken,
+		fmt.Sprintf("the runner panicked: %v", p)); err != nil {
+		slog.Error("deferring a job whose runner panicked", "job_id", job.ID, "error", err)
 	}
 }
 

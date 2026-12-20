@@ -366,3 +366,67 @@ func TestSubagent_NotOnMCPAndNotWithoutARun(t *testing.T) {
 		t.Error("run_subagent must be grantable to an agent")
 	}
 }
+
+// A call's usage is written to the run when the call ends, not only when
+// the stretch does, so a crash after it cannot lose it.
+func TestSubagent_UsageIsRecordedWhenTheCallEnds(t *testing.T) {
+	w := newWorld(t)
+	a := w.agent("Delegator", toolRunSubagent)
+	w.assign("Record", a.UserID)
+	var atParentTurn2 float64
+	w.llm.onCall = func(n int) {
+		if n == 3 { // the parent's second turn: the subagent is done, the stretch is not
+			_ = w.pool.QueryRow(w.ctx, `SELECT cost_usd::float8 FROM agent_runs WHERE tenant_id = $1`, w.tenant.ID).Scan(&atParentTurn2)
+		}
+	}
+	w.llm.script(subCall(map[string]any{"model": "anthropic:haiku"}), say("x"), finishRun())
+	w.runDue()
+
+	subCost, _ := anthropic.EstimateCost(anthropic.ModelHaiku(), anthropic.Usage{InputTokens: 1000, OutputTokens: 100})
+	if d := atParentTurn2 - subCost; d > 1e-9 || d < -1e-9 {
+		t.Errorf("run cost when the parent's next turn began = %v, want the subagent's %v already written", atParentTurn2, subCost)
+	}
+	parentCost, _ := anthropic.EstimateCost(anthropic.ModelSonnet(), anthropic.Usage{InputTokens: 1000, OutputTokens: 100})
+	want := 2*parentCost + subCost
+	if d := w.onlyRun().CostUSD - want; d > 1e-9 || d < -1e-9 {
+		t.Errorf("final run cost = %v, want %v (nothing counted twice)", w.onlyRun().CostUSD, want)
+	}
+}
+
+func TestSubagent_StartEventKeepsAPreviewNotThePrompt(t *testing.T) {
+	w := newWorld(t)
+	w.slopSkill(reviewPreset)
+	a := w.agent("Delegator", toolRunSubagent)
+	w.assign("Preview", a.UserID)
+	long := strings.Repeat("rubric ", 400)
+	w.llm.script(
+		subCall(map[string]any{"instructions": long, "input": strings.Repeat("draft ", 400)}), say("one"),
+		callTool(toolRunSubagent, presetCall(nil)), say("two"),
+		finishRun())
+	w.runDue()
+
+	var starts []map[string]any
+	for _, e := range w.subagentEvents(w.onlyRun()) {
+		if e["phase"] == "start" {
+			starts = append(starts, e)
+		}
+	}
+	if len(starts) != 2 {
+		t.Fatalf("%d start events, want 2", len(starts))
+	}
+	free := starts[0]
+	if _, has := free["instructions"]; has {
+		t.Error("the start event stores the full instructions")
+	}
+	if free["instructions_chars"].(float64) != float64(len(strings.TrimSpace(long))) || free["input_chars"].(float64) != 2399 {
+		t.Errorf("lengths = %v / %v", free["instructions_chars"], free["input_chars"])
+	}
+	for _, k := range []string{"instructions_preview", "input_preview"} {
+		if n := len([]rune(free[k].(string))); n > 501 || n < 400 {
+			t.Errorf("%s is %d runes, want about 500", k, n)
+		}
+	}
+	if starts[1]["preset"] != "ai-slop-detector/review" || free["preset"] != "" {
+		t.Errorf("preset names = %q / %q", free["preset"], starts[1]["preset"])
+	}
+}
