@@ -104,12 +104,12 @@ func insertBinding(ctx context.Context, q querier, b *TriggerBinding) error {
 
 // updateBinding writes the fields a person can change. A change resets
 // the status: whatever the last poll said is about the old binding.
-func updateBinding(ctx context.Context, q querier, b *TriggerBinding) error {
+func updateBinding(ctx context.Context, q querier, b *TriggerBinding, editor uuid.UUID) error {
 	_, err := q.Exec(ctx, `
 		UPDATE trigger_bindings SET agent_user_id = $3, role_id = $4, settings = $5, enabled = $6,
-			status = 'ok', last_error = '', updated_at = now()
+			status = 'ok', last_error = '', updated_at = now(), last_edited_by = $7
 		WHERE tenant_id = $1 AND id = $2`,
-		b.TenantID, b.ID, b.AgentUserID, b.RoleID, b.Settings, b.Enabled)
+		b.TenantID, b.ID, b.AgentUserID, b.RoleID, b.Settings, b.Enabled, editor)
 	if err != nil {
 		return fmt.Errorf("updating trigger binding: %w", err)
 	}

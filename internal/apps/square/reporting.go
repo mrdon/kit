@@ -95,21 +95,26 @@ type reportingResponse struct {
 // LoadReport runs a Cube query and returns every row, paging through
 // limit/offset. It retries the Continue-wait sentinel and translates a 403
 // into ErrMissingScope so a token without REPORTING_READ reads as an
-// actionable message rather than a bare HTTP error. It fails, rather than
-// return a truncated report, when Square's own order_created_at floor falls
-// after the start of the requested range (ErrReportTruncated).
+// actionable message rather than a bare HTTP error. When Square's own
+// order_created_at floor falls after the start of the range it logs a
+// warning and returns what Square has: the syncs must keep working for an
+// account whose history is shorter than their window. FetchReport, the
+// agent tool's path, is the one that refuses (ErrReportTruncated).
 //
 // Callers whose query could reach a full page should not rely on the paging:
 // with no ordering (Square rejects one) pages can repeat or skip rows.
 // FetchReport splits its queries so none needs a second page.
 func (c *Client) LoadReport(ctx context.Context, q reportingQuery) ([]reportingRow, error) {
 	var out []reportingRow
-	notBefore := queryStart(q)
 	q.Limit = reportingPageLimit
 	for q.Offset = 0; ; q.Offset += reportingPageLimit {
-		page, _, err := c.loadPage(ctx, q, notBefore)
+		page, floor, err := c.loadPage(ctx, q)
 		if err != nil {
 			return nil, err
+		}
+		if start := queryStart(q); !floor.IsZero() && floor.After(start) && q.Offset == 0 {
+			slog.Warn("square reporting data starts after the requested range",
+				"orders_from", floor.UTC().Format(time.RFC3339), "range_start", start.Format(time.DateOnly))
 		}
 		out = append(out, page...)
 		if len(page) < reportingPageLimit {
@@ -121,13 +126,14 @@ func (c *Client) LoadReport(ctx context.Context, q reportingQuery) ([]reportingR
 	}
 }
 
-// ErrReportTruncated means Square's injected order_created_at floor lands
+// ErrReportTruncated (from FetchReport) means Square's injected order_created_at floor lands
 // inside the requested range, so the result silently misses the orders
 // before it and would read as a quiet period.
 var ErrReportTruncated = errors.New("square's data starts after the requested range")
 
-// queryStart is the first instant a query asks for, read as UTC (the date
-// range carries no zone). The zero time when it has none.
+// queryStart is the first day a query asks for, read as UTC midnight (the
+// date range carries no zone), used only for the warning above. The zero
+// time when it has none.
 func queryStart(q reportingQuery) time.Time {
 	for _, td := range q.TimeDimensions {
 		if len(td.DateRange) > 0 {
@@ -157,7 +163,7 @@ func injectedFloor(fs []reportingFilter) (time.Time, bool) {
 
 // loadPage issues one request, waiting out Continue-wait responses. It
 // returns the rows and Square's injected floor (zero if none was echoed).
-func (c *Client) loadPage(ctx context.Context, q reportingQuery, notBefore time.Time) ([]reportingRow, time.Time, error) {
+func (c *Client) loadPage(ctx context.Context, q reportingQuery) ([]reportingRow, time.Time, error) {
 	for attempt := range reportingMaxAttempts {
 		var resp reportingResponse
 		err := c.doJSON(ctx, http.MethodPost, reportingPath, reportingRequest{Query: q}, &resp)
@@ -173,10 +179,6 @@ func (c *Client) loadPage(ctx context.Context, q reportingQuery, notBefore time.
 				return nil, time.Time{}, fmt.Errorf("square reporting error: %s", resp.Error)
 			}
 			floor, _ := injectedFloor(resp.Query.Filters)
-			if !floor.IsZero() && !notBefore.IsZero() && floor.After(notBefore) {
-				return nil, floor, fmt.Errorf("%w: Square only has orders from %s on, the range starts %s",
-					ErrReportTruncated, floor.UTC().Format(time.RFC3339), notBefore.Format(time.RFC3339))
-			}
 			return resp.Data, floor, nil
 		}
 		slog.Debug("square reporting continue-wait", "attempt", attempt+1)

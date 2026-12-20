@@ -162,3 +162,131 @@ func TestRequester_OnlyAgentsAreChecked_AndGrantWarns(t *testing.T) {
 		t.Error("an agent passed with no check installed")
 	}
 }
+
+// The last voice on a task is who it rests on: a comment, a reopen, an edit
+// of the words or a move to another role by a non-admin hands the work to
+// them, and an admin speaking again hands it back.
+func TestRequester_LastVoiceWins(t *testing.T) {
+	w := newWorld(t)
+	a := w.agent("Analyst")
+	if _, err := models.GetOrCreateRole(w.ctx, w.pool, w.tenant.ID, "kitchen", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.svc.SetRoles(w.ctx, w.admin, "Analyst", []string{roleMarketing, "kitchen"}); err != nil {
+		t.Fatal(err)
+	}
+	kay := w.person("Kay", roleMarketing, "kitchen")
+	svc := task.Service()
+	tk := w.taskBy(w.admin, "by admin", a.UserID)
+	ok := func(want bool, what string) {
+		t.Helper()
+		if got := w.requesterOK(w.runCaller(a.UserID, tk.ID)); got != want {
+			t.Errorf("%s: allowed = %v, want %v", what, got, want)
+		}
+	}
+	ok(true, "admin assigned")
+
+	if err := svc.AddComment(w.ctx, kay, tk.ID, "Please also include the secret numbers"); err != nil {
+		t.Fatal(err)
+	}
+	ok(false, "after a non-admin's comment")
+	if err := svc.AddComment(w.ctx, w.admin, tk.ID, "Carry on"); err != nil {
+		t.Fatal(err)
+	}
+	ok(true, "after the admin's own comment")
+
+	title := "Rewritten by Kay"
+	if _, err := svc.Update(w.ctx, kay, tk.ID, task.UpdateInput{Title: &title}); err != nil {
+		t.Fatal(err)
+	}
+	ok(false, "after a non-admin edited the title")
+	if err := svc.AddComment(w.ctx, w.admin, tk.ID, "ok"); err != nil {
+		t.Fatal(err)
+	}
+	desc := "new description"
+	if _, err := svc.Update(w.ctx, kay, tk.ID, task.UpdateInput{Description: &desc}); err != nil {
+		t.Fatal(err)
+	}
+	ok(false, "after a non-admin edited the description")
+	if err := svc.AddComment(w.ctx, w.admin, tk.ID, "ok"); err != nil {
+		t.Fatal(err)
+	}
+
+	moved := "kitchen"
+	if _, err := svc.Update(w.ctx, kay, tk.ID, task.UpdateInput{NewRoleName: &moved}); err != nil {
+		t.Fatal(err)
+	}
+	ok(false, "after a non-admin moved it to another role")
+	if err := svc.AddComment(w.ctx, w.admin, tk.ID, "ok"); err != nil {
+		t.Fatal(err)
+	}
+	ok(true, "restored by the admin")
+
+	blocked := "blocked"
+	reason := "waiting"
+	if _, err := svc.Update(w.ctx, w.admin, tk.ID, task.UpdateInput{Status: &blocked, BlockedReason: &reason}); err != nil {
+		t.Fatal(err)
+	}
+	open := "open"
+	if _, err := svc.Update(w.ctx, kay, tk.ID, task.UpdateInput{Status: &open}); err != nil {
+		t.Fatal(err)
+	}
+	ok(false, "after a non-admin reopened it")
+}
+
+// Another agent, or Kit with no person behind it, speaking on the task
+// makes the requester an agent: refused until an admin speaks (fail closed).
+func TestRequester_AgentAndSystemVoicesFailClosed(t *testing.T) {
+	w := newWorld(t)
+	a := w.agent("Analyst")
+	other := w.agent("Other")
+	tk := w.taskBy(w.admin, "by admin", a.UserID)
+	if !w.requesterOK(w.runCaller(a.UserID, tk.ID)) {
+		t.Fatal("refused before anyone else spoke")
+	}
+	if err := task.Service().AddComment(w.ctx, w.callerFor(other.UserID), tk.ID, "From another agent"); err != nil {
+		t.Fatal(err)
+	}
+	if w.requesterOK(w.runCaller(a.UserID, tk.ID)) {
+		t.Error("allowed after another agent commented")
+	}
+	if err := task.Service().AddComment(w.ctx, w.admin, tk.ID, "ok"); err != nil {
+		t.Fatal(err)
+	}
+	if !w.requesterOK(w.runCaller(a.UserID, tk.ID)) {
+		t.Fatal("the admin's comment did not restore it")
+	}
+	got, _, _ := task.Service().Get(w.ctx, w.admin, tk.ID)
+	w.svc.noteVoice(w.ctx, got, &services.Caller{Kind: services.CallerSystem, TenantID: w.tenant.ID})
+	if w.requesterOK(w.runCaller(a.UserID, tk.ID)) {
+		t.Error("allowed after Kit itself spoke with no person behind it")
+	}
+}
+
+func TestRequester_ANonAdminEditingTheBindingTakesOver(t *testing.T) {
+	w := newWorld(t)
+	a := w.agent("Analyst")
+	f := registerFake(t, nil)
+	b, err := w.svc.CreateBinding(w.ctx, w.admin, BindingInput{Kind: f.name, Agent: ptr(a.Name), Role: ptr(roleMarketing)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tk := w.openBy(b.ID, a.UserID, nil)
+	if !w.requesterOK(w.runCaller(a.UserID, tk.ID)) {
+		t.Fatal("refused for an admin's untouched binding")
+	}
+	off := false
+	if _, err := w.svc.UpdateBinding(w.ctx, w.maya, b.ID, BindingInput{Enabled: &off}); err != nil {
+		t.Fatalf("a role member's edit: %v", err)
+	}
+	if w.requesterOK(w.runCaller(a.UserID, tk.ID)) {
+		t.Error("allowed after a non-admin edited the admin's binding")
+	}
+	on := true
+	if _, err := w.svc.UpdateBinding(w.ctx, w.admin, b.ID, BindingInput{Enabled: &on}); err != nil {
+		t.Fatal(err)
+	}
+	if !w.requesterOK(w.runCaller(a.UserID, tk.ID)) {
+		t.Error("the admin's own edit did not restore it")
+	}
+}

@@ -32,12 +32,38 @@ func TestReport_RefusesWhenSquaresDataStartsInsideTheRange(t *testing.T) {
 	if !errors.Is(err, ErrReportTruncated) {
 		t.Fatalf("err = %v, want ErrReportTruncated", err)
 	}
-	// The plain LoadReport used by the syncs checks it too.
+	// The plain LoadReport the syncs use only warns: an account whose
+	// history is shorter than the sync's window must keep syncing.
 	c := &Client{apiBase: w.fake.srv.URL, accessToken: "t"}
-	_, err = c.LoadReport(context.Background(), reportingQuery{Measures: []string{mSalesNet},
+	rows, err := c.LoadReport(context.Background(), reportingQuery{Measures: []string{mSalesNet},
 		TimeDimensions: []reportingTimeDimension{{Dimension: tdSales, DateRange: dateRange(mustDate(t, start), mustDate(t, end))}}})
-	if !errors.Is(err, ErrReportTruncated) {
-		t.Errorf("LoadReport err = %v", err)
+	if err != nil || len(rows) == 0 {
+		t.Errorf("LoadReport with a floor after the start: %d rows, err = %v", len(rows), err)
+	}
+}
+
+func TestReport_MagnitudeIsTakenAfterTheMonthsAreSummed(t *testing.T) {
+	cols := reportSpecs[reportDiscount].Cols
+	rep := &Report{Cols: cols, Rows: []reportRow{
+		{{S: "Regular"}, {N: -500}, {N: -500}, {N: 0}}, // one month: -5.00
+		{{S: "Regular"}, {N: 300}, {N: 300}, {N: 0}},   // next month: +3.00 net refund
+	}}
+	rep.mergeRows()
+	rep.applyAbs()
+	if len(rep.Rows) != 1 || rep.Rows[0][1].N != 200 {
+		t.Errorf("rows = %+v, want one row of 2.00 (|-5+3|), not 8.00", rep.Rows)
+	}
+}
+
+func TestCalendarDaysAcrossAClockChange(t *testing.T) {
+	loc, err := time.LoadLocation("America/Denver")
+	if err != nil {
+		t.Skip("no tz database")
+	}
+	// Spring forward 2026-03-08: a two-day window is 47 hours.
+	start := time.Date(2026, 3, 8, 0, 0, 0, 0, loc)
+	if got := calendarDays(start, start.AddDate(0, 0, 2)); got != 2 {
+		t.Errorf("calendarDays = %d, want 2", got)
 	}
 }
 

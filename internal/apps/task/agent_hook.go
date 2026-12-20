@@ -28,6 +28,10 @@ const (
 	// AgentWorkReopened: someone other than the assignee put a blocked or
 	// closed task back into play (open or in progress).
 	AgentWorkReopened AgentWorkKind = "reopened"
+	// AgentWorkEdited: someone other than the assignee changed the task's
+	// title, description or role. It starts no run; the agents app uses it
+	// to note whose words the work now rests on.
+	AgentWorkEdited AgentWorkKind = "edited"
 )
 
 // AgentWork is one such event. Task is the row after the change.
@@ -98,6 +102,10 @@ func notifyAgentsOfUpdate(ctx context.Context, c *services.Caller, before, after
 		// Unblocking a task is how a person says "carry on" without
 		// writing a comment. Not when the assignee did it themself.
 		notifyAgentWork(ctx, AgentWorkReopened, c, after)
+	}
+	if !toAgent && after.AssigneeUserID != nil && *after.AssigneeUserID != c.UserID &&
+		(before.Title != after.Title || before.Description != after.Description || before.ScopeID != after.ScopeID) {
+		notifyAgentWork(ctx, AgentWorkEdited, c, after)
 	}
 	if isClosed(after.Status) && !isClosed(before.Status) {
 		notifyAgentWork(ctx, AgentWorkClosed, c, after)

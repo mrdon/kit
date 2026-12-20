@@ -59,6 +59,7 @@ func (c *Client) FetchReport(ctx context.Context, p ReportParams) (*Report, erro
 		}
 	}
 	rep.mergeRows()
+	rep.applyAbs()
 	if spec.Granular {
 		rep.collapse(p.Granularity)
 	}
@@ -80,17 +81,29 @@ func monthWindows(start, end time.Time) [][2]time.Time {
 	return out
 }
 
+// calendarDays counts the calendar days from start to end, so a window
+// that crosses a clock change is not a day short.
+func calendarDays(start, end time.Time) int {
+	a := time.Date(start.Year(), start.Month(), start.Day(), 0, 0, 0, 0, time.UTC)
+	b := time.Date(end.Year(), end.Month(), end.Day(), 0, 0, 0, 0, time.UTC)
+	return int(b.Sub(a).Hours() / 24)
+}
+
 // fetchWindow queries [start, end) with a single page, halving the window
 // while the page is full.
 func (c *Client) fetchWindow(ctx context.Context, spec reportSpec, p ReportParams, start, end time.Time, rep *Report) error {
 	q := spec.query(p, start, end)
 	q.Limit = reportingPageLimit
-	rows, floor, err := c.loadPage(ctx, q, start)
+	rows, floor, err := c.loadPage(ctx, q)
 	if err != nil {
 		return err
 	}
+	if !floor.IsZero() && floor.After(start) {
+		return fmt.Errorf("%w: Square only has orders from %s on, the range starts %s",
+			ErrReportTruncated, floor.UTC().Format(time.RFC3339), start.Format(time.RFC3339))
+	}
 	if len(rows) >= reportingPageLimit {
-		days := int(end.Sub(start).Hours() / 24)
+		days := calendarDays(start, end)
 		if days < 2 {
 			return fmt.Errorf("square returned more than %d rows for %s; narrow the report", reportingPageLimit, start.Format(time.DateOnly))
 		}
@@ -113,8 +126,6 @@ func (c *Client) fetchWindow(ctx context.Context, spec reportSpec, p ReportParam
 	return nil
 }
 
-// mergeKeys sums rows that share every text column, which is what the
-// pieces of a split range look like.
 // query builds the Cube query. Granular reports always ask for the day
 // dimension; the month and total views are sums over those rows.
 func (s reportSpec) query(p ReportParams, start, end time.Time) reportingQuery {
@@ -151,16 +162,9 @@ func (s reportSpec) readRow(r reportingRow) (reportRow, error) {
 			if err != nil {
 				return nil, fmt.Errorf("%s: %w", c.Member, err)
 			}
-			if c.Abs {
-				cents = abs64(cents)
-			}
 			out[i].N = float64(cents)
 		case colCount, colQty:
-			v := rowFloat(r, c.Member)
-			if c.Abs {
-				v = math.Abs(v)
-			}
-			out[i].N = v
+			out[i].N = rowFloat(r, c.Member)
 		}
 	}
 	return out, nil
@@ -186,6 +190,20 @@ func (r *Report) collapse(gran string) {
 	r.mergeRows()
 	if gran == granTotal {
 		r.dropDate(di)
+	}
+}
+
+// applyAbs turns signed columns into magnitudes. It runs after the pieces
+// of a range are summed: the magnitude of a sum is not the sum of the
+// magnitudes when a month's net is a refund.
+func (r *Report) applyAbs() {
+	for i, c := range r.Cols {
+		if !c.Abs {
+			continue
+		}
+		for _, row := range r.Rows {
+			row[i].N = math.Abs(row[i].N)
+		}
 	}
 }
 

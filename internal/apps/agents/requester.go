@@ -7,11 +7,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/mrdon/kit/internal/apps/task"
 	"github.com/mrdon/kit/internal/models"
 	"github.com/mrdon/kit/internal/services"
 )
@@ -33,14 +35,36 @@ func (s *AgentService) recordRequester(ctx context.Context, tenantID, taskID, us
 	return nil
 }
 
+// noteVoice records whose words the agent's work now rests on: the person
+// who assigned, commented on, reopened or edited the task. The last voice
+// wins, so an admin's later comment restores the admin. It fails closed:
+// when the voice is another agent, or Kit itself with no person behind it,
+// the requester becomes the task's agent, who is never an admin, so
+// AgentByGrant tools refuse until an admin speaks on the task again.
+func (s *AgentService) noteVoice(ctx context.Context, t *task.Task, c *services.Caller) {
+	if t.AssigneeUserID == nil {
+		return
+	}
+	if a, err := getAgent(ctx, s.pool, t.TenantID, *t.AssigneeUserID); err != nil || a == nil {
+		return
+	}
+	who := c.UserID
+	if who == uuid.Nil {
+		who = *t.AssigneeUserID
+	}
+	if err := s.recordRequester(ctx, t.TenantID, t.ID, who); err != nil {
+		slog.Error("recording the task's requester", "task_id", t.ID, "error", err)
+	}
+}
+
 // taskRequester is who the run's task was asked for by: the last person to
-// assign it, else for a trigger-opened task the creator of its binding.
+// assign it, else for a trigger-opened task the person who last edited its binding (else created it).
 func (s *AgentService) taskRequester(ctx context.Context, tenantID, taskID uuid.UUID) (uuid.UUID, error) {
 	var id *uuid.UUID
 	err := s.pool.QueryRow(ctx, `
 		SELECT COALESCE(
 			(SELECT r.user_id FROM agent_task_requesters r WHERE r.tenant_id = $1 AND r.task_id = $2),
-			(SELECT b.created_by FROM app_tasks t JOIN trigger_bindings b
+			(SELECT COALESCE(b.last_edited_by, b.created_by) FROM app_tasks t JOIN trigger_bindings b
 			   ON b.tenant_id = t.tenant_id AND b.id = t.trigger_binding_id
 			 WHERE t.tenant_id = $1 AND t.id = $2))`, tenantID, taskID).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && id == nil) {

@@ -103,7 +103,7 @@ func (s *AgentService) UpdateBinding(ctx context.Context, c *services.Caller, id
 	// next: a personal binding that moves starts with nobody opted in.
 	repointed := kind.Personal && (b.AgentUserID != oldAgent || b.RoleID != oldRole)
 	err = s.inTx(ctx, func(tx pgx.Tx) error {
-		if err := updateBinding(ctx, tx, b); err != nil {
+		if err := updateBinding(ctx, tx, b, c.UserID); err != nil {
 			return err
 		}
 		if err := savedHook(ctx, tx, kind, b); err != nil {
