@@ -48,10 +48,10 @@ func (a *App) Init(pool *pgxpool.Pool) {
 	a.pool = pool
 	scheduler.RegisterScheduledTask(scheduler.ScheduledTask{
 		Key:         "sandbox.prune",
-		Description: "Prune sandbox runners, sessions and old kept-file versions",
+		Description: "Prune sandbox runners, sessions, old kept-file versions and script runs",
 		DefaultCron: "17 4 * * *",
 		Run: func(ctx context.Context, job models.Job) error {
-			return errors.Join(Prune(ctx, pool, job.TenantID), pruneKeptFiles(ctx, pool, job.TenantID))
+			return errors.Join(Prune(ctx, pool, job.TenantID), pruneKeptFiles(ctx, pool, job.TenantID), pruneScriptRuns(ctx, pool, job.TenantID))
 		},
 	})
 }
@@ -183,6 +183,16 @@ func pruneKeptFiles(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID)
 	res, err := services.NewFileService(pool).Prune(ctx, tenantID, time.Now())
 	if err == nil && res.Any() {
 		slog.Info("pruned kept files", "tenant_id", tenantID, "versions", res.Versions, "files", res.Files, "blobs", res.Blobs)
+	}
+	return err
+}
+
+// pruneScriptRuns drops a tenant's library-script run log past its
+// retention and closes rows a dead Kit process left running.
+func pruneScriptRuns(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID) error {
+	n, err := services.NewScriptService(pool, services.NewFileService(pool)).PruneRuns(ctx, tenantID, time.Now())
+	if n > 0 {
+		slog.Info("pruned script runs", "tenant_id", tenantID, "runs", n)
 	}
 	return err
 }

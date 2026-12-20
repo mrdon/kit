@@ -1,0 +1,174 @@
+// Package scriptjobs runs scheduled library scripts: jobs of type
+// "script" in the scheduler's function lane (docs/agent-sandbox.md,
+// section 5). A run is the script's approved version in a sandbox with
+// the job's stored arguments. No model is called. The output goes to
+// one place the job names: a decision card, a Slack post, a task or a
+// memory, through the same services, with the same permission checks,
+// as if the job's owner had done it by hand.
+package scriptjobs
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/mrdon/kit/internal/apps/cards"
+	"github.com/mrdon/kit/internal/models"
+	"github.com/mrdon/kit/internal/scheduler"
+	"github.com/mrdon/kit/internal/scripts"
+	"github.com/mrdon/kit/internal/services"
+	kitslack "github.com/mrdon/kit/internal/slack"
+)
+
+// AlertAfter is how many runs in a row must fail before the job's owner
+// is told. They are told once, and not again until a run succeeds.
+const AlertAfter = 3
+
+// Alerter tells a job's owner something, out of band. The scheduler's
+// own job-failure DM path implements it.
+type Alerter interface {
+	NotifyJobOwner(ctx context.Context, job models.Job, text string) error
+}
+
+// Deps is what the runner needs from the rest of Kit.
+type Deps struct {
+	Pool  *pgxpool.Pool
+	Svc   *services.Services
+	Cards *cards.CardService
+	// SlackFor returns the tenant's Slack client, for output routed to a
+	// channel.
+	SlackFor func(ctx context.Context, tenant *models.Tenant) (*kitslack.Client, error)
+	Alerter  Alerter
+}
+
+// Register installs the runner for script jobs. Call once at startup.
+func Register(d Deps) { scheduler.RegisterJobRunner(&runner{d: d}) }
+
+type runner struct{ d Deps }
+
+func (r *runner) JobType() string { return string(models.JobTypeScript) }
+
+// Run executes one script job and records how it went. A failure is the
+// job's last_error and a count toward the alert, never a retry loop: the
+// next run is the next time the schedule says.
+func (r *runner) Run(ctx context.Context, job *models.Job) error {
+	failure, retired := r.runOnce(ctx, job)
+	// Detached: the outcome is recorded even if the scheduler is stopping.
+	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	if retired {
+		if err := r.d.Svc.Scripts.PauseJob(dctx, job.TenantID, job.ID, failure); err != nil {
+			slog.Error("pausing script job", "job_id", job.ID, "error", err)
+		}
+		return nil
+	}
+	r.finish(dctx, job, failure)
+	r.alert(dctx, job, failure)
+	if failure != "" {
+		slog.Warn("script job failed", "job_id", job.ID, "tenant_id", job.TenantID, "error", failure)
+	}
+	return nil
+}
+
+// runOnce runs the script and delivers its output. failure is empty on
+// success; retired is true when the script is gone and the job should
+// stop.
+func (r *runner) runOnce(ctx context.Context, job *models.Job) (failure string, retired bool) {
+	tenant, owner, err := r.owner(ctx, job)
+	if err != nil {
+		return err.Error(), false
+	}
+	sr, err := r.d.Svc.Scripts.RunScheduled(ctx, owner, job.ID)
+	switch {
+	case errors.Is(err, services.ErrScriptRetired):
+		return "the script this job ran was retired", true
+	case err != nil:
+		return services.ScriptErrorText(err), false
+	case !sr.Run.Outcome.OK():
+		return "the script failed: " + scripts.Clip(failureText(sr.Run.Outcome), 1500), false
+	}
+	if err := r.deliver(ctx, tenant, owner, job, sr); err != nil {
+		return "the script ran, but its output could not be delivered: " + scripts.OneLine(err.Error(), 300), false
+	}
+	return "", false
+}
+
+func failureText(o *scripts.Outcome) string {
+	text := o.Failure()
+	if o.Stderr != "" {
+		text += "\n" + o.Stderr
+	}
+	return text
+}
+
+// owner builds the caller a job acts as: the person who created it, with
+// the roles they hold now, marked as a job.
+func (r *runner) owner(ctx context.Context, job *models.Job) (*models.Tenant, *services.Caller, error) {
+	tenant, err := models.GetTenantByID(ctx, r.d.Pool, job.TenantID)
+	if err != nil || tenant == nil {
+		return nil, nil, errors.Join(errors.New("the job's workspace could not be loaded"), err)
+	}
+	user, err := models.GetUserByID(ctx, r.d.Pool, tenant.ID, job.CreatedBy)
+	if err != nil || user == nil {
+		return nil, nil, errors.Join(errors.New("the job's owner no longer exists"), err)
+	}
+	cr, err := services.NewRoleService(r.d.Pool).ResolveCallerRoles(ctx, tenant, user.ID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("resolving the owner's roles: %w", err)
+	}
+	return tenant, services.NewAgentCaller(services.NewUserCaller(tenant, user, cr), services.AgentLabel(job.Description)), nil
+}
+
+// finish puts the job back on its schedule (or completes a one-time
+// job) with this run's error.
+func (r *runner) finish(ctx context.Context, job *models.Job, failure string) {
+	var lastErr *string
+	if failure != "" {
+		lastErr = &failure
+	}
+	var err error
+	if job.RunOnce {
+		err = models.CompleteTask(ctx, r.d.Pool, job.TenantID, job.ID, lastErr)
+	} else {
+		next, cerr := models.NextCronRun(job.CronExpr, job.Timezone, time.Now())
+		if cerr != nil {
+			next = time.Now().Add(time.Hour)
+		}
+		err = models.UpdateJobAfterRun(ctx, r.d.Pool, job.TenantID, job.ID, next, lastErr)
+	}
+	if err != nil {
+		slog.Error("recording script job run", "job_id", job.ID, "error", err)
+	}
+}
+
+// alert counts the run and tells the owner at exactly the AlertAfter-th
+// failure in a row, then stays quiet until a run succeeds, when it says
+// so once.
+func (r *runner) alert(ctx context.Context, job *models.Job, failure string) {
+	before, after, err := r.d.Svc.Scripts.JobOutcome(ctx, job.TenantID, job.ID, failure != "")
+	if err != nil {
+		slog.Error("counting script job failures", "job_id", job.ID, "error", err)
+		return
+	}
+	var text string
+	switch {
+	case failure != "" && after == AlertAfter:
+		text = fmt.Sprintf("Scheduled script job has failed %d times in a row: _%s_\nYou won't hear about it again until it works. Latest error:\n%s",
+			AlertAfter, slackEscape(scripts.OneLine(job.Description, 120)), slackEscape(scripts.Fence(failure, 1500)))
+	case failure == "" && before >= AlertAfter:
+		text = fmt.Sprintf("Scheduled script job is working again: _%s_", slackEscape(scripts.OneLine(job.Description, 120)))
+	default:
+		return
+	}
+	if r.d.Alerter == nil {
+		slog.Warn("script job alert not sent: no alerter", "job_id", job.ID)
+		return
+	}
+	if err := r.d.Alerter.NotifyJobOwner(ctx, *job, text); err != nil {
+		slog.Warn("script job alert not sent", "job_id", job.ID, "error", err)
+	}
+}

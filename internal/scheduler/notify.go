@@ -66,6 +66,13 @@ func (s *Scheduler) notifyJobOutcome(ctx context.Context, job models.Job, newErr
 	}
 }
 
+// NotifyJobOwner sends text to a job's owner the way a job failure is
+// reported, for runners outside this package that decide for themselves
+// when a run is worth telling someone about (scheduled scripts).
+func (s *Scheduler) NotifyJobOwner(ctx context.Context, job models.Job, text string) error {
+	return s.dmJobOwner(ctx, job, text)
+}
+
 // dmJobOwner sends to the job's creator, or to the job's channel when the
 // creator cannot be found.
 func (s *Scheduler) dmJobOwner(ctx context.Context, job models.Job, text string) error {

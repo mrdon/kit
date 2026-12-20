@@ -70,6 +70,7 @@ func toolEffects() map[string]services.ToolEffect {
 		add(services.SessionTools)
 		add(services.TenantTools)
 		add(services.FileTools)
+		add(services.ScriptTools)
 		add(workspaceTools)
 		for _, a := range apps.All() {
 			add(a.ToolMetas())

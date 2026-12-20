@@ -68,6 +68,9 @@ func (ws *workspaces) hydrate(ctx context.Context, w *workspace) error {
 		w.base[p] = baseFile{versionID: f.CurrentVersionID, sha256: f.SHA256}
 	}
 	w.notice = hydrateNotice(tooBig, broken)
+	if err := ws.hydrateScripts(ctx, w, l); err != nil {
+		return err
+	}
 	// Advisory: code in the sandbox runs as the same user and could undo
 	// this. What makes these folders read-only is sync-back, which never
 	// saves from them.

@@ -357,6 +357,7 @@ func main() {
 	// runners, never on this machine. With no runner online the call
 	// fails and the task is blocked.
 	agents.SetSandbox(sandbox.Default())
+	wireScripts(pool, svc, sched, enc)
 
 	sched.Start(ctx)
 	// Let ResolveDecision wake the scheduler immediately on resume so
