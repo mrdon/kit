@@ -2,10 +2,10 @@ package posters
 
 import (
 	"encoding/json"
+	"errors"
 
 	"github.com/google/uuid"
 
-	"github.com/mrdon/kit/internal/apps/events"
 	"github.com/mrdon/kit/internal/tools"
 )
 
@@ -25,9 +25,15 @@ func (a *App) gateWhenOnPublishedEvent(ec *tools.ExecContext, args json.RawMessa
 		return false
 	}
 	poster, _, err := a.loadPoster(ec.Ctx, ec.Tenant.ID, pid)
-	if err != nil || poster == nil || poster.EventID == nil {
+	if errors.Is(err, ErrNotFound) {
+		return false // no such poster: the tool says so, nothing changes
+	}
+	if err != nil {
+		return true // fail closed: a read that failed proves nothing is public
+	}
+	if poster == nil || poster.EventID == nil {
 		return false
 	}
-	inst := events.Instance()
-	return inst != nil && inst.EventIsPublished(ec.Ctx, ec.Tenant.ID, *poster.EventID)
+	evs := a.eventsService()
+	return evs == nil || evs.NeedsGate(ec.Ctx, ec.Tenant.ID, *poster.EventID)
 }

@@ -1,6 +1,7 @@
 package events
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 
@@ -67,7 +68,55 @@ func TestUpdateEvent_GatedForAnAgentOnlyWhenPublished(t *testing.T) {
 	if gate(ec(true, uuid.New()), args(live.ID)) {
 		t.Error("an event of another tenant counted as published")
 	}
+	dead, cancel := context.WithCancel(f.ctx)
+	cancel()
+	failed := ec(true, f.tenant.ID)
+	failed.Ctx = dead
+	if !gate(failed, args(draft.ID)) {
+		t.Error("a failed read let the call through ungated")
+	}
 	if gate(ec(true, f.tenant.ID), json.RawMessage(`{"title":"x"}`)) {
 		t.Error("a call naming no event was gated")
+	}
+}
+
+type haltGate struct{ tools []string }
+
+func (g *haltGate) CreateGateCard(_ context.Context, _ *tools.ExecContext, name string, _ json.RawMessage, _ tools.GateCardPreview) (uuid.UUID, string, error) {
+	g.tools = append(g.tools, name)
+	return uuid.New(), "", nil
+}
+
+// Through the registry an agent's update_event and event_poster_upload_url
+// on a published event stop at a card.
+func TestAgentRegistry_PublishedEventEditsHalt(t *testing.T) {
+	f := newSyncFixture(t)
+	old := instance
+	instance = f.app
+	t.Cleanup(func() { instance = old })
+	gate := &haltGate{}
+	tools.SetGateCreator(gate)
+	t.Cleanup(func() { tools.SetGateCreator(nil) })
+
+	live := f.create(t, CreateParams{Title: "Live night"})
+	if _, err := f.svc.Publish(f.ctx, f.tenant.ID, live.ID); err != nil {
+		t.Fatal(err)
+	}
+	agent := &models.User{ID: uuid.New(), IsAgent: true}
+	caller := &services.Caller{TenantID: f.tenant.ID, UserID: agent.ID, AgentUser: true}
+	reg := tools.NewRegistry(f.ctx, caller, false)
+	registerAgentTools(reg, f.svc, false)
+	run := func(name string, id uuid.UUID) tools.ExecResult {
+		in, _ := json.Marshal(map[string]any{"event_id": id, "title": "Renamed"})
+		res, _ := reg.ExecuteWithResult(&tools.ExecContext{Ctx: f.ctx, Tenant: &models.Tenant{ID: f.tenant.ID}, User: agent}, name, in)
+		return res
+	}
+	for _, name := range []string{"update_event", "event_poster_upload_url"} {
+		if !run(name, live.ID).Halted {
+			t.Errorf("%s on a published event did not halt for approval", name)
+		}
+	}
+	if len(gate.tools) != 2 {
+		t.Errorf("cards filed for %v, want one each for the two published-event calls", gate.tools)
 	}
 }

@@ -3,6 +3,7 @@ package events
 import (
 	"context"
 	"encoding/json"
+	"errors"
 
 	"github.com/google/uuid"
 
@@ -23,20 +24,25 @@ func GateWhenPublished(eventID func(ec *tools.ExecContext, args json.RawMessage)
 			return false
 		}
 		id, ok := eventID(ec, args)
-		app := Instance()
-		if !ok || app == nil {
-			return false
+		if !ok {
+			return false // names no event: the handler says so, nothing changes
 		}
-		return app.EventIsPublished(ec.Ctx, ec.Tenant.ID, id)
+		app := Instance()
+		return app == nil || app.svc.NeedsGate(ec.Ctx, ec.Tenant.ID, id)
 	}
 }
 
-// EventIsPublished reports whether the event exists in the tenant and is
-// published. A missing event or a read error is "not published": the tool
-// then fails on its own, and nothing public changes.
-func (a *App) EventIsPublished(ctx context.Context, tenantID, id uuid.UUID) bool {
-	ev, err := a.svc.Get(ctx, tenantID, id)
-	return err == nil && ev != nil && ev.Status == StatusPublished
+// NeedsGate reports whether a change to the event must wait for a
+// person: it is published, or could not be read. It fails closed on a read
+// error, because "not published" is a fact only a successful read can give.
+// An event that does not exist in the tenant needs no gate: the tool then
+// fails on its own and nothing public changes.
+func (s *Service) NeedsGate(ctx context.Context, tenantID, id uuid.UUID) bool {
+	ev, err := s.Get(ctx, tenantID, id)
+	if errors.Is(err, ErrNotFound) {
+		return false
+	}
+	return err != nil || ev == nil || ev.Status == StatusPublished
 }
 
 // eventIDArg reads event_id from a call's input.
