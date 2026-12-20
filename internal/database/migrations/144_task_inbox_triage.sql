@@ -24,6 +24,19 @@ CREATE TABLE app_task_triage_mailboxes (
     failures       INTEGER NOT NULL DEFAULT 0,
     created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    -- A batch a run cannot finish is halved and tried again instead of
+    -- being passed over, so the mailbox remembers how many messages its
+    -- next batch may hold and how many the run in flight was shown. The
+    -- run in flight also counts the tasks and briefings it has made: both
+    -- are capped at the size of its batch.
+    batch_size        INTEGER,
+    pending_count     INTEGER,
+    pending_tasks     INTEGER NOT NULL DEFAULT 0,
+    pending_briefings INTEGER NOT NULL DEFAULT 0,
+    -- How many runs in a row on one batch ended for a reason that says
+    -- nothing about its mail (the API was down), so a batch that keeps
+    -- meeting one is eventually counted as failing.
+    infra_runs        INT NOT NULL DEFAULT 0,
     PRIMARY KEY (tenant_id, user_id)
 );
 
@@ -33,6 +46,8 @@ CREATE TABLE app_task_triage_mailboxes (
 -- same email sent to three people is triaged for each of them), and the
 -- link from a task back to the mail it came from, which is what lets
 -- "ignore mail like this" be offered when such a task is cancelled.
+-- Nobody can suppress another mailbox's mail by sending a guessed
+-- Message-ID to their own.
 CREATE TABLE app_task_triage_mail (
     tenant_id     UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
     user_id       UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -45,6 +60,10 @@ CREATE TABLE app_task_triage_mail (
     run_id        UUID NOT NULL,
     task_id       UUID REFERENCES app_tasks(id) ON DELETE SET NULL,
     created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    -- The Date header of the message, kept beside its From so that a
+    -- repeated Message-ID counts as a duplicate only when sender and date
+    -- agree too.
+    mail_date     TIMESTAMPTZ,
     PRIMARY KEY (tenant_id, user_id, uid_validity, uid)
 );
 CREATE UNIQUE INDEX app_task_triage_mail_mailbox_message

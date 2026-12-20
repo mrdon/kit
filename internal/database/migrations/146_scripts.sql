@@ -51,10 +51,24 @@ CREATE TABLE script_versions (
     approved_by   UUID REFERENCES users(id) ON DELETE SET NULL,
     approved_at   TIMESTAMPTZ,
     resolve_token UUID,
+    -- How an approval was asked for ("Kit chat", "MCP"): shown on the
+    -- card, and needed again when the card is checked at approval time.
+    requested_via TEXT NOT NULL DEFAULT '',
     UNIQUE (tenant_id, script_id, version),
+    CONSTRAINT script_versions_tenant_id_key UNIQUE (tenant_id, id),
     FOREIGN KEY (tenant_id, script_id) REFERENCES scripts(tenant_id, id) ON DELETE CASCADE
 );
 CREATE INDEX script_versions_script ON script_versions (tenant_id, script_id, version DESC);
+
+-- Version references carry the tenant, so a script can only ever point at
+-- (and a run only ever name) a version of its own tenant. A replaced
+-- draft is deleted, so the draft pointer clears itself. Added here
+-- because scripts and script_versions reference each other.
+ALTER TABLE scripts
+    ADD CONSTRAINT scripts_approved_version_fk FOREIGN KEY (tenant_id, approved_version_id)
+        REFERENCES script_versions (tenant_id, id),
+    ADD CONSTRAINT scripts_draft_version_fk FOREIGN KEY (tenant_id, draft_version_id)
+        REFERENCES script_versions (tenant_id, id) ON DELETE SET NULL (draft_version_id);
 
 -- One row per run, started before anything executes. script_id is NULL
 -- for a built-in script, which has no row in scripts; builtin names it.
@@ -80,7 +94,9 @@ CREATE TABLE script_runs (
     error          TEXT NOT NULL DEFAULT '',
     started_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
     finished_at    TIMESTAMPTZ,
-    FOREIGN KEY (tenant_id, script_id) REFERENCES scripts(tenant_id, id) ON DELETE CASCADE
+    FOREIGN KEY (tenant_id, script_id) REFERENCES scripts(tenant_id, id) ON DELETE CASCADE,
+    CONSTRAINT script_runs_version_fk FOREIGN KEY (tenant_id, version_id)
+        REFERENCES script_versions (tenant_id, id) ON DELETE SET NULL (version_id)
 );
 CREATE INDEX script_runs_tenant_started ON script_runs (tenant_id, started_at DESC);
 CREATE INDEX script_runs_script ON script_runs (tenant_id, script_id, started_at DESC);
@@ -99,13 +115,17 @@ CREATE TABLE script_jobs (
     consecutive_failures INT NOT NULL DEFAULT 0,
     created_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
+    -- The resolve token of the confirmation card that created a script
+    -- job, so a card whose resolve is retried creates the job once.
+    resolve_token        UUID,
     CHECK ((script_id IS NULL) <> (builtin = '')),
     FOREIGN KEY (tenant_id, script_id) REFERENCES scripts(tenant_id, id) ON DELETE CASCADE
 );
 CREATE INDEX script_jobs_script ON script_jobs (tenant_id, script_id);
+CREATE UNIQUE INDEX script_jobs_resolve_token_idx ON script_jobs (tenant_id, resolve_token) WHERE resolve_token IS NOT NULL;
 
 -- +goose Down
 DROP TABLE IF EXISTS script_jobs;
 DROP TABLE IF EXISTS script_runs;
-DROP TABLE IF EXISTS script_versions;
+DROP TABLE IF EXISTS script_versions CASCADE;
 DROP TABLE IF EXISTS scripts;

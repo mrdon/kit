@@ -1,6 +1,6 @@
 package agents
 
-// The durable record of a run's open workspace (migration 166): which
+// The durable record of a run's open workspace (migration 145): which
 // sandbox session it is in and which version of each kept file it was
 // loaded from. Sync-back decides what changed, and what conflicts, by
 // comparing against those versions, so a run that is resumed by another

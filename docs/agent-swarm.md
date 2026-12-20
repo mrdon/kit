@@ -248,14 +248,14 @@ Built by an agent (Fable) with subagents. Rules for whoever builds it:
 
 As built (P2): the persona lives in `internal/slack/persona.go`; a `:shortcode:` icon
 becomes `icon_emoji`, any other icon text is appended to the name. Reactions go on the
-message that asked (`app_tasks.origin_slack_message_ts`, migration 141) and are judged
+message that asked (`app_tasks.origin_slack_message_ts`, migration 140) and are judged
 across every task that message asked for: 👀 stays until the last run ends, ✅ waits for
 all of them. An agent replies with `reply_in_thread` (`send_slack_message` is gone).
 
 **Where an agent posts, as built** (this replaces "the first Slack channel scoped to
 the task's role" above): the task's origin thread; else the agent's **home channel**,
 an explicit Slack channel ID an admin sets on the agent (`create_agent` /
-`update_agent` `home_channel`, `agent_profiles.home_channel`, migration 143); else
+`update_agent` `home_channel`, `agent_profiles.home_channel`, migration 140); else
 nowhere, and the work is on the task only. A role's Slack channels are the ones it may
 *search* through Kit, can include #general, and say nothing about who should see an
 agent's work, so nothing is inferred from them. The first post in the home channel
@@ -269,7 +269,7 @@ back by a recovery pass that runs every minute, not only at startup. A recovered
 `agent_task` job finds its run still `running` and ends it as interrupted (note on the
 task, blocked). The agents app's hourly sweep is the second line, at 15 minutes.
 
-**Claims, as built** (migration 144): every claim mints `jobs.claim_token`. The
+**Claims, as built** (migration 142): every claim mints `jobs.claim_token`. The
 heartbeat and every post-run write name it, so a run whose row was recovered and
 re-claimed cannot overwrite the new claim's row; its heartbeat touches no row, and
 its context is cancelled with `scheduler.ErrClaimLost`. A heartbeat that cannot get
@@ -414,7 +414,7 @@ As built (P5):
   an error, when the agent can't take it. This is the only place a task's `on_behalf_of`
   is set: `TaskService.Create` drops the field for every other caller, and no tool or
   MCP argument reaches it (`TestSubject_NoToolSurfaceCanSetIt`).
-- **Schedules** are `jobs` rows of type `agent_cron` owned by the agent (migration 145
+- **Schedules** are `jobs` rows of type `agent_cron` owned by the agent (migration 140
   adds `agent_runs.schedule_job_id`). Tools on both surfaces: `schedule_agent`,
   `update_agent_schedule` (change, pause, resume, delete), `list_agent_schedules`; the
   existing `update_job` also gained `cron_expr`. A fire queues one `agent_runs` row
@@ -599,7 +599,7 @@ As built (P5), and where it differs from the list above:
 - **Turning on**: `add_builtin_agent kind=inbox_triage`, then `schedule_agent
   agent="Inbox Triage" subjects="email_intake"`. The subject set is the people with
   intake enabled whose own intake schedule is due, 25 a fire.
-- **Position** is by UID, per mailbox (`app_task_triage_mailboxes`, migration 147). On
+- **Position** is by UID, per mailbox (`app_task_triage_mailboxes`, migration 144). On
   first enable, and whenever the legacy watermark has moved since triage last set it
   (legacy ran while triage was off), the position is placed just before the first
   message newer than the legacy watermark; a mailbox legacy never scanned starts at its
@@ -645,7 +645,7 @@ Changed after the P5 review (these replace what the list above says):
 - **Triage is on** while the schedule row is `active` or `running` (it is `running`
   for the moment it fires). The suggested cron is `1,16,31,46`, clear of the legacy
   intake's own minutes.
-- **Batches** (`triage_batch.go`, migration 149): 10 messages a run, 40 turns for the
+- **Batches** (`triage_batch.go`, migration 144): 10 messages a run, 40 turns for the
   built-in. How a run ended reaches the subject set as an `agenthooks.Outcome`. An
   infrastructure failure (API or key error, budget, cancelled, interrupted) counts for
   nothing. `stopped_limit`, or a second genuine failure, halves the batch (down to
@@ -702,14 +702,14 @@ Scheduler, jobs and the rest, from the same review:
 - **`update_job`** refuses `agent_task` and `agent_cron` rows on both surfaces, for
   edits and deletes. A scheduled run's external tools are removed again when it
   starts, from the run itself, whatever the policy stored on its job row says.
-- **Schedules**: a unique index (migration 150) allows one `agent_cron` row per
+- **Schedules**: a unique index (migration 143) allows one `agent_cron` row per
   subject set per tenant; `UpdateSchedule` applies its change and a pause in one
   transaction.
 - **Budget** is checked again when a queued run starts; one that would start over
   budget ends `skipped_budget` without a model call.
 - **`agenthooks.DraftOptions`** returns an error when the run's task cannot be looked
   up, and the card is then not created.
-- **Copywriter**: the approving role is stored by id (migration 151).
+- **Copywriter**: the approving role is stored by id (migration 143).
 
 ## Tests
 

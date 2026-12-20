@@ -12,7 +12,7 @@ library scripts and resume after a reconnect are later phases.
 | Runner logic: identity, bubblewrap, sessions, files, image cache, self-update, install | `internal/sandbox/runner/` |
 | Wire protocol shared by both sides (paths, methods, limits, path validation) | `internal/sandbox/proto/` |
 | Kit side: registration, `/runner/stream`, routing, presence, revocation, downloads, admin tools, console API, the `agents.Sandbox` implementation | `internal/sandbox/` |
-| Tables `runners`, `sandbox_sessions`; token kind `runner_registration` | `internal/database/migrations/160_runners.sql` |
+| Tables `runners`, `sandbox_sessions`; token kind `runner_registration` | `internal/database/migrations/145_sandbox_runners.sql` |
 | Console page (Admin, Sandbox runners) | `web/console/src/pages/Runners.tsx` |
 
 `cmd/kit-runner` imports only `internal/sandbox/runner`, `internal/sandbox/proto`
@@ -303,7 +303,7 @@ as "unknown".
 A library script is a small Python program a team saves once and then runs
 many times: by a person (`run_script`, Slack or MCP), by an agent inside
 its run, or on a schedule with no model call. Tables: `scripts`,
-`script_versions`, `script_runs`, `script_jobs` (migrations 164, 165). Code:
+`script_versions`, `script_runs`, `script_jobs` (migration 146). Code:
 `internal/scripts/` (store, schema checking, diff, the executor, built-ins)
 and `internal/services/scripts*.go` (`ScriptService`, which holds every
 permission check); `internal/scripts/scriptjobs/` runs scheduled ones.
@@ -497,7 +497,7 @@ run again.
 one process; another process that wants one of its sessions waits for the
 runner to reach it and takes over only once the lease is free or expired.
 
-**Tables.** Migration 166 adds the lease and in-flight columns to
+**Tables.** Migration 145 adds the lease and in-flight columns to
 `sandbox_sessions` and creates `app_agent_workspaces`: one row per run with a
 sandbox open (its session id and the kept-file versions it started from),
 deleted when the sandbox is closed.

@@ -1,5 +1,13 @@
 -- +goose Up
 
+-- Two schedule_agent calls at once must not make two schedules over the
+-- same group of people: the check in code reads before it writes. (A
+-- schedule is a jobs row of job_type 'agent_cron'; see
+-- agent_runs.schedule_job_id.)
+CREATE UNIQUE INDEX jobs_agent_cron_subjects
+    ON jobs (tenant_id, (config->>'subjects'))
+    WHERE job_type = 'agent_cron' AND config->>'subjects' <> '';
+
 -- Which agent drafts promo copy for a workspace, and in which role its
 -- draft tasks are opened. No row means the promo list is worked by hand,
 -- exactly as before agents existed: this is the switch, and it is off
@@ -9,7 +17,11 @@ CREATE TABLE app_event_promo_copywriter (
     agent_user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     role_name     TEXT NOT NULL,
     set_by        UUID REFERENCES users(id) ON DELETE SET NULL,
-    created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    -- The role whose people approve promo drafts. It is stored by id so
+    -- renaming the role cannot break the setting; role_name stays as the
+    -- name it had when it was set.
+    role_id       UUID REFERENCES roles(id) ON DELETE CASCADE
 );
 
 -- The typed link from a draft task to the promo item it is for. When the
@@ -34,3 +46,4 @@ CREATE INDEX app_event_promo_drafts_item
 -- +goose Down
 DROP TABLE IF EXISTS app_event_promo_drafts;
 DROP TABLE IF EXISTS app_event_promo_copywriter;
+DROP INDEX IF EXISTS jobs_agent_cron_subjects;
