@@ -74,9 +74,12 @@ func (a *Agent) prepareRun(ctx context.Context, in *RunInput) *runState {
 	if len(in.Attachments) > 0 {
 		msgEvent["attachments"] = in.Attachments
 	}
-	_ = models.AppendSessionEvent(ctx, a.pool, in.Tenant.ID, in.Session.ID, models.EventTypeMessageReceived, msgEvent)
 
+	// History first, then the event: buildInitialMessages rebuilds from
+	// every stored event and appends the live message itself, so an
+	// event written before it would put this message in the request twice.
 	st.messages = a.buildInitialMessages(ctx, *in)
+	_ = models.AppendSessionEvent(ctx, a.pool, in.Tenant.ID, in.Session.ID, models.EventTypeMessageReceived, msgEvent)
 	st.system = a.buildSystemPrompt(ctx, *in)
 	st.toolDefs = buildToolDefs(st.registry, caller)
 	st.modelID = in.Model
