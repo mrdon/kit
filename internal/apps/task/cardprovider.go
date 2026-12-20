@@ -415,7 +415,7 @@ func listStackTasks(ctx context.Context, pool *pgxpool.Pool, c *services.Caller,
 	// Personal feed: assigned to me OR unassigned in a role I hold.
 	args = append(args, c.UserID)
 	userParam := len(args)
-	fmt.Fprintf(&b, ` AND (t.assignee_user_id = $%d`, userParam)
+	fmt.Fprintf(&b, ` AND (t.assignee_user_id = $%d OR s.user_id = $%d`, userParam, userParam)
 	if len(c.RoleIDs) > 0 {
 		args = append(args, c.RoleIDs)
 		roleParam := len(args)

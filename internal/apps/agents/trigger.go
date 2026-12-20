@@ -30,6 +30,9 @@ func (s *AgentService) checkCodeTrigger(ctx context.Context, tenantID, agentID, 
 	case !a.Enabled:
 		return a.Name + " is disabled", nil
 	}
+	if roleID == uuid.Nil {
+		return "", nil // a personal task: the person's opt-in stands in for a role
+	}
 	explicit, _, err := agentRoles(ctx, s.pool, tenantID, a.UserID)
 	if err != nil {
 		return "", err

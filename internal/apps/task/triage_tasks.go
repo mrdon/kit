@@ -171,7 +171,9 @@ func (s *TaskService) FindSimilar(ctx context.Context, c *services.Caller, text 
 	limit = min(limit, similarMax)
 	roleIDs := c.RoleIDs
 	all := c.IsAdmin
+	me := c.UserID
 	if isSubjectRun(c) {
+		me = *c.SubjectUserID
 		person, err := s.subjectCaller(ctx, c.TenantID, *c.SubjectUserID)
 		if err != nil {
 			return nil, err
@@ -181,7 +183,7 @@ func (s *TaskService) FindSimilar(ctx context.Context, c *services.Caller, text 
 	if roleIDs == nil {
 		roleIDs = []uuid.UUID{}
 	}
-	rows, err := s.pool.Query(ctx, similarSQL, c.TenantID, q, all, roleIDs, limit)
+	rows, err := s.pool.Query(ctx, similarSQL, c.TenantID, q, all, roleIDs, limit, me)
 	if err != nil {
 		return nil, fmt.Errorf("finding similar tasks: %w", err)
 	}
@@ -206,7 +208,7 @@ const similarSQL = `
 		LEFT JOIN LATERAL (
 			SELECT from_addr, subject FROM app_task_triage_mail tm
 			WHERE tm.tenant_id = t.tenant_id AND tm.task_id = t.id ORDER BY tm.created_at LIMIT 1) m ON true
-		WHERE t.tenant_id = $1 AND ($3 OR sc.role_id = ANY($4))
+		WHERE t.tenant_id = $1 AND ($3 OR sc.role_id = ANY($4) OR sc.user_id = $6)
 	)
 	SELECT h.id, h.title, h.status, h.role, h.assignee, h.created_at, h.closed_at, h.mail_from, h.mail_subject
 	FROM hits h, q

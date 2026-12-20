@@ -92,9 +92,14 @@ the failure shown. Its trigger's `Settled` hook still runs with the outcome.
   `tenant_id`, off by default). People opt in on their settings page (a list of
   the bindings that may read their data, one switch each) or in chat, with tool
   parity on MCP. No admin gate: the person's opt-in is the safeguard.
-- **Subject privacy.** A personal trigger's task goes in the subject's own role,
-  as `CreateForSubject` does today. Runs on it stay hidden from admins, as now
-  (`console_subject_test.go`). In a subject run the finish summary must not
+- **Subject privacy.** A personal trigger's own task is a **personal task**:
+  scoped to the subject (a user scope), so it is read by that person, its
+  assignee agent and admins, and by nobody else, role members included. Only
+  Go can make one (`OpenForAgent` with `Personal`); no tool input can. The
+  agent need not hold a role to take it: the person's opt-in replaces the role
+  check. Tasks the agent then creates for the person (`CreateForSubject`) stay
+  in the person's role, as today. Runs on a personal task stay hidden from
+  admins, as now (`console_subject_test.go`). In a subject run the finish summary must not
   carry mail content.
 - **Untrusted input.** A kind with `untrusted_input` refuses to bind to an agent
   that holds any external-effect tool. The check runs at bind time, whenever the

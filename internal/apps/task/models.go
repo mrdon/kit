@@ -271,13 +271,15 @@ func buildListQuery(tenantID uuid.UUID, userID *uuid.UUID, roleIDs []uuid.UUID, 
 	if userID != nil {
 		// Role membership = visibility. Without any roles the caller sees
 		// nothing scoped (default deny).
-		if len(roleIDs) > 0 {
-			argN++
-			fmt.Fprintf(&b, ` AND sc.role_id = ANY($%d)`, argN)
-			args = append(args, roleIDs)
-		} else {
-			b.WriteString(` AND FALSE`)
-		}
+		// A personal task (user scope) is also visible to its person and to
+		// its assignee, the agent it was sent to; never to a role.
+		argN++
+		args = append(args, *userID)
+		me := argN
+		argN++
+		args = append(args, roleIDs)
+		fmt.Fprintf(&b, ` AND (sc.role_id = ANY($%d) OR sc.user_id = $%d OR (sc.user_id IS NOT NULL AND t.assignee_user_id = $%d))`,
+			argN, me, me)
 	}
 
 	if f.Status != "" {

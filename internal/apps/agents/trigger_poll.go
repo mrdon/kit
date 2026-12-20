@@ -103,7 +103,11 @@ func (s *AgentService) pollBinding(ctx context.Context, kind agenthooks.TriggerK
 // code-trigger check (the agent exists, is enabled and has the role) plus
 // the untrusted-input guard.
 func (s *AgentService) bindingRefusal(ctx context.Context, b *TriggerBinding, kind agenthooks.TriggerKind) (string, error) {
-	why, err := s.checkCodeTrigger(ctx, b.TenantID, b.AgentUserID, b.RoleID)
+	roleID := b.RoleID
+	if kind.Personal {
+		roleID = uuid.Nil // its tasks are personal: the opt-in replaces the role
+	}
+	why, err := s.checkCodeTrigger(ctx, b.TenantID, b.AgentUserID, roleID)
 	if err != nil || why != "" {
 		return why, err
 	}
@@ -132,7 +136,7 @@ func (s *AgentService) opener(kind agenthooks.TriggerKind, b *TriggerBinding, pe
 			Title: spec.Title, Description: spec.Description, Priority: spec.Priority,
 			DueDate: spec.DueDate, DedupKey: "trigger:" + b.ID.String() + ":" + spec.DedupKey,
 			Subject: spec.Subject, BindingID: &b.ID, UntrustedInput: kind.UntrustedInput,
-			SubjectRole: kind.Personal && spec.Subject != nil,
+			Personal: kind.Personal && spec.Subject != nil,
 		})
 		out := agenthooks.Opened{Existed: res.Existed, Skipped: res.Skipped}
 		if res.Skipped != "" && spec.Subject != nil {

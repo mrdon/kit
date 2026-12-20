@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mrdon/kit/internal/services"
 	"github.com/mrdon/kit/internal/tools"
@@ -111,13 +112,19 @@ func wasParked(status string) bool { return status == "blocked" || isClosed(stat
 // assignee, in the role the task will be in afterwards; and for an
 // assignee who is staying while the task moves to another role, because
 // an agent must hold the role of every task on its desk.
-func checkUpdateAssign(ctx context.Context, c *services.Caller, t *Task, u UpdateInput, newScope *uuid.UUID) (toAgent bool, err error) {
+func checkUpdateAssign(ctx context.Context, pool *pgxpool.Pool, c *services.Caller, t *Task, u UpdateInput, newScope *uuid.UUID) (toAgent bool, err error) {
 	scope := t.ScopeID
 	if newScope != nil {
 		scope = *newScope
 	}
 	toAgent, err = checkAgentAssign(ctx, c, scope, t.AssigneeUserID, u.NewAssigneeUserID)
-	if err != nil || scope == t.ScopeID {
+	if err != nil {
+		return toAgent, err
+	}
+	if err := checkPersonalUpdate(ctx, pool, c, t, u, newScope, toAgent); err != nil {
+		return false, err
+	}
+	if scope == t.ScopeID {
 		return toAgent, err
 	}
 	staying := u.NewAssigneeUserID == nil && !u.ClearAssignee && t.AssigneeUserID != nil
@@ -146,8 +153,10 @@ func (s *TaskService) AddCommentAnswering(ctx context.Context, c *services.Calle
 // IsClosed reports whether a task status is terminal (done or cancelled).
 func IsClosed(status string) bool { return isClosed(status) }
 
-// ScopeRoleID returns the role that owns a task scope. Every task scope is
-// a role scope, so a missing role is an error rather than a nil.
+// ScopeRoleID returns the role that owns a task scope. A personal task's
+// scope belongs to a person, not a role: that gives uuid.Nil with no error,
+// and callers treat it as "no role to check". A tenant-wide scope is an
+// error: no task has one.
 func ScopeRoleID(ctx context.Context, tenantID, scopeID uuid.UUID) (uuid.UUID, error) {
 	if instance == nil || instance.svc == nil {
 		return uuid.Nil, errors.New("task app not initialised")
@@ -155,6 +164,9 @@ func ScopeRoleID(ctx context.Context, tenantID, scopeID uuid.UUID) (uuid.UUID, e
 	row, err := getScopeRow(ctx, instance.svc.pool, tenantID, scopeID)
 	if err != nil {
 		return uuid.Nil, err
+	}
+	if row.RoleID == nil && row.UserID != nil {
+		return uuid.Nil, nil
 	}
 	if row.RoleID == nil {
 		return uuid.Nil, fmt.Errorf("task scope %s is not a role scope", scopeID)
@@ -204,11 +216,12 @@ func (s *TaskService) History(ctx context.Context, c *services.Caller, taskID uu
 	return events, nil
 }
 
-// RoleName returns the name of the role that owns a task.
+// RoleName returns the name of the role that owns a task, or "" for a
+// personal task.
 func (s *TaskService) RoleName(ctx context.Context, t *Task) (string, error) {
 	roleID, err := ScopeRoleID(ctx, t.TenantID, t.ScopeID)
-	if err != nil {
-		return "", err
+	if err != nil || roleID == uuid.Nil {
+		return "", err // a personal task has no role
 	}
 	var name string
 	err = s.pool.QueryRow(ctx,
@@ -320,4 +333,21 @@ func (s *TaskService) AddCommentVia(ctx context.Context, c *services.Caller, tas
 func (s *TaskService) CanComment(ctx context.Context, c *services.Caller, taskID uuid.UUID) bool {
 	t, err := getTask(ctx, s.pool, c.TenantID, taskID)
 	return err == nil && s.canRead(ctx, c, t)
+}
+
+// checkPersonalUpdate keeps a personal task personal: it stays in its
+// person's scope, and goes only to that person or to an agent (whose access
+// the person's opt-in allowed), never to someone who could not then read it.
+func checkPersonalUpdate(ctx context.Context, pool *pgxpool.Pool, c *services.Caller, t *Task, u UpdateInput, newScope *uuid.UUID, toAgent bool) error {
+	row, err := getScopeRow(ctx, pool, c.TenantID, t.ScopeID)
+	if err != nil || row.UserID == nil {
+		return err
+	}
+	if newScope != nil {
+		return errors.New("a personal task can't be moved to a role")
+	}
+	if n := u.NewAssigneeUserID; n != nil && *n != *row.UserID && !toAgent {
+		return errors.New("a personal task can only be given to its person or to an agent")
+	}
+	return nil
 }

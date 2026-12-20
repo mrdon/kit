@@ -8,7 +8,7 @@ A task has been assigned to you.
 
 Task: {{ .Title }}
 Task ID: {{ .TaskID }}
-Role: {{ .Role }}
+Role: {{ if .Role }}{{ .Role }}{{ else }}(a personal task for the person it is about){{ end }}
 Status: {{ .Status }}
 Task priority: {{ .Priority }}
 {{- if .DueDate }}

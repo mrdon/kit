@@ -314,7 +314,7 @@ func (a *AgentsApp) buildRunInput(ctx context.Context, rc *runCtx, modelID strin
 			Policy:         policy,
 			// Approval cards go to the team that owns the task, and a
 			// Skip has to wake this run just as an Approve does.
-			GateRoleScopes:   []string{roleName},
+			GateRoleScopes:   gateRoles(roleName),
 			GateResumeOnSkip: true,
 			// The subject, when the run has one, is what opens the
 			// agent's memory about that person.
@@ -424,4 +424,13 @@ func (a *AgentsApp) untrustedStart(ctx context.Context, rc *runCtx) (bool, error
 		return false, err
 	}
 	return true, a.failRun(ctx, rc, why)
+}
+
+// gateRoles is where a run's approval cards go: the task's role, or, for a
+// personal task, nowhere by role (its cards go to the person alone).
+func gateRoles(roleName string) []string {
+	if roleName == "" {
+		return nil
+	}
+	return []string{roleName}
 }

@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/mrdon/kit/internal/apps/agents/agenthooks"
+	"github.com/mrdon/kit/internal/apps/task"
 	"github.com/mrdon/kit/internal/services"
 )
 
@@ -44,52 +45,63 @@ func TestOptins_ClearedWhenAPersonalBindingIsRepointed(t *testing.T) {
 	}
 }
 
-func TestPersonalTasks_LandInTheSubjectsOwnRole(t *testing.T) {
+func TestPersonalTasks_AreTheSubjectsAlone(t *testing.T) {
 	w := newWorld(t)
 	a := w.agent("Helper")
-	if _, err := w.svc.SetRoles(w.ctx, w.admin, a.Name, []string{roleMarketing, "kitchen"}); err != nil {
-		t.Fatalf("roles: %v", err)
+	if _, err := w.svc.SetRoles(w.ctx, w.admin, a.Name, nil); err != nil {
+		t.Fatalf("roles: %v", err) // the agent holds no role: the opt-in is what lets it work
 	}
-	w.primaryRole(w.maya, roleMarketing)
-	both := w.person("Two Roles", roleMarketing, "kitchen")
+	mate := w.person("Role Mate", roleMarketing)
 	f := registerFake(t, func(k *agenthooks.TriggerKind) { k.Personal = true; k.SetsSubject = true })
-	b, err := w.svc.CreateBinding(w.ctx, w.admin, BindingInput{Kind: f.name, Agent: ptr(a.Name), Role: ptr("kitchen")})
-	if err != nil {
-		t.Fatalf("bind: %v", err)
-	}
-	for _, c := range []*services.Caller{w.maya, both} {
-		if _, err := w.svc.SetOptin(w.ctx, c, b.ID, true); err != nil {
-			t.Fatalf("opt in: %v", err)
-		}
+	b := w.bind(f.name, a.Name)
+	if _, err := w.svc.SetOptin(w.ctx, w.maya, b.ID, true); err != nil {
+		t.Fatalf("opt in: %v", err)
 	}
 	var opened agenthooks.Opened
 	f.onPoll = func(ctx context.Context, in agenthooks.PollInput) error {
-		for i, p := range []uuid.UUID{w.maya.UserID, both.UserID} {
-			o, err := in.Open(ctx, agenthooks.TaskSpec{Title: "Mail", DedupKey: "m" + string(rune('a'+i)), Subject: &p})
-			if err != nil {
-				return err
-			}
-			if i == 0 {
-				opened = o
-			}
+		p := w.maya.UserID
+		var err error
+		opened, err = in.Open(ctx, agenthooks.TaskSpec{Title: "Mail", DedupKey: "m", Subject: &p})
+		return err
+	}
+	if err := w.poll(f.name); err != nil || opened.TaskID == uuid.Nil {
+		t.Fatalf("poll: %v, %+v", err, opened)
+	}
+	tk, _ := w.taskNow(opened.TaskID)
+	var scopeUser *uuid.UUID
+	if err := w.pool.QueryRow(w.ctx, `SELECT user_id FROM scopes WHERE tenant_id = $1 AND id = $2`,
+		w.tenant.ID, tk.ScopeID).Scan(&scopeUser); err != nil || scopeUser == nil || *scopeUser != w.maya.UserID {
+		t.Fatalf("task scope user = %v (%v), want Maya", scopeUser, err)
+	}
+	canSee := func(c *services.Caller) bool { _, _, err := taskGet(w, c, opened.TaskID); return err == nil }
+	for who, want := range map[string]bool{"maya": true, "admin": true, "agent": true, "mate": false, "omar": false} {
+		c := map[string]*services.Caller{"maya": w.maya, "admin": w.admin, "agent": w.callerFor(a.UserID), "mate": mate, "omar": w.omar}[who]
+		if got := canSee(c); got != want {
+			t.Errorf("%s sees the personal task = %v, want %v", who, got, want)
+		}
+	}
+	// The roleless agent can still do the work and close the task.
+	w.llm.script(callTool(toolFinishTaskRun, map[string]any{"summary": "Done.", "outcome": OutcomeDone}))
+	w.runDue()
+	if r := w.onlyRun(); r.Status != StatusCompleted {
+		t.Errorf("run = %s / %q, want completed", r.Status, r.Error)
+	}
+	wantOutcomes(t, f, agenthooks.OutcomeCompleted)
+
+	// A person with no opt-in, or who is not opted in, is not opened for.
+	other := w.omar.UserID
+	f.onPoll = func(ctx context.Context, in agenthooks.PollInput) error {
+		_, err := in.Open(ctx, agenthooks.TaskSpec{Title: "x", DedupKey: "n", Subject: &other})
+		if err == nil {
+			t.Error("opened a personal task about someone who did not opt in")
 		}
 		return nil
 	}
-	if err := w.poll(f.name); err != nil {
-		t.Fatalf("poll: %v", err)
-	}
-	var role string
-	if err := w.pool.QueryRow(w.ctx, `
-		SELECT r.name FROM app_tasks t JOIN scopes s ON s.id = t.scope_id JOIN roles r ON r.id = s.role_id
-		WHERE t.tenant_id = $1 AND t.id = $2`, w.tenant.ID, opened.TaskID).Scan(&role); err != nil || role != roleMarketing {
-		t.Errorf("task role = %q (%v), want the subject's own role, marketing, not the binding's kitchen", role, err)
-	}
-	if n := len(w.runs()); n != 1 {
-		t.Errorf("runs = %d, want 1: the two-role person has no single role and is skipped", n)
-	}
-	if got := w.bindingNow(b.ID); !strings.Contains(got.LastError, "no single role") {
-		t.Errorf("binding should say why a person was skipped: %q", got.LastError)
-	}
+	_ = w.poll(f.name)
+}
+
+func taskGet(w *world, c *services.Caller, id uuid.UUID) (*task.Task, []task.TaskEvent, error) {
+	return task.Service().Get(w.ctx, c, id)
 }
 
 func TestDedupKeys_AreNamespacedPerBinding(t *testing.T) {

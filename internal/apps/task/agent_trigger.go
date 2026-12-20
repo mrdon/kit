@@ -56,10 +56,12 @@ type AgentTask struct {
 	// UntrustedInput marks the task as coming from a kind that reads input
 	// anyone can write; it stays on the task for the run-start guard.
 	UntrustedInput bool
-	// SubjectRole puts the task in the Subject's own single role instead
-	// of the role given, as CreateForSubject does. The agent must work in
-	// that role. With none to pick, nothing is opened (Skipped says why).
-	SubjectRole bool
+	// Personal makes the task a personal task: scoped to the Subject
+	// instead of a role, so it is read by that person, its agent and
+	// admins and by no one in a role, and the agent need not hold a role
+	// to take it (the person's opt-in to the trigger stands in). Needs a
+	// Subject. Only Go can ask for one: no tool input reaches here.
+	Personal bool
 }
 
 // AgentTaskResult says what OpenForAgent did.
@@ -84,35 +86,22 @@ func (s *TaskService) OpenForAgent(ctx context.Context, in AgentTask) (AgentTask
 	if strings.TrimSpace(in.DedupKey) == "" {
 		return AgentTaskResult{}, errors.New("a code trigger needs a dedup key")
 	}
-	if strings.TrimSpace(in.Title) == "" || (strings.TrimSpace(in.RoleName) == "" && in.RoleID == uuid.Nil) {
+	if in.Personal && in.Subject == nil {
+		return AgentTaskResult{}, errors.New("a personal task needs a subject")
+	}
+	if strings.TrimSpace(in.Title) == "" || (!in.Personal && strings.TrimSpace(in.RoleName) == "" && in.RoleID == uuid.Nil) {
 		return AgentTaskResult{}, errors.New("a code trigger needs a title and a role")
 	}
 	if OnAgentWork.CheckCode == nil || OnAgentWork.CodeWake == nil {
 		return AgentTaskResult{Skipped: "agents are not available"}, nil
 	}
-	roleID := in.RoleID
-	var err error
-	if in.SubjectRole && in.Subject != nil {
-		roleID, err = s.subjectRoleID(ctx, in.TenantID, *in.Subject)
-		if errors.Is(err, ErrSubjectHasNoRole) {
-			return AgentTaskResult{Skipped: "that person has no single role to own the task"}, nil
-		}
-	} else if roleID == uuid.Nil {
-		roleID, err = services.ResolveRoleID(ctx, s.pool, in.TenantID, in.RoleName)
-	}
-	if errors.Is(err, services.ErrNotFound) {
-		return AgentTaskResult{Skipped: fmt.Sprintf("there is no %q role", in.RoleName)}, nil
-	}
-	if err != nil {
-		return AgentTaskResult{}, err
-	}
-	skip, err := OnAgentWork.CheckCode(ctx, in.TenantID, in.AgentUserID, roleID)
+	roleID, scopeID, skip, err := s.taskScope(ctx, in)
 	if err != nil || skip != "" {
 		return AgentTaskResult{Skipped: skip}, err
 	}
-	scopeID, err := models.GetOrCreateScope(ctx, s.pool, in.TenantID, &roleID, nil)
-	if err != nil {
-		return AgentTaskResult{}, fmt.Errorf("resolving task scope: %w", err)
+	skip, err = OnAgentWork.CheckCode(ctx, in.TenantID, in.AgentUserID, roleID)
+	if err != nil || skip != "" {
+		return AgentTaskResult{Skipped: skip}, err
 	}
 	system := &services.Caller{Kind: services.CallerSystem, TenantID: in.TenantID}
 	t, err := newTask(system, CreateInput{
@@ -140,22 +129,29 @@ func (s *TaskService) OpenForAgent(ctx context.Context, in AgentTask) (AgentTask
 	return AgentTaskResult{Task: t}, nil
 }
 
-// subjectRoleID is the one role that owns a person's tasks: their primary
-// role, or their only one.
-func (s *TaskService) subjectRoleID(ctx context.Context, tenantID, subject uuid.UUID) (uuid.UUID, error) {
-	person, err := s.subjectCaller(ctx, tenantID, subject)
+// taskScope resolves the role and scope a code-opened task goes in. A
+// personal task has the Subject's user scope and no role (uuid.Nil).
+func (s *TaskService) taskScope(ctx context.Context, in AgentTask) (roleID, scopeID uuid.UUID, skip string, err error) {
+	if in.Personal {
+		scopeID, err = models.GetOrCreateScope(ctx, s.pool, in.TenantID, nil, in.Subject)
+		if err != nil {
+			err = fmt.Errorf("resolving personal scope: %w", err)
+		}
+		return uuid.Nil, scopeID, "", err
+	}
+	roleID = in.RoleID
+	if roleID == uuid.Nil {
+		roleID, err = services.ResolveRoleID(ctx, s.pool, in.TenantID, in.RoleName)
+		if errors.Is(err, services.ErrNotFound) {
+			return uuid.Nil, uuid.Nil, fmt.Sprintf("there is no %q role", in.RoleName), nil
+		}
+		if err != nil {
+			return uuid.Nil, uuid.Nil, "", err
+		}
+	}
+	scopeID, err = models.GetOrCreateScope(ctx, s.pool, in.TenantID, &roleID, nil)
 	if err != nil {
-		return uuid.Nil, err
+		err = fmt.Errorf("resolving task scope: %w", err)
 	}
-	primary, err := models.GetUserPrimaryRoleID(ctx, s.pool, tenantID, subject)
-	if err != nil {
-		return uuid.Nil, fmt.Errorf("looking up primary role: %w", err)
-	}
-	switch {
-	case primary != nil:
-		return *primary, nil
-	case len(person.RoleIDs) == 1:
-		return person.RoleIDs[0], nil
-	}
-	return uuid.Nil, ErrSubjectHasNoRole
+	return roleID, scopeID, "", err
 }

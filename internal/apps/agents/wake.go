@@ -42,6 +42,14 @@ func (s *AgentService) checkAssign(ctx context.Context, c *services.Caller, task
 	if err != nil {
 		return true, err
 	}
+	if roleID == uuid.Nil {
+		// A personal task: no role to hold. Whoever can see it may hand it
+		// to an agent that is on; the person's opt-in covers the rest.
+		if a.DeletedAt != nil || !a.Enabled {
+			return true, fmt.Errorf("%s can't take work right now; pick another assignee", a.Name)
+		}
+		return true, nil
+	}
 	if a.DeletedAt != nil {
 		return true, errors.New("that agent has been deleted; pick another assignee")
 	}
