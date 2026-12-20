@@ -19,6 +19,7 @@ import (
 
 	"github.com/mrdon/kit/internal/apps/cards"
 	"github.com/mrdon/kit/internal/apps/task"
+	"github.com/mrdon/kit/internal/delegations"
 	"github.com/mrdon/kit/internal/models"
 	"github.com/mrdon/kit/internal/services"
 )
@@ -107,6 +108,9 @@ func (s *AgentService) onTaskEvent(ctx context.Context, ev task.AgentWork) {
 		return
 	}
 	var err error
+	if s.mailTaskOffLimits(ctx, t, ev) {
+		return
+	}
 	switch ev.Kind {
 	case task.AgentWorkAssigned:
 		s.noteVoice(ctx, t, ev.Caller)
@@ -135,6 +139,22 @@ func (s *AgentService) onTaskEvent(ctx context.Context, ev task.AgentWork) {
 	if err != nil {
 		slog.Error("agent wake hook failed", "kind", ev.Kind, "task_id", t.ID, "tenant_id", t.TenantID, "error", err)
 	}
+}
+
+// mailTaskOffLimits reports an event on a task that carries a person's mail
+// through a delegation (a routed task, about that person) from someone who
+// is neither that person nor an agent: an admin who can see the task, say.
+// It wakes nothing and is not noted as the voice behind the work, so only
+// the person can steer a run that reads their mail.
+func (s *AgentService) mailTaskOffLimits(ctx context.Context, t *task.Task, ev task.AgentWork) bool {
+	if t.OnBehalfOf == nil || t.AssigneeUserID == nil || ev.Kind == task.AgentWorkClosed {
+		return false
+	}
+	if ev.Caller.AgentUser || ev.Caller.UserID == *t.OnBehalfOf {
+		return false
+	}
+	delegated, err := delegations.HasAny(ctx, s.pool, t.TenantID, *t.OnBehalfOf, *t.AssigneeUserID)
+	return err != nil || delegated
 }
 
 // wake queues a run for the task's assignee if that is a live agent.

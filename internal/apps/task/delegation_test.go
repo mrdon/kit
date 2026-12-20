@@ -144,6 +144,9 @@ func TestRoute_SubjectOnlyWithMailReadDelegation(t *testing.T) {
 	if got := subjectOf(t, w); got != nil {
 		t.Fatalf("subject = %v without mail.read", got)
 	}
+	if role := w.roleOf(t, w.tasksByKeyPrefix(t)[0]); role != "marketing" {
+		t.Errorf("without a delegation the task is in role %q, want marketing", role)
+	}
 
 	w2 := newRouteWorld(t)
 	w2.allow(t, "Marketing Bot")
@@ -159,8 +162,13 @@ func TestRoute_SubjectOnlyWithMailReadDelegation(t *testing.T) {
 	if tk.AssigneeUserID == nil || *tk.AssigneeUserID != w2.mkt.ID {
 		t.Errorf("assignee = %v, want the Marketing agent", tk.AssigneeUserID)
 	}
-	if role := w2.roleOf(t, tk); role != "marketing" {
-		t.Errorf("the task is in role %q, want marketing", role)
+	// A task that carries Alice's mail is hers alone (a personal task), not the team's.
+	if role := w2.roleOf(t, tk); role != "" {
+		t.Errorf("the delegated task is in role %q, want a personal scope", role)
+	}
+	var owner *uuid.UUID
+	if err := w2.pool.QueryRow(context.Background(), `SELECT user_id FROM scopes WHERE tenant_id = $1 AND id = $2`, w2.tenant.ID, tk.ScopeID).Scan(&owner); err != nil || owner == nil || *owner != w2.alice.ID {
+		t.Errorf("the delegated task's scope belongs to %v (%v), want Alice", owner, err)
 	}
 }
 

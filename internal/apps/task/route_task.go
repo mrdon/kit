@@ -145,9 +145,9 @@ func (s *TaskService) RouteTask(ctx context.Context, c *services.Caller, in Rout
 		return nil, err
 	}
 	desc := routeDescription(in, s.userDisplayName(ctx, c.TenantID, subject), s.userDisplayName(ctx, c.TenantID, c.UserID))
-	scopeID, err := models.GetOrCreateScope(ctx, s.pool, c.TenantID, &roleID, nil)
+	scopeID, roleScope, delegated, err := s.routeScope(ctx, c, subject, target, roleID)
 	if err != nil {
-		return nil, fmt.Errorf("finding the role's scope: %w", err)
+		return nil, err
 	}
 	t, err := newTask(c, CreateInput{
 		Title: in.Title, Description: desc, DueDate: in.Deadline, AssigneeUserID: &target,
@@ -157,7 +157,7 @@ func (s *TaskService) RouteTask(ctx context.Context, c *services.Caller, in Rout
 		return nil, err
 	}
 	t.FromMail, t.FromMailUserID = true, &subject
-	if err := s.stampRoute(ctx, c, t, k, batch, in.SourceUID); err != nil {
+	if err := s.stampRoute(ctx, c, t, k, batch, in.SourceUID, delegated); err != nil {
 		return nil, err
 	}
 	prior, found, err := s.taskByKey(ctx, c.TenantID, t.DedupKey)
@@ -165,7 +165,7 @@ func (s *TaskService) RouteTask(ctx context.Context, c *services.Caller, in Rout
 		return nil, err
 	}
 	if found {
-		return s.commentOnRouted(ctx, c, routeCtx{k, batch, scopeID, target}, prior, in, desc)
+		return s.commentOnRouted(ctx, c, routeCtx{k, batch, scopeID, roleScope, target}, prior, in, desc)
 	}
 	if err := takeRunQuota(ctx, s.pool, k, batch, "pending_tasks"); err != nil {
 		return nil, err
@@ -178,23 +178,40 @@ func (s *TaskService) RouteTask(ctx context.Context, c *services.Caller, in Rout
 		return nil, fmt.Errorf("creating task: %w", err)
 	}
 	if existed {
-		return s.commentOnRouted(ctx, c, routeCtx{k, batch, scopeID, target}, t, in, desc)
+		return s.commentOnRouted(ctx, c, routeCtx{k, batch, scopeID, roleScope, target}, t, in, desc)
 	}
 	_ = appendEvent(ctx, s.pool, c.TenantID, t.ID, &c.UserID, "comment", "Routed from a person's mail", "", "")
 	notifyAgentWork(ctx, AgentWorkAssigned, c, t)
 	return &RouteResult{Title: in.Title}, nil
 }
 
+// routeScope picks the scope a routed task lives in. Without a mail.read
+// delegation it is the target's role, as always. With one the task carries
+// the person's mail, so it is a personal task: the person's own scope, seen
+// by them, the agent it is assigned to and admins, never by the role. It
+// also returns the role scope, to recognise an earlier task under the key.
+func (s *TaskService) routeScope(ctx context.Context, c *services.Caller, subject, target, roleID uuid.UUID) (scope, roleScope uuid.UUID, delegated bool, err error) {
+	roleScope, err = models.GetOrCreateScope(ctx, s.pool, c.TenantID, &roleID, nil)
+	if err != nil {
+		return uuid.Nil, uuid.Nil, false, fmt.Errorf("finding the role's scope: %w", err)
+	}
+	delegated, err = delegations.Has(ctx, s.pool, c.TenantID, subject, target, delegations.MailRead)
+	if err != nil || !delegated {
+		return roleScope, roleScope, false, err
+	}
+	scope, err = models.GetOrCreateScope(ctx, s.pool, c.TenantID, nil, &subject)
+	if err != nil {
+		return uuid.Nil, uuid.Nil, false, fmt.Errorf("finding the person's scope: %w", err)
+	}
+	return scope, roleScope, true, nil
+}
+
 // stampRoute sets what a routed task carries beyond its fields, all in code:
 // the person as its subject when the target holds mail.read from them, and
 // the message it replies to when the model named one of this run's batch.
-func (s *TaskService) stampRoute(ctx context.Context, c *services.Caller, t *Task, k triageKey, batch *uuid.UUID, uid uint32) error {
-	subject := *c.SubjectUserID
-	delegated, err := delegations.Has(ctx, s.pool, c.TenantID, subject, *t.AssigneeUserID, delegations.MailRead)
-	if err != nil {
-		return err
-	}
+func (s *TaskService) stampRoute(ctx context.Context, c *services.Caller, t *Task, k triageKey, batch *uuid.UUID, uid uint32, delegated bool) error {
 	if delegated {
+		subject := *c.SubjectUserID
 		t.OnBehalfOf = &subject
 	}
 	if uid == 0 {
@@ -235,10 +252,12 @@ func (s *TaskService) taskByKey(ctx context.Context, tenantID uuid.UUID, key str
 // routeCtx is what one route call has resolved: the run's batch, and the
 // scope and agent its task belongs to.
 type routeCtx struct {
-	k      triageKey
-	batch  *uuid.UUID
-	scope  uuid.UUID
-	target uuid.UUID
+	k     triageKey
+	batch *uuid.UUID
+	scope uuid.UUID
+	// roleScope is the target's role scope: a task made before a delegation was granted sits there.
+	roleScope uuid.UUID
+	target    uuid.UUID
 }
 
 // commentOnRouted adds the new fields to the open task a first email made,
@@ -251,7 +270,7 @@ type routeCtx struct {
 // as for any refused route. A comment counts against the batch's task
 // quota like a new task does.
 func (s *TaskService) commentOnRouted(ctx context.Context, c *services.Caller, rc routeCtx, t *Task, in RouteInput, desc string) (*RouteResult, error) {
-	if t.ScopeID != rc.scope || t.AssigneeUserID == nil || *t.AssigneeUserID != rc.target {
+	if (t.ScopeID != rc.scope && t.ScopeID != rc.roleScope) || t.AssigneeUserID == nil || *t.AssigneeUserID != rc.target {
 		return nil, ErrRouteTarget
 	}
 	if isClosed(t.Status) {

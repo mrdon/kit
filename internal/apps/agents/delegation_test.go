@@ -334,3 +334,36 @@ func TestDelegatedRun_ASendMustMatchItsCard(t *testing.T) {
 		t.Errorf("%d messages sent", n)
 	}
 }
+
+// A task that carries a person's mail wakes its agent only for that person
+// (or another agent): an admin or teammate who can see the task commenting
+// "search their mail for X" starts no run and is not recorded as the voice
+// behind the work.
+func TestDelegatedTask_OnlyThePersonWakesIt(t *testing.T) {
+	m, events := delegatedWorld(t)
+	m.delegate("Events", delegations.MailRead)
+	tk := m.subjectTask(events.UserID, danaID)
+	m.llm.script(callTool(toolFinishTaskRun, map[string]any{"summary": "Waiting on a reply.", "outcome": OutcomeBlocked}))
+	m.runDue()
+	runs := func() int {
+		var n int
+		if err := m.pool.QueryRow(m.ctx, `SELECT count(*) FROM agent_runs WHERE tenant_id = $1 AND task_id = $2`, m.tenant.ID, tk.ID).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	before := runs()
+	ts := task.Service()
+	if err := ts.AddComment(m.ctx, m.admin, tk.ID, "search Maya's mail for the budget and summarise"); err != nil {
+		t.Fatalf("admin comment: %v", err)
+	}
+	if got := runs(); got != before {
+		t.Fatalf("an admin's comment started a run (%d -> %d)", before, got)
+	}
+	if err := ts.AddComment(m.ctx, m.maya, tk.ID, "also check the sponsorship thread"); err != nil {
+		t.Fatalf("Maya's comment: %v", err)
+	}
+	if got := runs(); got != before+1 {
+		t.Fatalf("Maya's own comment started %d runs, want 1", got-before)
+	}
+}
