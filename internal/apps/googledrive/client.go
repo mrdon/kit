@@ -22,11 +22,13 @@ const (
 
 	folderMime     = "application/vnd.google-apps.folder"
 	googleAppsMime = "application/vnd.google-apps."
-	fileFields     = "id,name,mimeType,modifiedTime,size,parents,trashed"
+	fileFields     = "id,name,mimeType,modifiedTime,size,md5Checksum,parents,trashed"
 )
 
-// httpClient has a long timeout: a 25 MB download or upload is one call.
-var httpClient = &http.Client{Timeout: 5 * time.Minute}
+// httpClient has a long timeout: a 25 MB download or upload is one call. It
+// stays well under the 5 minutes a card has to resolve, so an upload that
+// outlives its card cannot happen.
+var httpClient = &http.Client{Timeout: 3 * time.Minute}
 
 // apiError is a non-2xx Drive response.
 type apiError struct {
@@ -47,7 +49,8 @@ type fileInfo struct {
 	Name         string   `json:"name"`
 	MimeType     string   `json:"mimeType"`
 	ModifiedTime string   `json:"modifiedTime"`
-	Size         string   `json:"size"` // a string in the API; absent for Google-native files
+	MD5          string   `json:"md5Checksum"` // binary files only
+	Size         string   `json:"size"`        // a string in the API; absent for Google-native files
 	Parents      []string `json:"parents"`
 	Trashed      bool     `json:"trashed"`
 }

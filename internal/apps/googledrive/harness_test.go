@@ -2,10 +2,12 @@ package googledrive
 
 import (
 	"context"
+	"crypto/md5"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -131,6 +133,8 @@ func meta(d *dfile) map[string]any {
 			size = d.SizeOverride
 		}
 		m["size"] = strconv.FormatInt(size, 10)
+		sum := md5.Sum(d.Data)
+		m["md5Checksum"] = hex.EncodeToString(sum[:])
 	}
 	return m
 }

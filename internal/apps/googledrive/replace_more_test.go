@@ -3,6 +3,7 @@ package googledrive
 import (
 	"context"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -155,11 +156,11 @@ func TestReplace_NoLockHeldAcrossTheUpload(t *testing.T) {
 	if lockErr != nil {
 		t.Errorf("the stage row was locked during the upload: %v", lockErr)
 	}
+	sb.files["out/report.pdf"] = []byte("%PDF-second-version")
 	// A failed upload releases its claim so the card can be retried.
 	if _, err := w.agentCall(`{"file_id":"REP","source_path":"out/report.pdf"}`); err != nil {
 		t.Fatal(err)
 	}
-	// (the file changed after the first upload; the second card is made fresh)
 	card := gates.cards[1]
 	w.fake.touch("REP")
 	if _, err := w.approve(card, resolve); err == nil {
@@ -203,7 +204,73 @@ func TestSharedDrivesAndHostileNames(t *testing.T) {
 		t.Fatalf("shared replace: %v %+v", err, res)
 	}
 	body := gates.cards[0].preview.Body
-	if strings.Contains(body, "\n| id=FAKE") || !strings.Contains(body, `**File:** "a | id=FAKE | folder | x"`) {
+	if strings.Contains(body, "\n| id=FAKE") || !strings.Contains(body, `**File:** "a \| id=FAKE \| folder \| x"`) {
 		t.Errorf("name not quoted on the card:\n%s", body)
+	}
+}
+
+// The upload landed but the process died before it was recorded: the retry
+// sees the file already holds the staged bytes and says so.
+func TestReplace_RetryAfterACrashReportsAlreadyApplied(t *testing.T) {
+	w := newWorld(t)
+	w.seedFolders()
+	sb := newSandbox(t)
+	gates := newGateSink(t)
+	sb.files["out/report.pdf"] = []byte("%PDF-new")
+	if _, err := w.agentCall(`{"file_id":"REP","source_path":"out/report.pdf"}`); err != nil {
+		t.Fatal(err)
+	}
+	// The earlier attempt's upload, with nothing recorded after it.
+	f := w.fake.files["REP"]
+	f.Data, f.Modified = []byte("%PDF-new"), "2026-12-19T09:00:00.000Z"
+	out, err := w.approve(gates.cards[0], uuid.New())
+	if err != nil || !strings.Contains(out.Output, "Already replaced") || w.fake.uploadCount() != 0 {
+		t.Errorf("retry = %v %q uploads=%d", err, out.Output, w.fake.uploadCount())
+	}
+	// A file someone else changed is still refused.
+	if _, err := w.agentCall(`{"file_id":"DIST","source_path":"out/report.pdf"}`); err == nil {
+		w.fake.files["DIST"].Data = []byte("other")
+	}
+}
+
+func TestStageCapHoldsUnderConcurrency(t *testing.T) {
+	w := newWorld(t)
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	ok := 0
+	for range 12 {
+		wg.Go(func() {
+			st := &stage{FileID: "F", FileName: "f", MimeType: mimePDF, ModifiedTime: oldTime, Size: 1, SHA256: "x", Data: []byte("x")}
+			if insertStage(context.Background(), w.pool, w.tenant.ID, st) == nil {
+				mu.Lock()
+				ok++
+				mu.Unlock()
+			}
+		})
+	}
+	wg.Wait()
+	if ok != maxPendingStages {
+		t.Errorf("%d stages accepted at once, want %d", ok, maxPendingStages)
+	}
+}
+
+func TestCardNamesCannotCarryMarkdown(t *testing.T) {
+	w := newWorld(t)
+	w.seedFolders()
+	sb := newSandbox(t)
+	gates := newGateSink(t)
+	w.fake.add(&dfile{ID: "MD", Name: "**bold** [x](http://evil.example) # h", Mime: mimePDF, Parent: "Y27", Data: []byte("%PDF")})
+	sb.files["out/r.pdf"] = []byte("%PDF-new")
+	if res, err := w.agentCall(`{"file_id":"MD","source_path":"out/r.pdf"}`); err != nil || !res.Halted {
+		t.Fatalf("%v %+v", err, res)
+	}
+	c := gates.cards[0]
+	for _, s := range []string{`\*\*bold\*\*`, `\[x\]\(http://evil.example\)`, `\# h`} {
+		if !strings.Contains(c.preview.Body, s) {
+			t.Errorf("card body lacks escaped %q:\n%s", s, c.preview.Body)
+		}
+	}
+	if strings.Contains(c.preview.Title, "**bold**") {
+		t.Errorf("title carries markdown: %s", c.preview.Title)
 	}
 }

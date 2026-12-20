@@ -178,7 +178,7 @@ func (s *session) fetch(ctx context.Context, info *fileInfo, exportAs string) (*
 		return &Download{Name: info.Name, Mime: mime, Data: data, Note: "exported as " + format}, nil
 	}
 	if exportAs != "" {
-		return nil, fmt.Errorf("%q is a regular file (%s), not a Google Doc or Sheet, so export_as doesn't apply: leave it out", info.Name, scripts.OneLine(info.MimeType, 80))
+		return nil, fmt.Errorf("%s is a regular file (%s), not a Google Doc or Sheet, so export_as doesn't apply: leave it out", quote(info.Name), scripts.OneLine(info.MimeType, 80))
 	}
 	if info.bytes() > maxFileBytes {
 		return nil, tooBig(info.Name, info.bytes())
@@ -198,5 +198,5 @@ func exportErr(name string, err error) error {
 }
 
 func tooBig(name string, n int64) error {
-	return fmt.Errorf("%q is %s or more, over the %d MB cap: nothing was downloaded", name, services.FormatBytes(n), maxFileBytes>>20)
+	return fmt.Errorf("%s is %s or more, over the %d MB cap: nothing was downloaded", quote(name), services.FormatBytes(n), maxFileBytes>>20)
 }

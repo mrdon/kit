@@ -43,9 +43,19 @@ const (
 
 // insertStage stores a new stage, refusing when too much is already waiting.
 func insertStage(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID, st *stage) error {
+	// Count and insert under one per-workspace lock, so two calls at once
+	// cannot both pass the cap.
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("staging upload: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('drive_stage:' || $1::text))`, tenantID.String()); err != nil {
+		return fmt.Errorf("locking stages: %w", err)
+	}
 	var n int
 	var total int64
-	if err := pool.QueryRow(ctx, `SELECT count(*), COALESCE(sum(size), 0) FROM app_drive_replace_stages
+	if err := tx.QueryRow(ctx, `SELECT count(*), COALESCE(sum(size), 0) FROM app_drive_replace_stages
 		WHERE tenant_id = $1 AND data IS NOT NULL`, tenantID).Scan(&n, &total); err != nil {
 		return fmt.Errorf("counting pending uploads: %w", err)
 	}
@@ -53,11 +63,14 @@ func insertStage(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID, st
 		return fmt.Errorf("%d Drive replacements (%d MB) are already waiting for approval: wait for them to be approved or skipped, then call again",
 			n, total>>20)
 	}
-	err := pool.QueryRow(ctx, `INSERT INTO app_drive_replace_stages
+	err = tx.QueryRow(ctx, `INSERT INTO app_drive_replace_stages
 		(tenant_id, file_id, file_name, mime_type, modified_time, size, sha256, data)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
 		tenantID, st.FileID, st.FileName, st.MimeType, st.ModifiedTime, st.Size, st.SHA256, st.Data).Scan(&st.ID)
 	if err != nil {
+		return fmt.Errorf("staging upload: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("staging upload: %w", err)
 	}
 	return nil
@@ -103,10 +116,10 @@ func claimStage(ctx context.Context, pool *pgxpool.Pool, tenantID, cardID, token
 		return nil, false, fmt.Errorf("loading staged upload: %w", err)
 	}
 	if st.AppliedToken != nil {
-		if *st.AppliedToken == token {
-			return st, true, nil
-		}
-		return nil, false, errors.New("this upload was already done by another approval")
+		// Done once, whoever asks: a card that went back to pending while
+		// its upload finished late is approved again and gets the same
+		// answer, and nothing is uploaded twice.
+		return st, true, nil
 	}
 	if st.Data == nil {
 		return nil, false, errors.New("the staged file was cleared when its card was closed: ask the agent to call drive_replace again")

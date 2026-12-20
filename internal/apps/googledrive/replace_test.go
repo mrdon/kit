@@ -119,9 +119,10 @@ func TestReplace_FilesACardAndUploadsOnlyAfterApproval(t *testing.T) {
 	if err != nil || again.Output != out.Output || w.fake.uploadCount() != 1 {
 		t.Errorf("retry: %v %q uploads=%d", err, again.Output, w.fake.uploadCount())
 	}
-	// A different approval of the same card is refused.
-	if _, err := w.approve(card, uuid.New()); err == nil || w.fake.uploadCount() != 1 {
-		t.Errorf("second approval = %v uploads=%d", err, w.fake.uploadCount())
+	// A different approval of the same card (it went back to pending while
+	// the upload finished late) gets the same answer and uploads nothing.
+	if late, err := w.approve(card, uuid.New()); err != nil || late.Output != out.Output || w.fake.uploadCount() != 1 {
+		t.Errorf("second approval = %v %q uploads=%d", err, late.Output, w.fake.uploadCount())
 	}
 	// The staged bytes are gone once used.
 	var n int

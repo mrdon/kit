@@ -2,6 +2,7 @@ package googledrive
 
 import (
 	"context"
+	"log/slog"
 
 	"github.com/google/uuid"
 
@@ -21,7 +22,11 @@ func (a *App) registerSchedule() {
 				return false
 			}
 			var has bool
-			_ = a.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM app_drive_replace_stages WHERE tenant_id = $1)`, tenantID).Scan(&has)
+			if err := a.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM app_drive_replace_stages WHERE tenant_id = $1)`, tenantID).Scan(&has); err != nil {
+				// Keep the task: retiring it on a blip would strand bytes.
+				slog.Warn("drive stage sweep: checking for stages", "tenant_id", tenantID, "error", err)
+				return true
+			}
 			return has
 		},
 		Run: func(ctx context.Context, job models.Job) error {

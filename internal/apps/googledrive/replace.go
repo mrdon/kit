@@ -2,6 +2,8 @@ package googledrive
 
 import (
 	"context"
+	"crypto/md5" //nolint:gosec // Drive reports md5; this compares content, it is not security
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -43,6 +45,13 @@ const (
 // quote makes another person's text safe to put in a line: one line, no
 // control characters, in quotes, so a name cannot pose as a row or a label.
 func quote(s string) string { return strconv.Quote(scripts.OneLine(s, 120)) }
+
+// mdQuote is quote for a markdown card: the same text with markdown's
+// punctuation escaped, so a name cannot add emphasis, links or headings.
+func mdQuote(s string) string {
+	return strings.NewReplacer(`\`, `\\`, "`", "\\`", "*", `\*`, "_", `\_`, "[", `\[`, "]", `\]`, "(", `\(`, ")", `\)`,
+		"<", `\<`, ">", `\>`, "#", `\#`, "|", `\|`, "~", `\~`, "!", `\!`, "&", `\&`).Replace(quote(s))
+}
 
 type replaceInput struct {
 	FileID     string `json:"file_id"`
@@ -142,7 +151,7 @@ func (a *App) prepareReplace(ec *tools.ExecContext, input json.RawMessage) (tool
 	tenantID := ec.Tenant.ID
 	return tools.GatePlan{
 		Preview: tools.GateCardPreview{
-			Title:        "Replace " + quote(target.Name) + " in Google Drive?",
+			Title:        "Replace " + mdQuote(target.Name) + " in Google Drive?",
 			Body:         replaceBody(target, folder, in.SourcePath, converts, st.Size),
 			ApproveLabel: "Replace file",
 			SkipLabel:    "Don't replace",
@@ -183,13 +192,13 @@ func replaceBody(target *fileInfo, folder, source, converts string, newSize int6
 	what := "replaces the content of the file"
 	if converts != "" {
 		now = "a " + converts
-		what = fmt.Sprintf("converts the %s in place from %s", converts, quote(source))
+		what = fmt.Sprintf("converts the %s in place from %s", converts, mdQuote(source))
 	}
 	return fmt.Sprintf("**File:** %s\n**Id:** %s\n**Link:** https://drive.google.com/file/d/%s\n**Folder:** %s\n"+
 		"**Last modified in Drive:** %s\n**Now:** %s\n**New file:** %s (%s)\n\n"+
 		"Approving %s. The file keeps its id, name and sharing; Drive keeps the old content as a previous version.",
-		quote(target.Name), quote(target.ID), url.PathEscape(target.ID), quote(folder), scripts.OneLine(target.ModifiedTime, 40),
-		now, quote(source), services.FormatBytes(newSize), what)
+		mdQuote(target.Name), mdQuote(target.ID), url.PathEscape(target.ID), mdQuote(folder), scripts.OneLine(target.ModifiedTime, 40),
+		now, mdQuote(source), services.FormatBytes(newSize), what)
 }
 
 // handleReplace is the tool's handler, run on an approved card's replay. It
@@ -241,7 +250,14 @@ func (a *App) sendStaged(ctx context.Context, tenantID uuid.UUID, st *stage) (st
 		return "", s.explain(err)
 	}
 	if cur.ModifiedTime != st.ModifiedTime {
+		// An earlier attempt may have uploaded and crashed before it
+		// recorded that: Drive's checksum says whether the content is ours.
+		if sum := md5.Sum(st.Data); cur.MD5 != "" && cur.MD5 == hex.EncodeToString(sum[:]) {
+			return fmt.Sprintf("Already replaced: %s (id %s) in Google Drive holds exactly this file (modified %s), so nothing was uploaded again.",
+				quote(cur.Name), cur.ID, cur.ModifiedTime), nil
+		}
 		return "", fmt.Errorf("%s changed in Drive after this card was made (it was modified %s, now %s): nothing was uploaded. "+
+			"(a converted Google Sheet or Doc has no checksum to compare, so check its version history if an earlier attempt may have run). "+
 			"Skip this card and have the agent look at the file again", quote(cur.Name), st.ModifiedTime, cur.ModifiedTime)
 	}
 	if filestore.Hash(st.Data) != st.SHA256 {
