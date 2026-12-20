@@ -12,6 +12,7 @@ import (
 
 	"github.com/mrdon/kit/internal/apps/agents/agenthooks"
 	"github.com/mrdon/kit/internal/crypto"
+	"github.com/mrdon/kit/internal/delegations"
 	"github.com/mrdon/kit/internal/models"
 	"github.com/mrdon/kit/internal/services"
 	"github.com/mrdon/kit/internal/tools"
@@ -114,13 +115,28 @@ func (s *CardService) policyOf(toolName string) tools.Policy {
 // is_gate_artifact=true so ResolveDecision will let the gate pass at
 // approval time (see §4a and §5 of the plan).
 func (s *CardService) CreateDecision(ctx context.Context, c *services.Caller, in CardCreateInput) (*Card, error) {
-	if err := s.enforceScopeAccess(c, in.RoleScopes, in.UserScopes); err != nil {
+	var err error
+	if err = s.enforceScopeAccess(c, in.RoleScopes, in.UserScopes); err != nil {
 		return nil, err
 	}
-	if err := refuseUnscopedAgentCard(c, in); err != nil {
+	if err = refuseUnscopedAgentCard(c, in); err != nil {
+		return nil, err
+	}
+	if in.Private, err = s.delegatedRun(ctx, c); err != nil {
 		return nil, err
 	}
 	return s.createDecisionImpl(ctx, c.TenantID, in)
+}
+
+// delegatedRun reports whether the card is filed by a named agent in a run
+// about a person who has delegated something to it. What such a run read is
+// that person's mail, so every card it files (an approval, a draft, a
+// briefing) is theirs alone, hidden even from admins outside its scopes.
+func (s *CardService) delegatedRun(ctx context.Context, c *services.Caller) (bool, error) {
+	if !c.AgentUser || c.SubjectUserID == nil {
+		return false, nil
+	}
+	return delegations.HasAny(ctx, s.pool, c.TenantID, *c.SubjectUserID, c.UserID)
 }
 
 // CreateSystemDecision creates a decision card as Kit itself, with no
@@ -198,6 +214,10 @@ func (s *CardService) CreateBriefing(ctx context.Context, c *services.Caller, in
 		if err := agenthooks.BriefingAllowed(ctx, c.TenantID, *c.SubjectUserID, c.RunTaskID); err != nil {
 			return nil, err
 		}
+	}
+	var err error
+	if in.Private, err = s.delegatedRun(ctx, c); err != nil {
+		return nil, err
 	}
 	return s.createBriefingImpl(ctx, c.TenantID, in)
 }

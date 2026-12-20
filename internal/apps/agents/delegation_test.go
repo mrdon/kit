@@ -398,3 +398,33 @@ func TestGrantDelegation_InChatNeedsThePersonsCard(t *testing.T) {
 		t.Fatalf("revoke_delegation = %q, %v; want immediate", out, err)
 	}
 }
+
+// Every card a delegated run files is the person's alone, not only its send
+// approvals: a draft decision written from their mail is hidden from admins
+// outside its scopes too.
+func TestDelegatedRun_DraftedCardsArePrivate(t *testing.T) {
+	m := newMailWorldBare(t)
+	m.mailbox(m.maya, mayaAt)
+	events := m.agent("Events", "create_decision")
+	m.delegate("Events", delegations.MailRead)
+	m.subjectTask(events.UserID, danaID)
+	m.llm.script(callTool("create_decision", map[string]any{
+		"title": "Sponsor the panel?", "context": "Dana asked",
+		"options": []any{
+			map[string]any{"option_id": "yes", "label": "Yes"},
+			map[string]any{"option_id": "no", "label": "No", "sort_order": 1},
+		},
+	}))
+	m.runDue()
+	ids := m.cardIDs()
+	if len(ids) != 1 {
+		t.Fatalf("%d cards filed, want 1 (run %s: %s)", len(ids), m.onlyRun().Status, m.onlyRun().Error)
+	}
+	cs := cards.ServiceForGating()
+	if _, err := cs.Get(m.ctx, m.admin, ids[0]); err == nil {
+		t.Error("an admin could open a card drawn from Maya's mail")
+	}
+	if _, err := cs.Get(m.ctx, m.maya, ids[0]); err != nil {
+		t.Errorf("Maya could not open her own card: %v", err)
+	}
+}
