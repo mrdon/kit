@@ -128,12 +128,15 @@ A person can let a named agent act on their own data. Two permissions today:
 `mail.read` (search and read the person's mail) and `mail.send` (send from their
 mailbox). Grant or revoke in Tasks settings, "Email intake", "Acting for you", or
 with `list_delegations`, `grant_delegation` and `revoke_delegation`. Only the person
-changes their own; admins and agents are refused. A delegation of an agent that is
+changes their own; admins and agents are refused. In chat or over MCP a grant only
+files a card for the person and is made when they approve it; revoking is immediate. A delegation of an agent that is
 switched off or deleted does nothing, and comes back if the agent does.
 
 - A mail-intake agent that routes a request to an agent holding `mail.read` from that
-  person hands it over as a task about the person, so the agent can read their mail
-  for context. The transcript and summary of those runs open only for the person.
+  person hands it over as a personal task about the person (their own scope, not the
+  team's), so the agent can read their mail for context. Only the person (or another
+  agent) can wake it with a comment. The transcript and summary of those runs open only
+  for the person, and every card the run files is theirs alone.
 - Every send waits on a card that only the person can see and approve (not the team,
   not admins), opening with "Built from an email to you". If the task came from a
   message, the card says "Reply to <sender>, re: <subject>" and the mail is sent in

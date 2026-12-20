@@ -47,7 +47,7 @@ func snapshotToolPolicies(ctx context.Context) map[string]tools.Policy {
 	// app adds its own policies here. A tool missing from both is treated
 	// as gated by toolPolicyLookup.
 	policies := reg.Policies()
-	maps.Copy(policies, email.ToolPolicies())
+	maps.Copy(policies, email.ToolPolicies(ctx))
 	return policies
 }
 

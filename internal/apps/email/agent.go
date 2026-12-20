@@ -16,8 +16,8 @@ import (
 // ToolPolicies is the default policy of every email tool, whoever the
 // caller: the registry only offers them to someone with a mailbox, so a
 // snapshot built from a registry for a throwaway caller never sees them.
-func ToolPolicies() map[string]tools.Policy {
-	r := tools.NewRegistry(context.Background(), &services.Caller{IsAdmin: true}, false)
+func ToolPolicies(ctx context.Context) map[string]tools.Policy {
+	r := tools.NewRegistry(ctx, &services.Caller{IsAdmin: true}, false)
 	registerEmailAgentTools(r, &App{}, true, true)
 	return r.Policies()
 }

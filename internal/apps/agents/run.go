@@ -6,7 +6,6 @@ package agents
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -298,17 +297,9 @@ func (a *AgentsApp) openSession(ctx context.Context, rc *runCtx) error {
 
 // buildRunInput assembles the agent loop's input for this stretch.
 func (a *AgentsApp) buildRunInput(ctx context.Context, rc *runCtx, modelID string) (agent.RunInput, error) {
-	policy, err := models.ParseConfigPolicy(rc.job.Config)
+	policy, cfg, err := runConfig(rc)
 	if err != nil {
-		return agent.RunInput{}, fmt.Errorf("parsing run policy: %w", err)
-	}
-	if policy == nil || policy.AllowedTools == nil {
-		// Never run an agent unrestricted because its job lost its config.
-		return agent.RunInput{}, errors.New("run has no tool policy")
-	}
-	var cfg runJobConfig
-	if err := json.Unmarshal(rc.job.Config, &cfg); err != nil {
-		return agent.RunInput{}, fmt.Errorf("parsing run config: %w", err)
+		return agent.RunInput{}, err
 	}
 	// Whatever the run posts goes out under the agent's name and icon.
 	slack, err := a.slackFor(ctx, rc.tenant)
@@ -320,17 +311,9 @@ func (a *AgentsApp) buildRunInput(ctx context.Context, rc *runCtx, modelID strin
 	if err != nil {
 		return agent.RunInput{}, err
 	}
-	banner, policy, err := a.mailGuard(ctx, rc, policy)
+	banner, policy, gateRole, err := a.guardRun(ctx, rc, policy, roleName)
 	if err != nil {
 		return agent.RunInput{}, err
-	}
-	policy, delegated, err := a.subjectToolGuard(ctx, rc, policy)
-	if err != nil {
-		return agent.RunInput{}, err
-	}
-	gateRole := gateRoles(roleName)
-	if delegated {
-		gateRole = nil // a delegated run's cards go to the person alone
 	}
 	reply := cfg.replyTarget(rc.task)
 	userText, err := a.runUserText(ctx, rc, roleName)
