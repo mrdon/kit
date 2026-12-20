@@ -112,6 +112,12 @@ export const SECTIONS: Section[] = [
     admin: true,
   },
   {
+    to: '/admin/agents',
+    label: 'Agents',
+    blurb: 'AI teammates: what each may do, what it has run, spent and changed.',
+    admin: true,
+  },
+  {
     to: '/admin/devices',
     label: 'Devices',
     blurb: 'Pair the trivia laptop or the bar iPad, and choose what each may do.',
