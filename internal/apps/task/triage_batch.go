@@ -322,39 +322,3 @@ func renumbered(ctx context.Context, pool *pgxpool.Pool, k triageKey) (bool, err
 	}
 	return n > 1, nil
 }
-
-// failingMailboxes returns the people whose last three triage runs all
-// failed before reading any mail (the mailbox would not open), with when
-// the last of them ended.
-func failingMailboxes(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID) (map[uuid.UUID]time.Time, error) {
-	rows, err := pool.Query(ctx, `
-		SELECT on_behalf_of, max(finished_at) FROM (
-			SELECT r.on_behalf_of, r.status, r.error, r.finished_at,
-			       row_number() OVER (PARTITION BY r.on_behalf_of ORDER BY r.created_at DESC, r.id DESC) AS n
-			FROM agent_runs r
-			JOIN jobs j ON j.id = r.schedule_job_id AND j.tenant_id = r.tenant_id
-			WHERE r.tenant_id = $1 AND r.on_behalf_of IS NOT NULL AND j.config->>'subjects' = $2
-			  AND r.finished_at IS NOT NULL AND r.status <> 'skipped_budget'
-		) x WHERE n <= 3
-		GROUP BY on_behalf_of
-		HAVING count(*) = 3 AND bool_and(status = 'failed' AND error LIKE $3)`,
-		tenantID, SubjectSetEmailIntake, prepareFailedPrefix+"%")
-	if err != nil {
-		return nil, fmt.Errorf("listing failing mailboxes: %w", err)
-	}
-	defer rows.Close()
-	out := map[uuid.UUID]time.Time{}
-	for rows.Next() {
-		var id uuid.UUID
-		var at time.Time
-		if err := rows.Scan(&id, &at); err != nil {
-			return nil, err
-		}
-		out[id] = at
-	}
-	return out, rows.Err()
-}
-
-// prepareFailedPrefix is how the agents app words a run that failed
-// while its subject set was gathering what to work on.
-const prepareFailedPrefix = "could not gather what to work on"

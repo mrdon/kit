@@ -25,7 +25,9 @@ type triageKey struct {
 type triageMailbox struct {
 	UIDValidity uint32
 	LastUID     uint32
-	LegacyMark  *time.Time
+	// ReadThrough is the date of the newest mail the binding has dealt
+	// with, which a renumbered mailbox is placed again from.
+	ReadThrough *time.Time
 	Failures    int
 	// BatchSize is how many messages the next batch may hold: the
 	// default, or less while a batch that could not be finished is
@@ -51,11 +53,11 @@ func getTriageMailbox(ctx context.Context, pool *pgxpool.Pool, k triageKey) (mb 
 	var validity, last int64
 	var placed bool
 	err = pool.QueryRow(ctx, `
-		SELECT placed, uid_validity, last_uid, legacy_mark, failures, COALESCE(batch_size, 0),
+		SELECT placed, uid_validity, last_uid, read_through, failures, COALESCE(batch_size, 0),
 		       pending_batch_id, COALESCE(pending_count, 0), pending_shown, fetch_failures, fetch_failed_at, created_at
 		FROM app_task_triage_mailboxes
 		WHERE tenant_id = $1 AND binding_id = $2 AND user_id = $3`, k.TenantID, k.BindingID, k.UserID).
-		Scan(&placed, &validity, &last, &mb.LegacyMark, &mb.Failures, &mb.BatchSize,
+		Scan(&placed, &validity, &last, &mb.ReadThrough, &mb.Failures, &mb.BatchSize,
 			&mb.PendingBatch, &mb.PendingCount, &mb.PendingShown, &mb.FetchFailures, &mb.FetchFailedAt, &mb.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return mb, false, nil
@@ -68,18 +70,18 @@ func getTriageMailbox(ctx context.Context, pool *pgxpool.Pool, k triageKey) (mb 
 }
 
 // placeTriageMailbox sets where a mailbox is read from next, dropping
-// any batch in flight: used on first read, when the legacy scan has
-// moved on since, and when the server renumbers the folder.
+// any batch in flight: used on first read and when the server renumbers
+// the folder.
 func placeTriageMailbox(ctx context.Context, pool *pgxpool.Pool, k triageKey, mb triageMailbox) error {
 	_, err := pool.Exec(ctx, `
-		INSERT INTO app_task_triage_mailboxes (tenant_id, binding_id, user_id, uid_validity, last_uid, legacy_mark)
+		INSERT INTO app_task_triage_mailboxes (tenant_id, binding_id, user_id, uid_validity, last_uid, read_through)
 		VALUES ($1, $2, $3, $4, $5, $6)
 		ON CONFLICT (tenant_id, binding_id, user_id) DO UPDATE SET
 			placed = true, uid_validity = EXCLUDED.uid_validity, last_uid = EXCLUDED.last_uid,
-			legacy_mark = EXCLUDED.legacy_mark,
+			read_through = EXCLUDED.read_through,
 			pending_uid = NULL, pending_date = NULL, pending_batch_id = NULL, pending_count = NULL, pending_shown = false,
 			failures = 0, batch_size = NULL, fetch_failures = 0, fetch_failed_at = NULL, updated_at = now()`,
-		k.TenantID, k.BindingID, k.UserID, int64(mb.UIDValidity), int64(mb.LastUID), mb.LegacyMark)
+		k.TenantID, k.BindingID, k.UserID, int64(mb.UIDValidity), int64(mb.LastUID), mb.ReadThrough)
 	if err != nil {
 		return fmt.Errorf("placing triage mailbox: %w", err)
 	}
@@ -127,13 +129,23 @@ func advanceTriageMailbox(ctx context.Context, pool *pgxpool.Pool, k triageKey, 
 	return nil
 }
 
-// setTriageLegacyMark records the legacy watermark as triage last wrote it.
-func setTriageLegacyMark(ctx context.Context, pool *pgxpool.Pool, k triageKey, mark *time.Time) error {
+// advanceReadThrough records how far in time a binding has dealt with a
+// person's mail. A Date header is whatever the sender wrote: one in the
+// future must not move it past mail that has not arrived yet, and an old
+// one must not pull it back.
+func advanceReadThrough(ctx context.Context, pool *pgxpool.Pool, k triageKey, newest *time.Time) error {
+	if newest == nil {
+		return nil
+	}
+	mark := *newest
+	if now := time.Now(); mark.After(now) {
+		mark = now
+	}
 	_, err := pool.Exec(ctx, `
-		UPDATE app_task_triage_mailboxes SET legacy_mark = $4, updated_at = now()
+		UPDATE app_task_triage_mailboxes SET read_through = GREATEST(COALESCE(read_through, $4), $4), updated_at = now()
 		WHERE tenant_id = $1 AND binding_id = $2 AND user_id = $3`, k.TenantID, k.BindingID, k.UserID, mark)
 	if err != nil {
-		return fmt.Errorf("recording the legacy watermark: %w", err)
+		return fmt.Errorf("recording how far the mail was dealt with: %w", err)
 	}
 	return nil
 }

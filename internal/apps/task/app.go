@@ -55,7 +55,6 @@ func Configure(llm *anthropic.Client, taskSvc *services.JobService, enc *crypto.
 func (a *TaskApp) Init(pool *pgxpool.Pool) {
 	a.svc = &TaskService{pool: pool, app: a}
 	apps.RegisterCardProvider(&cardProvider{app: a})
-	a.registerEmailIntakeTask()
 	a.registerTriage()
 	a.registerEmailTrigger()
 }

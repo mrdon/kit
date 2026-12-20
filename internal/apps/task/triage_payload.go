@@ -42,16 +42,12 @@ func (a *TaskApp) mailPayload(ctx context.Context, b agenthooks.Binding, t agent
 	if !a.optedIn(ctx, b, person) {
 		return skip("The person has turned this off, so their mail was not read.")
 	}
-	in, err := a.intakeFor(ctx, k)
-	if err != nil {
-		return "", err
-	}
 	got, err := email.FetchAfterUID(ctx, a.svc.pool, a.enc, k.TenantID, k.UserID, triageInbox, mb.LastUID, mb.batchLimit())
 	if err != nil {
 		return "", fmt.Errorf("reading the mailbox: %w", err)
 	}
 	if got.UIDValidity != mb.UIDValidity {
-		if err := a.triageRenumbered(ctx, k, in); err != nil {
+		if err := a.triageRenumbered(ctx, k); err != nil {
 			return "", err
 		}
 		return skip("The mail server renumbered this mailbox. The next poll picks up from the mail since the last read.")
@@ -66,7 +62,7 @@ func (a *TaskApp) mailPayload(ctx context.Context, b agenthooks.Binding, t agent
 	if err := markTriageShown(ctx, a.svc.pool, k, batch); err != nil {
 		return "", err
 	}
-	return a.triageBrief(ctx, k, in, fresh, len(got.Mails)-len(fresh), got.More), nil
+	return a.triageBrief(ctx, k, fresh, len(got.Mails)-len(fresh), got.More), nil
 }
 
 // payloadBatch is the person and batch a task stands for, read off the
@@ -144,26 +140,7 @@ func (a *TaskApp) mailSettled(ctx context.Context, b agenthooks.Binding, t agent
 	}
 	k := triageKey{TenantID: b.TenantID, BindingID: b.ID, UserID: *t.Subject}
 	res, err := settleTriagePending(ctx, a.svc.pool, k, batch, out, triageBatchSize, true)
-	a.afterSettle(ctx, k, b.AgentUserID, batch, res, err, a.ownsHandoff(ctx, k))
-}
-
-// ownsHandoff reports whether this binding keeps the built-in intake's
-// watermark level for the person: the oldest binding of the kind that is
-// on, not refused and has an agent that can work, and that they are opted
-// in to (the same test the built-in intake stands down for), or this one
-// when there is none. One owner
-// keeps the watermark from being pulled ahead of mail another binding has
-// not yet handled.
-func (a *TaskApp) ownsHandoff(ctx context.Context, k triageKey) bool {
-	var owner uuid.UUID
-	err := a.svc.pool.QueryRow(ctx, `
-		SELECT b.id FROM trigger_bindings b
-		JOIN trigger_optins o ON o.tenant_id = b.tenant_id AND o.binding_id = b.id
-		JOIN agent_profiles p ON p.tenant_id = b.tenant_id AND p.user_id = b.agent_user_id
-		WHERE b.tenant_id = $1 AND b.kind = $2 AND b.enabled AND b.status <> 'refused'
-		  AND o.user_id = $3 AND o.enabled AND p.enabled AND p.deleted_at IS NULL
-		ORDER BY b.created_at, b.id LIMIT 1`, k.TenantID, TriggerEmailNewMail, k.UserID).Scan(&owner)
-	return err != nil || owner == k.BindingID // no enabled binding: this one hands over
+	a.afterSettle(ctx, k, b.AgentUserID, batch, res, err)
 }
 
 // openBatchTasks lists this binding's earlier batch tasks for the person

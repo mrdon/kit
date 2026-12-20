@@ -111,7 +111,6 @@ var stampPoints = map[string]string{
 	"internal/apps/agents/digest.go:RunReviewDigest":           "the weekly agent review digest",
 	"internal/apps/task/categorize.go:runCategorizer":          "detached categorizer goroutine",
 	"internal/apps/task/resolutions.go:runResolutionSuggester": "detached resolution goroutine",
-	"internal/apps/task/email_intake.go:triggerEmailIntakeNow": "detached manual email scan",
 	"internal/mcp/jobs.go:buildRunTaskTool":                    "detached run_job goroutine",
 	"cmd/kit/gated_tools.go:buildResolveToolExecutor":          "an approved gated tool call",
 }
@@ -124,7 +123,6 @@ var bareContexts = map[string]string{
 	"internal/apps/posters/app.go:Init":                        "installs built-in templates at startup; no model call",
 	"internal/apps/task/categorize.go:runCategorizer":          "wrapped in llmkeys.StampTenant",
 	"internal/apps/task/resolutions.go:runResolutionSuggester": "wrapped in llmkeys.StampTenant",
-	"internal/apps/task/email_intake.go:triggerEmailIntakeNow": "wrapped in llmkeys.Stamp",
 	"internal/mcp/jobs.go:buildRunTaskTool":                    "wrapped in llmkeys.StampTenant",
 	"internal/slack/oauth.go:HandleCallback":                   "runs App.HandlePostInstall, which stamps",
 	"internal/database/migrate.go:Migrate":                     "migrations; no model call",

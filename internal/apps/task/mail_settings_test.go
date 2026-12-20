@@ -11,7 +11,7 @@ import (
 // The Tasks settings page lists the workspace's email.new_mail bindings
 // with the person's own switch, changes only that person's switch, and
 // refuses a binding of another kind or another workspace.
-func TestEmailIntakeTriggers_ListAndSetOneMansOptIn(t *testing.T) {
+func TestMailSettings_ListAndSetOneMansOptIn(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
 	a := &TaskApp{svc: f.svc}

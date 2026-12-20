@@ -32,7 +32,6 @@ import (
 	"github.com/mrdon/kit/internal/apps"
 	"github.com/mrdon/kit/internal/apps/agents/agenthooks"
 	"github.com/mrdon/kit/internal/apps/email"
-	"github.com/mrdon/kit/internal/models"
 )
 
 // TriggerEmailNewMail is the trigger kind's name.
@@ -122,7 +121,7 @@ func (a *TaskApp) pollOrder(ctx context.Context, in agenthooks.PollInput) []uuid
 			retry = append(retry, p)
 		}
 	}
-	return append(out, retry...)[:min(len(out)+len(retry), emailIntakeMaxUsers)]
+	return append(out, retry...)[:min(len(out)+len(retry), triageMaxPeople)]
 }
 
 // pollPerson looks at one person's mailbox for one binding.
@@ -137,14 +136,7 @@ func (a *TaskApp) pollPerson(ctx context.Context, in agenthooks.PollInput, perso
 			return err
 		}
 	}
-	intake, err := a.intakeFor(ctx, k)
-	if err != nil {
-		return err
-	}
-	if intake != nil && intake.ClaimedAt != nil && intake.ClaimedAt.After(time.Now().Add(-emailIntakeClaimLease)) {
-		return nil // the built-in scan has this mailbox; it is read on a later poll
-	}
-	batch, err := a.readNewMail(ctx, k, intake)
+	batch, err := a.readNewMail(ctx, k)
 	if err != nil {
 		return a.mailboxFailed(ctx, k, err)
 	}
@@ -157,8 +149,8 @@ func (a *TaskApp) pollPerson(ctx context.Context, in agenthooks.PollInput, perso
 // readNewMail returns the next batch of the mailbox after the binding's
 // place, or nil when there is nothing new (or the server renumbered the
 // folder, which re-places it and reads on the next poll).
-func (a *TaskApp) readNewMail(ctx context.Context, k triageKey, intake *models.EmailIntake) (*email.Batch, error) {
-	mb, err := a.triagePlace(ctx, k, intake)
+func (a *TaskApp) readNewMail(ctx context.Context, k triageKey) (*email.Batch, error) {
+	mb, err := a.triagePlace(ctx, k)
 	if err != nil {
 		return nil, err
 	}
@@ -167,7 +159,7 @@ func (a *TaskApp) readNewMail(ctx context.Context, k triageKey, intake *models.E
 		return nil, fmt.Errorf("reading the mailbox: %w", err)
 	}
 	if batch.UIDValidity != mb.UIDValidity {
-		return nil, a.triageRenumbered(ctx, k, intake)
+		return nil, a.triageRenumbered(ctx, k)
 	}
 	if len(batch.Mails) == 0 {
 		return nil, nil //nolint:nilnil // nothing new is not an error
@@ -239,7 +231,7 @@ func (a *TaskApp) carryOn(ctx context.Context, in agenthooks.PollInput, k triage
 		return false, nil
 	}
 	settled, serr := settleTriagePending(ctx, a.svc.pool, k, batch, out, triageBatchSize, false)
-	a.afterSettle(ctx, k, in.Binding.AgentUserID, batch, settled, serr, a.ownsHandoff(ctx, k))
+	a.afterSettle(ctx, k, in.Binding.AgentUserID, batch, settled, serr)
 	return serr == nil, serr
 }
 
@@ -343,15 +335,4 @@ func (a *TaskApp) supersedeTasks(ctx context.Context, k triageKey) error {
 		}
 	}
 	return nil
-}
-
-// intakeFor loads the person's built-in intake row, if they have one: it
-// holds the watermark the two paths hand over through and the person's
-// own notes for their triage.
-func (a *TaskApp) intakeFor(ctx context.Context, k triageKey) (*models.EmailIntake, error) {
-	in, err := models.GetEmailIntake(ctx, a.svc.pool, k.TenantID, k.UserID)
-	if errors.Is(err, models.ErrEmailIntakeNotFound) {
-		return nil, nil //nolint:nilnil // no row: the person never turned the built-in intake on
-	}
-	return in, err
 }

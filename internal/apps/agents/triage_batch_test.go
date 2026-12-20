@@ -206,7 +206,7 @@ func TestTriage_TheBuiltinFitsAFullBatchAndHasNoAttachmentTool(t *testing.T) {
 		}
 	}
 	out := m.mustMCP(m.admin, toolAddBuiltin, map[string]any{"kind": task.BuiltinInboxTriage, "name": "Second Triage"})
-	if !strings.Contains(out, "1,16,31,46 * * * *") || strings.Contains(out, "6,21,36,51") {
-		t.Errorf("the suggested schedule should keep clear of the built-in intake's own minutes: %s", out)
+	if !strings.Contains(out, "create_trigger_binding") {
+		t.Errorf("the built-in should say how to turn it on: %s", out)
 	}
 }

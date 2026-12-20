@@ -70,15 +70,15 @@ func TestTriage_OneRunPerPersonEachWithOnlyTheirOwnMailAndMemory(t *testing.T) {
 
 	for who, c := range map[string]*services.Caller{"Maya": m.maya, "Pat": pat} {
 		runs := m.runsAbout(c)
-		if len(runs) != 2 || runs[1].Status != StatusCompleted || runs[1].Trigger != TriggerCron || runs[1].KeySource != "tenant" {
-			t.Fatalf("%s: runs = %+v; want one per fire, the second completed on the tenant's key", who, runs)
+		if len(runs) != 1 || runs[0].Status != StatusCompleted || runs[0].KeySource != "tenant" {
+			t.Fatalf("%s: runs = %+v; want one, completed on the tenant's key", who, runs)
 		}
-		if runs[0].Summary != "No new mail." || runs[1].Model != anthropic.ModelHaiku() {
-			t.Errorf("%s: first run %q, model %q", who, runs[0].Summary, runs[1].Model)
+		if runs[0].Model != anthropic.ModelHaiku() {
+			t.Errorf("%s: model %q", who, runs[0].Model)
 		}
 	}
-	if n := len(m.runs()); n != 4 {
-		t.Fatalf("%d runs in all, want exactly one per person per fire (4)", n)
+	if n := len(m.runs()); n != 2 {
+		t.Fatalf("%d runs in all, want exactly one per person (2)", n)
 	}
 
 	mine := map[string][2]string{"MAYA": {"PATMAIL", "PATRULE"}, "PAT": {"MAYAMAIL", "MAYARULE"}}
@@ -128,7 +128,7 @@ func TestTriage_OneRunPerPersonEachWithOnlyTheirOwnMailAndMemory(t *testing.T) {
 		role string
 		who  uuid.UUID
 	}{"Confirm keg order": {roleMarketing, m.maya.UserID}, "Arrange produce delivery": {"kitchen", pat.UserID}}
-	tasks := m.tasks()
+	tasks := m.madeTasks()
 	if len(tasks) != 2 {
 		t.Fatalf("tasks = %+v, want 2", tasks)
 	}
@@ -142,7 +142,7 @@ func TestTriage_OneRunPerPersonEachWithOnlyTheirOwnMailAndMemory(t *testing.T) {
 
 	// An admin can see that the run happened and what it cost, not the
 	// mail and not the summary written from it.
-	run := m.runsAbout(m.maya)[1]
+	run := m.runsAbout(m.maya)[0]
 	if out := m.mustMCP(m.admin, "get_agent_run", map[string]any{"run_id": run.ID.String()}); strings.Contains(out, "MAYABODY") || strings.Contains(out, "MAYAMAIL") || strings.Contains(out, "1 read, 1 task") || !strings.Contains(out, "Cost: $") {
 		t.Errorf("an admin's view of a run about Maya: %s", out)
 	}
@@ -285,9 +285,8 @@ func TestTriage_TheSameMessageIsHandledOncePerMailbox(t *testing.T) {
 	if n := len(m.llm.calls()) - calls; n != 0 {
 		t.Errorf("a re-delivered message made %d model call(s)", n)
 	}
-	last := m.runsAbout(m.maya)
-	if s := last[len(last)-1].Summary; !strings.Contains(s, "already handled") {
-		t.Errorf("the run that found only a known message said %q", s)
+	if n := len(m.runsAbout(m.maya)); n != 1 {
+		t.Errorf("a poll that found only a known message opened a run (%d runs)", n)
 	}
 }
 
@@ -386,13 +385,12 @@ func TestTriage_ABacklogBiggerThanABatchIsAllProcessedInOrder(t *testing.T) {
 	if next != total+1 {
 		t.Fatalf("messages 1..%d were processed in order; %d of %d in all", next-1, next-1, total)
 	}
-	runs := m.runsAbout(m.maya)
-	if s := runs[len(runs)-1].Summary; s != "No new mail." {
-		t.Errorf("the run after the backlog said %q", s)
+	if n := len(m.runsAbout(m.maya)); n != 3 {
+		t.Errorf("%d runs for the backlog, want 3", n)
 	}
 }
 
-func TestTriage_FirstEnableStartsFromTheWatermarkAndReplaysNothing(t *testing.T) {
+func TestTriage_FirstOptInStartsWhereTheOldIntakeStoppedAndReplaysNothing(t *testing.T) {
 	m := newMailWorld(t)
 	pat := m.person("Pat Kitchen", "kitchen")
 	// Maya's mailbox has history and the legacy scan never ran on it.
@@ -407,7 +405,9 @@ func TestTriage_FirstEnableStartsFromTheWatermarkAndReplaysNothing(t *testing.T)
 		patBox.Deliver(emailtest.Mail{From: "old@x.test", Subject: fmt.Sprintf("PATOLD%d", i), Date: ago(time.Duration(72-i) * time.Hour), Text: "old"})
 	}
 	mark := ago(24 * time.Hour)
-	if err := models.AdvanceEmailIntakeWatermark(m.ctx, m.pool, m.tenant.ID, pat.UserID, mark); err != nil {
+	if _, err := m.pool.Exec(m.ctx, `
+		INSERT INTO app_task_email_intake (tenant_id, user_id, enabled, last_scanned_at) VALUES ($1, $2, true, $3)`,
+		m.tenant.ID, pat.UserID, mark); err != nil {
 		t.Fatal(err)
 	}
 	for i := range 2 {
@@ -425,16 +425,22 @@ func TestTriage_FirstEnableStartsFromTheWatermarkAndReplaysNothing(t *testing.T)
 			t.Fatal("turning triage on replayed mail from before the watermark")
 		}
 	}
-	if runs := m.runsAbout(m.maya); len(runs) != 1 || runs[0].Summary != "No new mail." {
-		t.Errorf("Maya's first run: %+v; want nothing new, since nothing arrived after triage was turned on", runs)
+	if runs := m.runsAbout(m.maya); len(runs) != 0 {
+		t.Errorf("Maya's runs: %+v; want none, since nothing arrived after she opted in", runs)
 	}
 	patCalls := m.callsMentioning("PATNEW0")
 	if len(patCalls) != 1 || !strings.Contains(requestText(t, patCalls[0]), "PATNEW1") {
 		t.Fatalf("Pat's first run should be shown exactly the two messages the legacy scan had not seen")
 	}
-	// The legacy watermark keeps moving, so turning triage off replays nothing either.
-	if in := m.intake(pat); in.LastScannedAt == nil || !in.LastScannedAt.After(mark) {
-		t.Errorf("Pat's legacy watermark did not move with triage: %v", in.LastScannedAt)
+	// A second binding Pat opts in to starts at the end of the mailbox, not at
+	// the old watermark: the old intake's place is read only for the first.
+	m.agent("Second Triage", mailTools...)
+	second := m.bindMail("Second Triage")
+	m.optIn(pat, second, true)
+	calls := len(m.llm.calls())
+	m.triage()
+	if n := len(m.llm.calls()) - calls; n != 0 {
+		t.Errorf("a second binding replayed mail: %d model calls", n)
 	}
 	// What arrives from now on is triaged.
 	mayaBox.Deliver(emailtest.Mail{From: "new@x.test", Subject: "MAYANEW", Text: "new"})

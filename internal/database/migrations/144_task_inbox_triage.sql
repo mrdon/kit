@@ -1,7 +1,7 @@
 -- +goose Up
 
--- Inbox triage (the agent path that can replace the legacy email intake
--- for a workspace) keeps its place in each mailbox by UID, not by date:
+-- Inbox triage (the email.new_mail trigger, which replaced the old email
+-- intake) keeps its place in each mailbox by UID, not by date:
 -- "everything after UID n, oldest first" cannot drop mail however much
 -- arrived between two reads, where "the newest 40 since a date" can.
 --
@@ -12,7 +12,7 @@
 -- A mailbox is read once per trigger binding (docs/agent-tasks-and-subagents.md,
 -- email.new_mail), so two bindings on one mailbox each see all of its mail and
 -- each keeps its own place. binding_id is the trigger binding, or the nil UUID
--- for the older schedule path, which has no binding. No foreign key: the nil
+-- for the older schedule path, which has no binding and is unused. No foreign key: the nil
 -- UUID names nothing, and trigger_bindings is created after this table.
 CREATE TABLE app_task_triage_mailboxes (
     tenant_id      UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
@@ -23,10 +23,9 @@ CREATE TABLE app_task_triage_mailboxes (
     placed         BOOLEAN NOT NULL DEFAULT true,
     uid_validity   BIGINT NOT NULL,
     last_uid       BIGINT NOT NULL,
-    -- app_task_email_intake.last_scanned_at as triage last read or wrote
-    -- it. If the legacy scan has moved that on since (triage was off for
-    -- a while), triage takes its place from there instead of replaying.
-    legacy_mark    TIMESTAMPTZ,
+    -- The date of the newest mail dealt with: a renumbered mailbox is
+    -- placed again from there.
+    read_through   TIMESTAMPTZ,
     pending_uid    BIGINT,
     pending_date   TIMESTAMPTZ,
     -- The batch in flight: a UUID the poll mints (a run's id on the older

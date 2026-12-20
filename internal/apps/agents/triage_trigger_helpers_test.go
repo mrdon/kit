@@ -29,9 +29,6 @@ var mailTools = []string{
 func newTriggerMail(t *testing.T) *mailWorld {
 	t.Helper()
 	m := newMailWorldBare(t)
-	old := rewakeAfter
-	rewakeAfter = 0
-	t.Cleanup(func() { rewakeAfter = old })
 	m.agent(mailAgentName, mailTools...)
 	return m
 }

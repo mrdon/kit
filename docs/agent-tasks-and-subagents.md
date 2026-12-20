@@ -121,20 +121,34 @@ Every 15 minutes, for each binding and each opted-in person:
   and quoting.
 - The triage tables (`app_task_triage_mailboxes`, `app_task_triage_mail`) gain
   `binding_id` in their keys and the Message-ID unique index, so two bindings on
-  one mailbox don't see each other's mail as duplicates. Claims key on
-  `task_id`, not a run id: there is no run yet at claim time, and a task can
-  have several runs.
+  one mailbox don't see each other's mail as duplicates. Claims key on a batch
+  id the poll mints and encodes in the task's dedup key (`mail:<batch>`): the
+  task does not exist yet at claim time, and a task can have several runs. A
+  deleted binding's rows are dropped (`Deleted` hook).
 - While a binding+person has a pending batch, the poll does not open another
-  task. If its run died, the poll wakes the same task again (wake date) instead.
-- The payload loader rechecks opt-in at run start. If the person opted out, the
-  run skips and `Settled` clears the pending batch without moving the cursor.
+  task. If its run died, the poll wakes the same task again (`WakeIfDead`). If
+  the binding was repointed, the old agent's task is cancelled and the batch is
+  dropped, uncounted. A person who opts out has their waiting batch cleared at
+  the next poll.
+- The payload loader builds the batch into the run's first message at run start
+  (never on resume) and rechecks opt-in. If the person opted out, the run skips
+  and `Settled` clears the pending batch without moving the cursor. A later run
+  on the same task (a comment, a reassign) gets no payload and is not cancelled.
 - `Settled` moves the cursor, halves batches and skips poison mail, as the
-  schedule's finish hook does today.
-- **Legacy intake.** The legacy email intake stands down for a person only while
-  a binding of this kind that opens tasks is enabled and that person is opted in
-  to it. One binding per mailbox owns the legacy watermark handoff: the first
-  one. Legacy intake goes once triage is validated, not before (`agent-swarm.md` P5).
-  The existing `app_task_email_intake.enabled` switch folds into `trigger_optins`.
+  schedule's finish hook did. An infrastructure outcome keeps the batch in
+  flight and is never a strike; a run that fails before the model was called
+  counts as infrastructure too.
+- **The legacy intake is gone.** The sweep, its schedule and the per-person
+  switching are removed; `email_intake` is no longer a subject set. The old
+  `app_task_email_intake` table stays in place, unused: migrations are additive
+  and nothing drops it. The one thing read from it is the watermark
+  (`last_scanned_at`), once: when a person is first placed by any binding of
+  this kind, the cursor starts where the old intake stopped; with no old row,
+  or when another binding already placed them, it starts at the end of the
+  mailbox. Nothing is replayed and nothing after that point is skipped. The
+  Tasks-settings page is now the person's opt-in list for these bindings
+  (`set_trigger_optin` is the same switch). The Inbox Triage built-in remains
+  as a ready-made agent (charter and tools) to bind.
 
 **`events.promo_due`** (events app). The events sync opens a task for the
 binding's role when a promo item comes due, one per item, with the dedup key
@@ -256,13 +270,12 @@ files before any finance agent touches those.
 ## 8. Build list (on `agent-sandbox`)
 
 1. This doc.
-2. Trigger registry, `trigger_bindings`, `trigger_optins` (folding in the email
-   intake switch), the poll runner and the `Settled` path from run end
+2. Trigger registry, `trigger_bindings`, `trigger_optins`, the poll runner and the `Settled` path from run end
    (including recovered and budget-skipped runs). Binding and opt-in tools on
    both surfaces.
 3. `email.new_mail`: port the triage guarantees from the subject set, the
-   per-binding triage tables, quotas in `CreateForSubject`, the per-person
-   legacy switch, and the opt-in UI.
+   per-binding triage tables, quotas in `CreateForSubject`, the opt-in UI, and
+   retiring the legacy email intake.
 4. `schedule` and `events.promo_due`.
 5. Remove agent cron schedules, fan-out, subject sets, built-ins
    (`add_builtin_agent`, `builtin_kind`, templates, the on/off panel) and app

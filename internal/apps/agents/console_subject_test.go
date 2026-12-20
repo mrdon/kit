@@ -5,8 +5,6 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-
-	"github.com/google/uuid"
 )
 
 // A run about one person: the console API gives an admin its status, cost
@@ -101,30 +99,12 @@ func TestConsole_BuiltinSwitches(t *testing.T) {
 		t.Errorf("switching the Copywriter off: %+v", sw)
 	}
 
+	// Inbox Triage is turned on by binding the email.new_mail trigger, not
+	// by a switch: it has none.
 	var triage agentDetailJSON
 	api.ok(w.admin, http.MethodPost, "agents/builtin", map[string]any{"kind": "inbox_triage"}, &triage)
-	if triage.Builtin == nil || triage.Builtin.On || triage.Builtin.NeedsRole || !strings.Contains(triage.Builtin.Legacy, "built-in email intake") {
-		t.Fatalf("a new Inbox Triage should be off, with the built-in intake's state: %+v", triage.Builtin)
-	}
-	id, _ := uuid.Parse(triage.ID)
-	w.wrote(id, "switching triage on", func() {
-		api.ok(w.admin, http.MethodPost, "agents/"+triage.ID+"/builtin-switch", map[string]any{"on": true}, &sw)
-	})
-	if !sw.Moved || !sw.Builtin.On || !strings.Contains(sw.Builtin.Legacy, "standing down") {
-		t.Errorf("switching triage on: %+v", sw)
-	}
-	api.ok(w.admin, http.MethodGet, "agents/"+triage.ID, nil, &triage)
-	if len(triage.Schedules) != 1 || triage.Schedules[0].Subjects != "email_intake" || triage.Schedules[0].CronExpr != "1,16,31,46 * * * *" {
-		t.Errorf("triage schedule: %+v", triage.Schedules)
-	}
-	api.ok(w.admin, http.MethodPost, "agents/"+triage.ID+"/builtin-switch", map[string]any{"on": false}, &sw)
-	if !sw.Moved || sw.Builtin.On || strings.Contains(sw.Builtin.Legacy, "standing down") {
-		t.Errorf("switching triage off should hand the mailboxes back: %+v", sw)
-	}
-	api.ok(w.admin, http.MethodPost, "agents/"+triage.ID+"/builtin-switch", map[string]any{"on": true}, &sw)
-	api.ok(w.admin, http.MethodGet, "agents/"+triage.ID, nil, &triage)
-	if !sw.Builtin.On || len(triage.Schedules) != 1 || triage.Schedules[0].Paused {
-		t.Errorf("switching triage back on should resume its one schedule: %+v %+v", sw, triage.Schedules)
+	if triage.Builtin == nil || triage.Builtin.Kind != "inbox_triage" || triage.Builtin.CanSwitch {
+		t.Fatalf("a new Inbox Triage should be a built-in with no switch: %+v", triage.Builtin)
 	}
 
 	// An agent an admin wrote has no switch.

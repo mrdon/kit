@@ -1,194 +1,87 @@
 package agents
 
-// email.new_mail beside the built-in intake: switching either way replays
-// nothing and loses nothing, per person.
+// Where a binding starts reading a person's mailbox, and what a mailbox
+// that will not open does to the poll.
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/mrdon/kit/internal/anthropic"
 	"github.com/mrdon/kit/internal/apps/email/emailtest"
-	"github.com/mrdon/kit/internal/llmkeys/llmkeystest"
 )
 
-func TestMailTrigger_LegacyIntakeRunsUntilAPersonOptsInAndAgainOnceTheyOptOut(t *testing.T) {
-	m := newTriggerMail(t)
-	noUnstamped := llmkeystest.WatchUnstamped(t)
-	m.primaryRole(m.maya, roleMarketing)
-	box := m.mailbox(m.maya, "maya@gravity.test") // built-in intake on
-	b := m.bindMail(mailAgentName)
-
-	// A binding nobody has opted in to leaves the built-in intake alone.
-	box.Deliver(emailtest.Mail{From: "a@x.test", Subject: "LEGACYMAIL one", Date: ago(5 * time.Hour), Text: "first"})
-	m.routeScripts(
-		scriptFor{"LEGACYMAIL", []anthropic.Response{say("Nothing to do.")}},
-		scriptFor{"TRIAGEMAIL", []anthropic.Response{
-			callTool("create_task", map[string]any{"title": "Answer the triage mail", "source_email_uid": 2}),
-			finishOnly("1 read, 1 task"),
-		}},
-		scriptFor{"AFTERMAIL", []anthropic.Response{say("Done.")}},
-		scriptFor{"FINALMAIL", []anthropic.Response{finishOnly("read")}},
-	)
-	m.pollMail()
-	if len(m.runs()) != 0 {
-		t.Fatal("a binding nobody opted in to read a mailbox")
-	}
-	m.legacySweep()
-	legacy := m.callsMentioning("LEGACYMAIL")
-	if len(legacy) != 1 || !strings.Contains(requestText(t, legacy[0]), "Received emails to review") {
-		t.Fatalf("with nobody opted in the legacy intake should have read the mail: %d call(s)", len(legacy))
-	}
-	mark := m.intake(m.maya).LastScannedAt
-	if mark == nil {
-		t.Fatal("the legacy intake did not move its watermark")
-	}
-
-	// Opted in: the built-in intake stands down for her, and the trigger
-	// starts where it left off, not at the beginning.
-	m.optIn(m.maya, b, true)
-	box.Deliver(emailtest.Mail{From: "b@x.test", Subject: "TRIAGEMAIL two", Date: ago(3 * time.Hour), Text: "second"})
-	m.intakeDue()
-	stamp := m.intake(m.maya).LastRunAt
-	calls := len(m.llm.calls())
-	m.legacySweep()
-	if n := len(m.llm.calls()) - calls; n != 0 {
-		t.Fatalf("with her opted in the legacy intake made %d model call(s)", n)
-	}
-	if in := m.intake(m.maya); !sameTime(in.LastRunAt, stamp) || !sameTime(in.LastScannedAt, mark) || in.ClaimedAt != nil {
-		t.Fatalf("with her opted in the legacy sweep touched her intake row: %+v", in)
-	}
-	m.pollMail()
-	got := m.callsMentioning("TRIAGEMAIL")
-	if len(got) != 2 {
-		t.Fatalf("the triage run made %d model calls about the new mail, want 2", len(got))
-	}
-	for _, req := range got {
-		if strings.Contains(requestText(t, req), "LEGACYMAIL") {
-			t.Fatal("opting in replayed mail the legacy intake had already read")
+func (m *mailWorld) countBriefings(titlePart string) int {
+	n := 0
+	for _, c := range m.briefings() {
+		if strings.Contains(c.Title, titlePart) {
+			n++
 		}
 	}
-	moved := m.intake(m.maya).LastScannedAt
-	if moved == nil || !moved.After(*mark) {
-		t.Fatalf("the trigger did not carry the legacy watermark forward: %v -> %v", mark, moved)
-	}
-	calls = len(m.llm.calls())
-	m.legacySweep()
-	m.pollMail()
-	if n := len(m.llm.calls()) - calls; n != 0 {
-		t.Fatalf("nothing new arrived, yet %d model call(s) were made", n)
-	}
-
-	// Opted out again: the legacy intake picks up from where the trigger
-	// got to, and one email does not become two tasks.
-	m.optIn(m.maya, b, false)
-	box.Deliver(emailtest.Mail{From: "c@x.test", Subject: "AFTERMAIL three", Date: ago(time.Hour), Text: "third"})
-	m.legacySweep()
-	after := m.callsMentioning("AFTERMAIL three")
-	if len(after) != 1 {
-		t.Fatalf("with her opted out the legacy intake made %d call(s) about new mail, want 1", len(after))
-	}
-	if text := requestText(t, after[0]); strings.Contains(text, "TRIAGEMAIL") || strings.Contains(text, "LEGACYMAIL") {
-		t.Fatal("going back to the legacy intake replayed mail that was already handled")
-	}
-	made := 0
-	for _, tk := range m.tasks() {
-		if !strings.HasPrefix(tk.Title, "Triage new mail") { // the batch's own task
-			made++
-		}
-	}
-	if made != 1 {
-		t.Fatalf("one email became %d tasks across the two paths", made)
-	}
-
-	// Opted in again: the trigger does not go back over what legacy read.
-	m.optIn(m.maya, b, true)
-	box.Deliver(emailtest.Mail{From: "d@x.test", Subject: "FINALMAIL four", Date: ago(10 * time.Minute), Text: "fourth"})
-	calls = len(m.llm.calls())
-	m.pollMail()
-	final := m.llm.calls()[calls:]
-	if len(final) != 1 {
-		t.Fatalf("after opting in again %d model call(s) were made, want 1 for the new mail only", len(final))
-	}
-	if text := requestText(t, final[0]); strings.Contains(text, "AFTERMAIL") || strings.Contains(text, "TRIAGEMAIL") {
-		t.Fatal("opting in again replayed mail the legacy intake read meanwhile")
-	}
-	noUnstamped()
+	return n
 }
 
-// The switch is one person's: a colleague who has not opted in keeps the
-// built-in intake while another's mailbox is read by the trigger.
-func TestMailTrigger_TheSwitchIsPerPerson(t *testing.T) {
+// The first poll of a person who never used the old email intake starts at
+// the end of their mailbox: no history, and nothing after that is skipped.
+func TestMailTrigger_FirstPollWithoutOldIntakeStartsAtTheEnd(t *testing.T) {
 	m := newTriggerMail(t)
-	pat := m.person("Pat Kitchen", "kitchen")
-	m.primaryRole(m.maya, roleMarketing)
-	m.primaryRole(pat, "kitchen")
-	mayaBox, patBox := m.mailbox(m.maya, "maya@gravity.test"), m.mailbox(pat, "pat@gravity.test")
+	box := m.connect(m.maya, "maya@gravity.test")
+	deliverN(box, 3) // history
 	b := m.bindMail(mailAgentName)
 	m.optIn(m.maya, b, true)
 	m.pollMail()
-	mayaBox.Deliver(emailtest.Mail{From: "a@x.test", Subject: "MAYAMAIL", Text: "x"})
-	patBox.Deliver(emailtest.Mail{From: "a@x.test", Subject: "PATMAIL", Text: "x"})
-	m.routeScripts(
-		scriptFor{"MAYAMAIL", []anthropic.Response{finishOnly("read")}},
-		scriptFor{"PATMAIL", []anthropic.Response{say("Nothing to do.")}},
-	)
-	m.legacySweep()
-	m.pollMail()
-	if got := m.callsMentioning("PATMAIL"); len(got) != 1 || !strings.Contains(requestText(t, got[0]), "Received emails to review") {
-		t.Errorf("Pat, who did not opt in, should be read by the legacy intake: %d call(s)", len(got))
+	if len(m.runs()) != 0 || m.boxState(b, m.maya).LastUID != 3 {
+		t.Fatalf("the first poll read history: %d runs, place %+v", len(m.runs()), m.boxState(b, m.maya))
 	}
-	if got := m.callsMentioning("MAYAMAIL"); len(got) != 1 || strings.Contains(requestText(t, got[0]), "Received emails to review") {
-		t.Errorf("Maya, who opted in, should be read by the trigger only: %d call(s)", len(got))
+	box.Deliver(emailtest.Mail{From: "a@x.test", Subject: "NEWMAIL", Text: "x"})
+	m.routeScripts(scriptFor{"NEWMAIL", []anthropic.Response{finishOnly("read")}})
+	m.pollMail()
+	if got := m.callsMentioning("NEWMAIL"); len(got) != 1 || strings.Contains(requestText(t, got[0]), "BATCH-") {
+		t.Errorf("mail after the first poll: %d call(s), or history was shown with it", len(got))
 	}
 }
 
-// A binding that is refused does not hold the built-in intake back from
-// a mailbox nobody is reading.
-func TestMailTrigger_ARefusedBindingHandsTheMailboxBack(t *testing.T) {
+// A person who used the old intake starts where it stopped, whenever they
+// first opt in: the mail it had not read is read, the mail it had is not,
+// and the old table is only read.
+func TestMailTrigger_FirstPollStartsWhereTheOldIntakeStopped(t *testing.T) {
 	m := newTriggerMail(t)
-	box := m.mailbox(m.maya, "maya@gravity.test")
-	b := m.bindMail(mailAgentName)
-	m.optIn(m.maya, b, true)
-	m.pollMail()
-	off := false
-	if _, err := m.svc.Update(m.ctx, m.admin, mailAgentName, UpdateInput{Enabled: &off}); err != nil {
+	box := m.connect(m.maya, "maya@gravity.test")
+	for i := range 3 {
+		box.Deliver(emailtest.Mail{From: "old@x.test", Subject: fmt.Sprintf("ALREADY%d", i), Date: ago(time.Duration(72-i) * time.Hour), Text: "old"})
+	}
+	mark := ago(24 * time.Hour)
+	if _, err := m.pool.Exec(m.ctx, `
+		INSERT INTO app_task_email_intake (tenant_id, user_id, enabled, last_scanned_at) VALUES ($1, $2, false, $3)`,
+		m.tenant.ID, m.maya.UserID, mark); err != nil {
 		t.Fatal(err)
 	}
-	m.pollMail() // marks the binding refused
-	box.Deliver(emailtest.Mail{From: "a@x.test", Subject: "HANDEDBACK", Text: "x"})
-	m.routeScripts(scriptFor{"HANDEDBACK", []anthropic.Response{say("Nothing to do.")}})
-	m.legacySweep()
-	if len(m.callsMentioning("HANDEDBACK")) != 1 {
-		t.Error("nobody read the mailbox while the binding was refused")
+	for i := range 2 {
+		box.Deliver(emailtest.Mail{From: "new@x.test", Subject: fmt.Sprintf("UNSEEN%d", i), Date: ago(time.Duration(3-i) * time.Hour), Text: "new"})
 	}
-}
-
-// The oldest working binding owns the watermark handoff: when it is
-// refused, the next one levels the watermark, so switching to the
-// built-in intake still replays nothing.
-func TestMailTrigger_TheNextBindingOwnsTheHandoffWhenTheFirstIsRefused(t *testing.T) {
-	m := newTriggerMail(t)
+	b := m.bindMail(mailAgentName)
+	m.optIn(m.maya, b, true)
+	m.routeScripts(scriptFor{"UNSEEN0", []anthropic.Response{finishOnly("2 read")}})
+	m.pollMail()
+	got := m.callsMentioning("UNSEEN0")
+	if len(got) != 1 || !strings.Contains(requestText(t, got[0]), "UNSEEN1") || strings.Contains(requestText(t, got[0]), "ALREADY0") {
+		t.Fatalf("the first run should be shown exactly the two messages the old intake had not seen: %d call(s)", len(got))
+	}
+	var scanned *time.Time
+	if err := m.pool.QueryRow(m.ctx, `SELECT last_scanned_at FROM app_task_email_intake WHERE tenant_id = $1 AND user_id = $2`,
+		m.tenant.ID, m.maya.UserID).Scan(&scanned); err != nil || scanned == nil || !scanned.Equal(mark) {
+		t.Errorf("the old intake row was written: %v (%v)", scanned, err)
+	}
+	// A second binding they opt in to starts at the end of the mailbox.
 	m.agent("Second Triage", mailTools...)
-	box := m.mailbox(m.maya, "maya@gravity.test")
-	one, two := m.bindMail(mailAgentName), m.bindMail("Second Triage")
-	m.optIn(m.maya, one, true)
-	m.optIn(m.maya, two, true)
+	second := m.bindMail("Second Triage")
+	m.optIn(m.maya, second, true)
+	calls := len(m.llm.calls())
 	m.pollMail()
-	off := false
-	if _, err := m.svc.Update(m.ctx, m.admin, mailAgentName, UpdateInput{Enabled: &off}); err != nil {
-		t.Fatal(err)
-	}
-	m.pollMail() // the first is refused
-	box.Deliver(emailtest.Mail{From: "a@x.test", Subject: "HANDOFFMAIL", Date: ago(2 * time.Hour), Text: "x"})
-	m.behave()
-	m.pollMail()
-	if len(m.mailTasks(two)) != 1 || len(m.mailTasks(one)) != 0 {
-		t.Fatalf("tasks: %d on the second binding, %d on the refused first", len(m.mailTasks(two)), len(m.mailTasks(one)))
-	}
-	if mark := m.intake(m.maya).LastScannedAt; mark == nil {
-		t.Error("the working binding did not carry the watermark forward")
+	if n := len(m.llm.calls()) - calls; n != 0 || m.boxState(second, m.maya).LastUID != m.boxState(b, m.maya).LastUID {
+		t.Errorf("a second binding replayed mail: %d model calls, places %+v vs %+v", n, m.boxState(second, m.maya), m.boxState(b, m.maya))
 	}
 }
 

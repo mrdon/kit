@@ -146,13 +146,7 @@ export interface TasksMeta {
 }
 
 export interface EmailIntake {
-  enabled: boolean;
-  schedule: string;
-  extra_instructions: string;
-  last_scanned_at: string | null;
-  last_run_at: string | null;
   has_mailbox: boolean;
-  default_instructions: string;
   triggers: EmailTrigger[];
 }
 
@@ -164,10 +158,7 @@ export interface EmailTrigger {
 }
 
 export interface EmailIntakeBody {
-  enabled: boolean;
-  schedule: string;
-  extra_instructions: string;
-  triggers?: Record<string, boolean>;
+  triggers: Record<string, boolean>;
 }
 
 export interface TaskFilters {
@@ -373,8 +364,6 @@ export const coreApi = {
   emailIntake: () => apiGet<EmailIntake>('/email-intake'),
   setEmailIntake: (body: EmailIntakeBody) =>
     apiPut<EmailIntake>('/email-intake', body),
-  runEmailIntake: () =>
-    apiPost<{ status: string }>('/email-intake/run'),
 
   widgetTokens: () => apiGet<{ tokens: WidgetToken[] }>('/widget/tokens'),
   mintWidgetToken: (origin: string) =>

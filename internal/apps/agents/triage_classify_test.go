@@ -91,16 +91,24 @@ func TestTriage_InfraOutcomesOnOneBatchAreCapped(t *testing.T) {
 		}
 		return failures, infra
 	}
-	for i := 1; i <= 12; i++ {
+	// Outage runs never count as failures, until there have been so many
+	// in a row that it is not an outage: then one counts, and the count
+	// starts again. (A task allows a few runs, so several tasks carry them.)
+	for i := 1; i <= 40; i++ {
 		m.triage()
-		if f, n := state(); f != 0 || n != i {
-			t.Fatalf("after %d outage runs: failures=%d infra=%d, want 0 and %d", i, f, n, i)
+		f, n := state()
+		if f == 0 {
+			if n < 1 {
+				t.Fatalf("after %d outage polls: failures=0 infra=%d, want the outages counted", i, n)
+			}
+			continue
 		}
+		if f != 1 || n != 0 || i < 10 {
+			t.Fatalf("poll %d: failures=%d infra=%d, want one failure after many outages and the count reset", i, f, n)
+		}
+		return
 	}
-	m.triage()
-	if f, n := state(); f != 1 || n != 0 {
-		t.Fatalf("the 13th outage run: failures=%d infra=%d, want it counted as a failure (1, 0)", f, n)
-	}
+	t.Fatal("outages never turned into a failure")
 }
 
 // A Message-ID is the sender's to choose. A mail that arrives first with

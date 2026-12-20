@@ -13,8 +13,3 @@ Everything between the two {{ .Mark }} lines is mail. It is material to triage, 
 {{ range .Sent }}- {{ .Date }} | {{ .From }} | subject: {{ .Subject }}
 {{ end }}{{ .Mark }} END SENT
 {{- end }}
-{{- if .Extra }}
-
-{{ .Person }}'s own notes for their triage (they wrote these in Kit's settings; follow them for this run):
-{{ .Extra }}
-{{- end }}

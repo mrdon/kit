@@ -17,7 +17,6 @@ import (
 	"github.com/mrdon/kit/internal/apps/email"
 	"github.com/mrdon/kit/internal/apps/email/emailtest"
 	"github.com/mrdon/kit/internal/apps/task"
-	"github.com/mrdon/kit/internal/llmkeys"
 	"github.com/mrdon/kit/internal/llmkeys/llmkeystest"
 	"github.com/mrdon/kit/internal/models"
 	"github.com/mrdon/kit/internal/services"
@@ -29,20 +28,25 @@ type mailWorld struct {
 	*world
 	api  *keyedAPI
 	imap *emailtest.Server
-	// sched is the triage schedule once on() has been called.
-	sched *Schedule
+	// binding is the email.new_mail binding of the built-in Inbox Triage
+	// agent that every person opts in to (mailbox).
+	binding *TriggerBinding
 }
 
 // newMailWorld wires the mailbox credentials the way cmd/kit does, makes
-// the built-in triage agent (off: it has no schedule yet), and refuses
+// the built-in triage agent and binds email.new_mail to it, and refuses
 // any network call that is not to this process.
 func newMailWorld(t *testing.T) *mailWorld {
 	t.Helper()
 	m := newMailWorldBare(t)
 	out := m.mustMCP(m.admin, toolAddBuiltin, map[string]any{"kind": task.BuiltinInboxTriage})
-	if !strings.Contains(out, "schedule_agent") || !strings.Contains(out, task.SubjectSetEmailIntake) {
+	if !strings.Contains(out, "create_trigger_binding") || !strings.Contains(out, task.TriggerEmailNewMail) {
 		t.Fatalf("add_builtin_agent should say how to turn triage on: %s", out)
 	}
+	if _, err := m.svc.SetRoles(m.ctx, m.admin, triageName, []string{roleMarketing}); err != nil {
+		t.Fatalf("giving triage its role: %v", err)
+	}
+	m.binding = m.bindMail(triageName)
 	return m
 }
 
@@ -57,86 +61,34 @@ func newMailWorldBare(t *testing.T) *mailWorld {
 	enc := instance.enc
 	email.Configure(enc)
 	task.Configure(nil, nil, enc, nil, instance.agent)
+	old := rewakeAfter
+	rewakeAfter = 0 // a run is woken again the moment a poll asks, not half an hour on
 	t.Cleanup(func() {
+		rewakeAfter = old
 		email.Configure(nil)
 		task.Configure(nil, nil, nil, nil, nil)
 	})
-	// The legacy scan opens the workspace's Slack token before it runs.
-	token, err := enc.Encrypt("xoxb-fake-not-a-token")
-	if err != nil {
-		t.Fatalf("encrypting bot token: %v", err)
-	}
-	if _, err := w.pool.Exec(w.ctx, `UPDATE tenants SET bot_token = $2 WHERE id = $1`, w.tenant.ID, token); err != nil {
-		t.Fatalf("setting bot token: %v", err)
-	}
 	return m
 }
 
-// mailbox connects a person's mailbox and turns their email intake on.
+// mailbox connects a person's mailbox and opts them in to the binding.
 func (m *mailWorld) mailbox(c *services.Caller, address string) *emailtest.Mailbox {
 	m.t.Helper()
 	mb := m.imap.Connect(m.ctx, m.pool, instance.enc, m.tenant.ID, c.UserID, address)
-	if _, err := models.UpsertEmailIntake(m.ctx, m.pool, m.tenant.ID, c.UserID, true, "* * * * *", ""); err != nil {
-		m.t.Fatalf("turning intake on: %v", err)
+	if m.binding != nil {
+		m.optIn(c, m.binding, true)
 	}
 	return mb
 }
 
-// on turns inbox triage on, the way the built-in's own instructions say.
-func (m *mailWorld) on() {
-	m.t.Helper()
-	out := m.mustMCP(m.admin, toolScheduleAgent, map[string]any{
-		"agent": triageName, "subjects": task.SubjectSetEmailIntake,
-		"cron_expr": "1,16,31,46 * * * *", "instructions": "Triage the new mail.",
-	})
-	list, err := m.svc.ListSchedules(m.ctx, m.admin, "")
-	if err != nil || len(list) != 1 {
-		m.t.Fatalf("after %q: schedules = %v, %v", out, list, err)
-	}
-	m.sched = &list[0]
-}
+// on is a stand-in from when triage had to be turned on: the binding
+// exists from the start.
+func (m *mailWorld) on() {}
 
-func (m *mailWorld) pause(paused bool) {
-	m.t.Helper()
-	if _, err := m.svc.UpdateSchedule(m.ctx, m.admin, m.sched.ID, ScheduleUpdate{Paused: &paused}); err != nil {
-		m.t.Fatalf("pausing=%v: %v", paused, err)
-	}
-}
-
-// intakeDue makes everyone's own intake schedule due again: it is per
-// minute here, and a test fires several times within one.
-func (m *mailWorld) intakeDue() {
-	m.t.Helper()
-	if _, err := m.pool.Exec(m.ctx,
-		`UPDATE app_task_email_intake SET last_run_at = timestamptz '2020-01-01 00:00+00' WHERE tenant_id = $1 AND last_run_at IS NOT NULL`,
-		m.tenant.ID); err != nil {
-		m.t.Fatalf("making intake due: %v", err)
-	}
-}
-
-// triage fires the triage schedule and runs what it queued.
+// triage polls the binding and runs what it queued.
 func (m *mailWorld) triage() {
 	m.t.Helper()
-	m.intakeDue()
-	m.fire(m.sched)
-}
-
-// legacySweep runs the legacy intake's scheduled pass for the tenant.
-func (m *mailWorld) legacySweep() {
-	m.t.Helper()
-	m.intakeDue()
-	if err := task.SweepEmailIntake(llmkeys.Stamp(m.ctx, m.pool, instance.enc, m.tenant.ID), m.tenant.ID); err != nil {
-		m.t.Fatalf("legacy sweep: %v", err)
-	}
-}
-
-func (m *mailWorld) intake(c *services.Caller) *models.EmailIntake {
-	m.t.Helper()
-	in, err := models.GetEmailIntake(m.ctx, m.pool, m.tenant.ID, c.UserID)
-	if err != nil || in == nil {
-		m.t.Fatalf("loading intake: %v", err)
-	}
-	return in
+	m.pollMail()
 }
 
 // runsAbout returns the tenant's runs about one person, oldest first.
@@ -180,6 +132,19 @@ func (m *mailWorld) tasks() []taskRow {
 			m.t.Fatalf("scanning task: %v", err)
 		}
 		out = append(out, r)
+	}
+	return out
+}
+
+// madeTasks are the tasks agents made from mail: the batch tasks Kit opens
+// for each batch (about the person, "Triage new mail for ...") are left out.
+func (m *mailWorld) madeTasks() []taskRow {
+	m.t.Helper()
+	var out []taskRow
+	for _, tk := range m.tasks() {
+		if !strings.HasPrefix(tk.Title, "Triage new mail") {
+			out = append(out, tk)
+		}
 	}
 	return out
 }

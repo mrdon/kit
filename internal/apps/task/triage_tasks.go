@@ -26,8 +26,8 @@ var ErrSubjectHasNoRole = errors.New("the person has no single role to own the t
 
 // emailDedupKey is the key that makes one task per message. It names the
 // mailbox's owner, since a UID only means something within one mailbox,
-// and is the same on every path that can make a task from mail (the
-// legacy scan, a triage run, MCP), so they cannot duplicate each other.
+// and is the same on every path that can make a task from mail (a triage
+// run, MCP), so they cannot duplicate each other.
 func emailDedupKey(mailboxOwner uuid.UUID, uid uint32) string {
 	return fmt.Sprintf("email:%s:%d", mailboxOwner, uid)
 }
@@ -42,7 +42,7 @@ func isSubjectRun(c *services.Caller) bool {
 // task goes is not the agent's choice, and so not anything the material
 // it read can influence: the role is the one the person's own new tasks
 // default to (their primary role, or their only role, exactly as when
-// they create a task themselves or the legacy intake does for them), and
+// they create a task themselves), and
 // the task is assigned to them. in.RoleName and in.AssigneeUserID are
 // ignored. The task has no subject of its own: it is the person's task
 // now, not work for the agent.
@@ -105,9 +105,8 @@ func (s *TaskService) CreateForSubject(ctx context.Context, c *services.Caller, 
 
 // triageDedupKey is the key for a task made from a message of the batch
 // in flight; a UID from anywhere else is refused (errNotInBatch). It is
-// the key the built-in intake uses, so the two paths cannot both make a
-// task for one message, until the mail server has renumbered the
-// mailbox: from then on a bare UID may name two different messages, and
+// one key for every binding, so two cannot both make a task for one
+// message, until the mail server has renumbered the mailbox: from then on a bare UID may name two different messages, and
 // the key carries the numbering it belongs to.
 func (s *TaskService) triageDedupKey(ctx context.Context, k triageKey, batch *uuid.UUID, uid uint32) (string, error) {
 	subject := k.UserID
