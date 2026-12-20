@@ -29,16 +29,26 @@ type emailIntakeView struct {
 	LastRunAt           *time.Time `json:"last_run_at"`
 	HasMailbox          bool       `json:"has_mailbox"`
 	DefaultInstructions string     `json:"default_instructions"`
+	// Triggers are the agents that offer to triage this person's mail
+	// (email.new_mail bindings), with their own yes or no for each.
+	Triggers []intakeTrigger `json:"triggers"`
 }
 
 func (a *TaskApp) handleGetEmailIntake(w http.ResponseWriter, r *http.Request) {
 	caller := auth.CallerFromContext(r.Context())
 
 	view := emailIntakeView{
-		Schedule:            "0 7 * * *",
+		Schedule:            defaultIntakeSchedule,
 		HasMailbox:          a.callerHasMailbox(r, caller.TenantID, caller.UserID),
 		DefaultInstructions: defaultEmailIntakeInstructions(),
 	}
+
+	triggers, terr := a.intakeTriggers(r.Context(), caller.TenantID, caller.UserID)
+	if terr != nil {
+		taskErr(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	view.Triggers = triggers
 
 	row, err := models.GetEmailIntake(r.Context(), a.svc.pool, caller.TenantID, caller.UserID)
 	switch {
@@ -61,6 +71,9 @@ type emailIntakePutBody struct {
 	Enabled           bool   `json:"enabled"`
 	Schedule          string `json:"schedule"`
 	ExtraInstructions string `json:"extra_instructions"`
+	// Triggers maps a binding id to the person's opt-in for it. Bindings
+	// left out are not changed.
+	Triggers map[string]bool `json:"triggers"`
 }
 
 func (a *TaskApp) handlePutEmailIntake(w http.ResponseWriter, r *http.Request) {
@@ -79,12 +92,27 @@ func (a *TaskApp) handlePutEmailIntake(w http.ResponseWriter, r *http.Request) {
 
 	schedule := strings.TrimSpace(body.Schedule)
 	if schedule == "" {
-		schedule = "0 7 * * *"
+		schedule = defaultIntakeSchedule
 	}
 	// Validate the cron up front so a bad expression can't silently wedge the
 	// sweep (emailIntakeDue treats a parse error as not-due).
 	if _, err := models.NextCronRun(schedule, "UTC", time.Now()); err != nil {
 		taskErr(w, http.StatusBadRequest, "invalid schedule — use cron syntax like '0 7 * * *'")
+		return
+	}
+
+	for _, on := range body.Triggers {
+		if on && !a.callerHasMailbox(r, caller.TenantID, caller.UserID) {
+			taskErr(w, http.StatusBadRequest, "Connect an email integration before turning on mail triage.")
+			return
+		}
+	}
+	switch err := a.setIntakeTriggers(r.Context(), caller.TenantID, caller.UserID, body.Triggers); {
+	case errors.Is(err, errNoSuchTrigger):
+		taskErr(w, http.StatusBadRequest, "That mail triage is no longer available.")
+		return
+	case err != nil:
+		taskErr(w, http.StatusInternalServerError, "internal error")
 		return
 	}
 
@@ -95,7 +123,13 @@ func (a *TaskApp) handlePutEmailIntake(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	triggers, terr := a.intakeTriggers(r.Context(), caller.TenantID, caller.UserID)
+	if terr != nil {
+		taskErr(w, http.StatusInternalServerError, "internal error")
+		return
+	}
 	taskJSON(w, http.StatusOK, emailIntakeView{
+		Triggers:            triggers,
 		Enabled:             row.Enabled,
 		Schedule:            row.Schedule,
 		ExtraInstructions:   row.ExtraInstructions,

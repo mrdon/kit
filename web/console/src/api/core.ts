@@ -153,12 +153,21 @@ export interface EmailIntake {
   last_run_at: string | null;
   has_mailbox: boolean;
   default_instructions: string;
+  triggers: EmailTrigger[];
+}
+
+// An agent that offers to triage this person's mail, and their own yes/no.
+export interface EmailTrigger {
+  binding_id: string;
+  agent_name: string;
+  opted_in: boolean;
 }
 
 export interface EmailIntakeBody {
   enabled: boolean;
   schedule: string;
   extra_instructions: string;
+  triggers?: Record<string, boolean>;
 }
 
 export interface TaskFilters {

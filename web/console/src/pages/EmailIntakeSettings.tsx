@@ -14,6 +14,9 @@ export default function EmailIntakeSettings() {
   const [lastScan, setLastScan] = useState<string | null>(null);
   const [hasMailbox, setHasMailbox] = useState(true);
   const [defaultText, setDefaultText] = useState('');
+  const [triggers, setTriggers] = useState<
+    { binding_id: string; agent_name: string; opted_in: boolean }[]
+  >([]);
 
   const [err, setErr] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
@@ -31,6 +34,7 @@ export default function EmailIntakeSettings() {
         setLastScan(r.last_run_at);
         setHasMailbox(r.has_mailbox);
         setDefaultText(r.default_instructions);
+        setTriggers(r.triggers ?? []);
         setLoaded(true);
       })
       .catch((e) => setErr(e.message));
@@ -46,7 +50,11 @@ export default function EmailIntakeSettings() {
         enabled,
         schedule,
         extra_instructions: extra,
+        triggers: Object.fromEntries(
+          triggers.map((t) => [t.binding_id, t.opted_in]),
+        ),
       });
+      setTriggers(r.triggers ?? []);
       setLastScan(r.last_run_at);
       setSaved(true);
     } catch (e) {
@@ -112,6 +120,30 @@ export default function EmailIntakeSettings() {
           <span className="switch-track" aria-hidden="true" />
           <span>Scan my email for tasks</span>
         </label>
+
+        {triggers.map((t) => (
+          <label className="switch" key={t.binding_id}>
+            <input
+              type="checkbox"
+              checked={t.opted_in}
+              disabled={!hasMailbox && !t.opted_in}
+              onChange={(e) =>
+                setTriggers(
+                  triggers.map((x) =>
+                    x.binding_id === t.binding_id
+                      ? { ...x, opted_in: e.target.checked }
+                      : x,
+                  ),
+                )
+              }
+            />
+            <span className="switch-track" aria-hidden="true" />
+            <span>
+              Let {t.agent_name} triage my new mail (checked every 15 minutes;
+              replaces the scan below while on)
+            </span>
+          </label>
+        ))}
 
         <label className="field">
           <span>Schedule (cron)</span>
