@@ -177,7 +177,7 @@ Built by an agent (Fable) with subagents. Rules for whoever builds it:
   - `TaskService.Create` and `Update` when the assignee becomes an agent. The caller
     must be an admin or in one of the agent's roles, and the task's role must be one of
     the agent's roles.
-  - `TaskService.AddComment` (`internal/apps/task/service.go:554`) when someone in the
+  - `TaskService.AddComment` (`internal/apps/task/service.go`) when someone in the
     task's role comments on an agent's task.
   - Code-created tasks (app syncs, P5) use a `system` caller for the app and pass the
     same role check.
@@ -369,7 +369,7 @@ and quote an ambiguous date in their words.
   key never passes through chat), `anthropic_key_status` (masked), `clear_anthropic_key`
   (`PolicyGate`).
 - **Selection**: `anthropic.WithKey(ctx, …)`; `Client.CreateMessage`
-  (`internal/anthropic/client.go:242`) prefers the key on the ctx.
+  (`internal/anthropic/keys.go`) prefers the key on the ctx.
   `internal/llmkeys.Stamp(ctx, pool, enc, tenantID)` with a ~60 s cache, invalidated on
   upsert or delete. Stamp in `agent.Run`, `Scheduler.dispatchTask`, the MCP and console
   middleware, `HandleSlackEvent`, and the detached goroutines
@@ -405,6 +405,43 @@ and quote an ambiguous date in their words.
   works only in runs whose subject is that person. Tasks created in such a run go in
   the subject's role, assigned to them.
 
+As built (P5):
+
+- **Code triggers** are `task.Service().OpenForAgent` (`internal/apps/task/agent_trigger.go`):
+  the app passes its name, the agent, the role and a `DedupKey`; the task is created as
+  a `system` caller for that app, after the same checks a person's assignment gets (the
+  agent exists, is enabled, works in the role). It returns "skipped" with a reason, not
+  an error, when the agent can't take it. This is the only place a task's `on_behalf_of`
+  is set: `TaskService.Create` drops the field for every other caller, and no tool or
+  MCP argument reaches it (`TestSubject_NoToolSurfaceCanSetIt`).
+- **Schedules** are `jobs` rows of type `agent_cron` owned by the agent (migration 145
+  adds `agent_runs.schedule_job_id`). Tools on both surfaces: `schedule_agent`,
+  `update_agent_schedule` (change, pause, resume, delete), `list_agent_schedules`; the
+  existing `update_job` also gained `cron_expr`. A fire queues one `agent_runs` row
+  and one run-once job per subject (or one with no subject), each starting after a
+  random delay under three minutes. A fire is skipped for a subject whose last run from
+  that schedule is still live, and a subject set can have one schedule per tenant.
+- **`max_runs_per_task` does not apply to scheduled runs**: there is no task. What
+  bounds them is one live run per schedule and subject, the turn limit and the daily
+  budget. Over budget, a fire records one `skipped_budget` row per day and nothing else.
+- **Subject sets** are registered by apps through the leaf package
+  `internal/apps/agents/agenthooks` (`SubjectSet{Subjects, Prepare, Finished}`).
+  `Prepare` runs in code before any model call and can end the run there ("No new
+  mail.") or hand over a brief that is appended to the run's first message; `Finished`
+  is told whether the run completed. A run with a subject is `NoExternal`, its cards
+  go to the subject alone, and `get_agent_run` shows its transcript only to the
+  subject (admins get status, summary and cost).
+- **Personal integrations**: `email.MailboxOwner(caller)` is the one place the mailbox
+  tools resolve whose mailbox to open. A person gets their own; an agent gets its
+  run's subject's, and with no subject the tools are not offered and refuse if called.
+  No tool takes a user argument.
+- **Built-in agents** are registered the same way (`agenthooks.RegisterBuiltin`) and
+  made by the admin tool `add_builtin_agent` (create, roles, grants in one step; undone
+  if a step fails). Charters live in each app's `prompts/system_charter_*.tmpl`.
+- Scheduled runs use their own prompt templates (`system_agent_cron.tmpl`,
+  `user_agent_cron.tmpl`), so hooks added to the task-run prompt (workspaces, kept
+  files) do not reach them yet.
+
 Most scheduled work stays as code: the Square menu check, the Square, shifts, events
 and calendar syncs, shift notices, task categorize and resolutions, maintenance.
 Mechanical work in code, agents for judgement.
@@ -417,25 +454,41 @@ assigned to the Copywriter. Tools: `get_event`, the poster tools, `create_decisi
 `finish_task_run`. Memory: channel voice (agent), "never post prices" (role). Output:
 a draft on a decision card; approving marks the item done.
 
+As built (P5): off by default. `events_promo_copywriter` (admin, both surfaces) names
+the agent and the role whose people approve (`app_event_promo_copywriter`, migration
+146); `off: true` removes the setting and the promo list behaves as before. A scheduled
+task (`events.promo_drafts`, twice an hour, only for tenants with the setting) opens at
+most ten tasks a pass through `OpenForAgent`. The dedup key is
+`promo:<event>:<channel>:<step>`, and a cadence step adds the time it was last done so
+each recurrence gets its own draft. `app_event_promo_drafts` links the task to the promo
+item. An agent's card cannot carry a tool on an option and only gate cards resume a run,
+so the options on a draft card for a linked task are fixed in code (`Approve and mark
+done`, `Decline (leave it due)`, via `agenthooks.OnDraftOptions`; the model's own
+options are replaced), and the answer is handled in code by the events app
+(`agenthooks.OnDraftAnswered` → `MarkPromo` as the person who approved). No model call
+happens on an answer. Default grants: `get_event`, `list_events`, `list_posters`,
+`get_poster`, `create_decision`; the poster tools that change a poster are left for an
+admin to grant. Model: `anthropic:sonnet`. Un-marking a done cadence item does not
+reopen a draft for that recurrence.
+
 ### Inbox triage (rewrite of email intake, second)
 
 Email intake (`internal/apps/task/email_intake.go`) is already an agent loop run as the
 mailbox owner with all their tools, for up to 25 users in one job. As an agent:
 
 - **Trigger**: cron with fan-out per subject, one batch of new mail per run.
-- **Code first**: dedupe by Message-ID across the tenant (replaces
-  `email:<user>:<uid>`, `internal/apps/task/agent.go:81`); strip hidden text (HTML
+- **Code first**: dedupe by Message-ID across the tenant (as built: alongside
+  `email:<user>:<uid>`, which stays the task dedup key); strip hidden text (HTML
   comments, zero-width characters) before the model sees mail; fix the watermark
-  (today more than 40 new emails between scans drops the older ones,
-  `internal/apps/email/client.go:118`). The intake bug is fixed here, not before.
+  (the legacy scan keeps only the newest 40 since its watermark, `email.SearchSince`).
+  The intake bug is fixed here, not before.
 - **Tools** (Haiku): `search_emails`, `read_email`, `read_attachment`,
   `find_similar_tasks` (replaces the 500-task `list_tasks` dump), `create_task`,
   `create_briefing`, the memory tools, `finish_task_run`. Nothing external, so it never
   asks.
 - **Memory**: agent + user for ignore rules and "this bill is on autopay"; agent for
   general heuristics.
-- **Teach it**: cancelling a task with a reason (`TaskService.Cancel`,
-  `internal/apps/task/service.go:376`, needs a reason field) offers "ignore similar
+- **Teach it**: cancelling a task with a reason (`TaskService.Cancel`) offers "ignore similar
   ones?", saved to the subject's agent + user memory. MCP `create_task` also needs
   `source_email_uid` (a parity gap today).
 
@@ -473,6 +526,59 @@ mailbox owner with all their tools, for up to 25 users in one job. As an agent:
 - Batch API for cron runs; card reminders before expiry.
 - Merging people's memories and rules into the agent memory model.
 
+As built (P5), and where it differs from the list above:
+
+- **The legacy intake is not replaced.** It runs exactly as before for every tenant
+  without an active triage schedule. Triage is on for a tenant when an `agent_cron` job
+  with `subjects = email_intake` is active and its agent is enabled and not deleted
+  (`task.TriageOn`); the legacy sweep and its "run now" button check that first and do
+  nothing while it holds (an error reading it counts as on). Pausing or deleting the
+  schedule, or disabling the agent, hands the mailboxes back. The watermark fix and
+  Message-ID dedupe are in the new path only.
+- **Turning on**: `add_builtin_agent kind=inbox_triage`, then `schedule_agent
+  agent="Inbox Triage" subjects="email_intake"`. The subject set is the people with
+  intake enabled whose own intake schedule is due, 25 a fire.
+- **Position** is by UID, per mailbox (`app_task_triage_mailboxes`, migration 147). On
+  first enable, and whenever the legacy watermark has moved since triage last set it
+  (legacy ran while triage was off), the position is placed just before the first
+  message newer than the legacy watermark; a mailbox legacy never scanned starts at its
+  end. So neither direction replays. Each completed run advances the legacy
+  `last_scanned_at` too. A changed UIDVALIDITY re-places at the end of the mailbox.
+  A legacy scan still holding its claim when triage is switched on is waited out.
+- **A run** takes up to 40 messages after the position, oldest first, and says so when
+  more are waiting. The position moves only when the run completes; a batch whose run
+  fails three times is passed over and logged, so one bad batch cannot stall a mailbox.
+- **Dedupe**: `app_task_triage_mail` has one row per message read, unique on
+  `(tenant_id, message_id)`; a message another mailbox (or an earlier UID) already
+  claimed is left out of the batch, and the brief says how many were. The task dedup
+  key stays `email:<user>:<uid>`, shared with the legacy path, so the two never make
+  two tasks for one message across a switch.
+- **Untrusted mail**: for an agent, mail is reduced to what a reader would see
+  (`internal/apps/email/visible.go`: comments, non-displayed elements, zero-size,
+  transparent, same-colour and off-screen text, simple `<style>` rules, format and
+  control characters), headers are cut to one line, the body is capped at 12,000
+  characters and each tool result is marked as data. The batch is fenced in the run's
+  first message with a marker that is random per run. The standing-instruction
+  guidance is only ever rendered for a person's own chat, never in an agent run. The
+  model cannot choose a role, assignee, subject or recipient: `create_task` in a
+  subject run ignores `role_scope` and `assignee`, and briefings go to the subject.
+  People reading their own mail see it unchanged.
+- **Which role**: the subject's primary role; with none set, their only role; someone
+  in several with no primary gets no task and the run is told why. This is what the
+  legacy intake does.
+- **Tools**: `find_similar_tasks` (full-text over open and closed tasks the caller may
+  see; in a subject run, the subject's roles) and `cancel_task` (`reason`,
+  `ignore_similar`) on both surfaces; `TaskService.Cancel` takes a reason and records
+  it; MCP `create_task` takes `source_email_uid`. `read_attachment` reads Kit
+  attachments, not attachments inside a message.
+- **Teaching**: `cancel_task` with a reason, by the mailbox's owner, on a task a triage
+  run made, offers to ignore similar mail; a second call with `ignore_similar: true`
+  saves a `feedback` memory in the `agent_user` scope for that agent, written as the
+  person. It then shows in full under Standing Instructions in that agent's runs about
+  that person only. Whether the next similar message is skipped is the model following
+  that instruction; code does not filter mail by rule. Cancelling through `update_task`
+  or the swipe card does not offer it.
+
 ## Tests
 
 - Tenant isolation on every new table and column.
@@ -492,6 +598,9 @@ mailbox owner with all their tools, for up to 25 users in one job. As an agent:
   others; a user lists and edits their own; agents can't write tenant scope.
 - Subject: personal integrations only in that subject's runs; cron fan-out gives one
   run per subject.
+  (`internal/apps/agents/cron_test.go`, `trigger_test.go`, `triage_test.go`,
+  `triage_switch_test.go`, `copywriter_test.go`, with the fake IMAP host in
+  `internal/apps/email/emailtest`.)
 - Anthropic 429 retry (`httptest`); key validator; ctx key overrides global; `Stamp`
   cache invalidation.
 - Pruner keeps waiting runs.

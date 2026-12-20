@@ -104,7 +104,7 @@ Kit tracks tasks for your team. Create them from conversation or explicitly:
 > "Create a todo to restock the paper towels, assign it to me."
 > "What tasks are overdue?"
 
-Tasks support priorities, due dates, role scoping, and an activity log. Use `list_tasks` to see open items or `complete_task` to mark one done. Use `snooze_task` (with `days` = any value 1–365; common picks are 1, 3, 7, 14, 30) to hide a todo from your swipe feed temporarily while keeping it active — worth doing for something urgent you've consciously deferred, since the feed shows urgent tasks only (see "Decisions and briefings"). To delete, set `status` to `cancelled` via `update_task` — it's a soft delete, recoverable by an admin via the DB if done accidentally.
+Tasks support priorities, due dates, role scoping, and an activity log. Use `list_tasks` to see open items or `complete_task` to mark one done. Use `snooze_task` (with `days` = any value 1–365; common picks are 1, 3, 7, 14, 30) to hide a todo from your swipe feed temporarily while keeping it active — worth doing for something urgent you've consciously deferred, since the feed shows urgent tasks only (see "Decisions and briefings"). To delete, use `cancel_task` (optionally with a `reason`, which is recorded on the task) or set `status` to `cancelled` via `update_task` — it's a soft delete, recoverable by an admin via the DB if done accidentally. `find_similar_tasks` searches open and closed tasks for ones like a piece of text, which is the quick way to check whether something is already tracked.
 
 ## Agents
 
@@ -117,6 +117,15 @@ You can give work to any agent that shares a role with you (admins can use all o
 - **Reply in the thread** when the agent is waiting on you (⚠️): your reply is added to the task as a comment, gets a 📥 so you can see it landed, and the agent picks it up. While it is still working on several things at once, a plain reply is not passed on; mention Kit instead.
 - An agent only posts in a Slack thread it was asked in. An admin can also give it a **home channel** (`update_agent` `home_channel`) for work that did not start in Slack; without one it reports on the task only.
 - **Anywhere else** (the web console, MCP), assign a task to the agent, or use `handoff`. `list_agents` shows who you can hand work to.
+
+**Schedules.** An admin can put an agent on a schedule (`schedule_agent` with a cron expression and what to do each time; `list_agent_schedules`; `update_agent_schedule` to change, pause, resume or delete one). A scheduled run starts within a few minutes of its time, a time missed while Kit was down is not made up, and its summary is kept on the run (`list_agent_runs`). A schedule can run once per person in a group (`subjects`): each of those runs is about one person and can use only that person's mailbox and what the agent remembers about them.
+
+**Built-in agents.** Two come ready-made, both off until an admin turns them on. `add_builtin_agent` creates one with its charter and tools in one step (`kind: copywriter` or `kind: inbox_triage`; leave `kind` out to list them).
+
+- **Copywriter** drafts the copy for each item on the events promo list as it comes due. Turn it on with `events_promo_copywriter` (`agent`, and the `role` whose people approve drafts). Each draft arrives as a card: **Approve and mark done** marks the promo item done, **Decline** leaves it due. It posts nothing itself. `off: true` turns it off and the promo list works as before.
+- **Inbox Triage** does email intake as an agent: one run per person with intake on, turning mail that needs action into tasks in that person's primary role, assigned to them. Turn it on with `schedule_agent` (`agent: Inbox Triage`, `subjects: email_intake`, `cron_expr: 6,21,36,51 * * * *`, `instructions: Triage the new mail.`). While it is on, the original intake leaves the workspace's mailboxes to it; pause or delete the schedule (or disable the agent) and the original intake takes over again. Either way nothing is read twice or replayed. It cannot send or post anything. To teach it, cancel a task it made with a reason ("cancel that, I never read these"): Kit asks whether to ignore similar mail, and if you say yes the agent follows that for your mail only. An admin sees that a run happened, its summary and cost, but only you can open the full record of a run about your mail.
+
+**Limits.** Each agent has a turn limit per run (default 20), a number of tries per task (default 5) and a daily budget (default $5, an estimate), all set with `update_agent`. Over budget, new runs wait until the next day. `docs/agents.md` in the Kit repository has the full guide.
 
 ## Your own Anthropic key
 
