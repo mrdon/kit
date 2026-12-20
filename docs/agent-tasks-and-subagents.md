@@ -286,8 +286,13 @@ only the draft. There is no `review_with_skill` tool.
 `save_to: "raw/square-2027-01.json"`. With it, the result goes straight into
 the workspace and the tool returns only a short summary (size, row count,
 columns). Raw data then never passes through a model, which fixes the
-QuickBooks P&L overflow. It is refused outside sandbox runs. QuickBooks waits
-on the credentials question (section 9).
+QuickBooks P&L overflow. It is refused outside sandbox runs, and on MCP (the
+argument is in the shared schema; the MCP handler answers with a clear
+error). Paths are workspace-relative scratch paths: not under `keep/` (copy
+there with bash), and a result over the 25 MB one-file cap is refused, not
+cut. Built so far: the shared helper `tools.SaveResult` and
+`square_list_shifts`, the only Square read tool; Kit has no agent-facing
+Drive read tool. QuickBooks waits on the credentials question (section 9).
 
 ## 6. Agents for Gravity / Third Space (from `../automation`)
 

@@ -54,6 +54,7 @@ var instance *AgentsApp
 func init() {
 	instance = &AgentsApp{}
 	apps.Register(instance)
+	tools.SetWorkspaceSaver(instance.saveToWorkspace)
 }
 
 // Configure hands the app what a run needs: the agent loop, the encryptor

@@ -224,3 +224,7 @@ func TestSubagent_SharesTheSandboxAndTheSubjectLimitsAndHidesItsTranscript_Fake(
 func TestSubagent_ResumedParentRunsTheSubagentAgainFromScratch_Fake(t *testing.T) {
 	agents.ScenarioSubagentResume(t, fake)
 }
+
+func TestSaveTo_ReadToolResultGoesToTheWorkspaceNotTheModel_Fake(t *testing.T) {
+	agents.ScenarioSaveTo(t, fake)
+}

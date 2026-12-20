@@ -17,9 +17,11 @@ var squareTools = []services.ToolMeta{
 		Name:        "square_list_shifts",
 		Description: "List published Square scheduled shifts in a date range (read-only). Verifies the Square connection and shows who is scheduled when. Dates are YYYY-MM-DD in your timezone; defaults to the next 14 days.",
 		AdminOnly:   true,
+		Effect:      services.EffectRead,
 		Schema: services.Props(map[string]any{
-			"start": services.Field("string", "Start date (YYYY-MM-DD), inclusive. Defaults to today."),
-			"end":   services.Field("string", "End date (YYYY-MM-DD), exclusive. Defaults to 14 days after start."),
+			"start":            services.Field("string", "Start date (YYYY-MM-DD), inclusive. Defaults to today."),
+			"end":              services.Field("string", "End date (YYYY-MM-DD), exclusive. Defaults to 14 days after start."),
+			services.SaveToArg: services.SaveToField(),
 		}),
 	},
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/mrdon/kit/internal/services"
 	"github.com/mrdon/kit/internal/tools"
 )
 
@@ -34,8 +35,9 @@ func squareAgentHandler(name string, a *App) tools.HandlerFunc {
 func handleListShifts(a *App) tools.HandlerFunc {
 	return func(ec *tools.ExecContext, input json.RawMessage) (string, error) {
 		var inp struct {
-			Start string `json:"start"`
-			End   string `json:"end"`
+			Start  string `json:"start"`
+			End    string `json:"end"`
+			SaveTo string `json:"save_to"`
 		}
 		if err := json.Unmarshal(input, &inp); err != nil {
 			return "", fmt.Errorf("parsing input: %w", err)
@@ -55,6 +57,19 @@ func handleListShifts(a *App) tools.HandlerFunc {
 			}
 			return "Error: " + err.Error(), nil
 		}
+		if inp.SaveTo != "" {
+			return saveShifts(ec, inp.SaveTo, shifts)
+		}
 		return formatShifts(shifts), nil
 	}
+}
+
+// saveShifts writes the shifts, as JSON, into the run's workspace and
+// returns the summary in place of the list.
+func saveShifts(ec *tools.ExecContext, path string, shifts []EnrichedShift) (string, error) {
+	data, err := json.MarshalIndent(shifts, "", "  ")
+	if err != nil {
+		return "", fmt.Errorf("encoding shifts: %w", err)
+	}
+	return tools.SaveResult(ec, path, data, services.SaveFormatJSON)
 }

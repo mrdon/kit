@@ -107,6 +107,8 @@ Tools, in Slack and over MCP: `list_kept_files`, `get_kept_file`, `put_kept_file
 
 ## Library scripts
 
+An agent's read tools (today `square_list_shifts`) take an optional `save_to` path such as `raw/shifts.json`. With it the full result goes straight into the agent's sandbox and the tool answers with just a summary (size, rows, columns), so a big report never has to pass through the model. It only works inside an agent run, not over MCP, and not under `keep/`.
+
 A **library script** is a small Python program your team saves once and runs whenever it is needed, on your own sandbox runner: summarise a spreadsheet, check a list, build a weekly report. A script says what arguments it takes and which kept files it reads. Running one costs no AI usage.
 
 Tools, in Slack and over MCP: `save_script`, `list_scripts`, `run_script`, `approve_script`. Saving always makes a **draft**; nothing runs until a person approves it. `approve_script` puts a card in the stack showing who asked, who will be able to run the script, what it reads, the change since the last approved version, the whole script, and the output of a test run. Nothing on that card is ever cut short, and the script that runs afterwards is exactly what it showed. Editing an approved script makes a new draft, and the approved one keeps running until the draft is approved. `save_script` with `retire: true` stops a script and pauses its schedules.

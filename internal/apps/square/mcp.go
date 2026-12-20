@@ -35,6 +35,9 @@ func squareMCPHandler(name string, a *App) mcpserver.ToolHandlerFunc {
 
 func mcpListShifts(a *App) mcpserver.ToolHandlerFunc {
 	return mcpauth.WithCaller(func(ctx context.Context, req mcp.CallToolRequest, caller *services.Caller) (*mcp.CallToolResult, error) {
+		if req.GetString(services.SaveToArg, "") != "" {
+			return mcp.NewToolResultError(services.ErrSaveToMCP.Error()), nil
+		}
 		start, end, err := resolveRange(caller.Timezone, req.GetString("start", ""), req.GetString("end", ""))
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
