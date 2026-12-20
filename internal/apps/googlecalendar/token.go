@@ -74,7 +74,7 @@ func parseRSAPrivateKey(pemStr string) (*rsa.PrivateKey, error) {
 // mintAccessToken performs the JWT-bearer grant: sign a short-lived JWT
 // asserting the service account identity + scope, then exchange it for an
 // OAuth access token. Returns the token and its expiry.
-func mintAccessToken(ctx context.Context, key *serviceAccountKey) (token string, expiry time.Time, err error) {
+func mintAccessToken(ctx context.Context, key *serviceAccountKey, scope string) (token string, expiry time.Time, err error) {
 	rsaKey, err := parseRSAPrivateKey(key.PrivateKey)
 	if err != nil {
 		return "", time.Time{}, err
@@ -82,7 +82,7 @@ func mintAccessToken(ctx context.Context, key *serviceAccountKey) (token string,
 	now := time.Now()
 	claims := jwt.MapClaims{
 		"iss":   key.ClientEmail,
-		"scope": calendarScope,
+		"scope": scope,
 		"aud":   key.TokenURI,
 		"iat":   now.Add(-30 * time.Second).Unix(),
 		"exp":   now.Add(time.Hour).Unix(),

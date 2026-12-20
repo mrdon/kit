@@ -81,11 +81,12 @@ func typeSpec() integrations.TypeSpec {
 		Provider:    Provider,
 		AuthType:    AuthType,
 		DisplayName: "Google Calendar",
-		Description: "Write events into an existing team calendar via a Google service account. Create a service account, download its JSON key, then share the calendar with the service account's email as a writer.",
+		Description: "Write events into an existing team calendar, and read or replace files in shared Drive folders, via a Google service account. Create a service account, download its JSON key, then share the calendar with the service account's email as a writer.",
 		Scope:       integrations.ScopeTenant,
 		Fields: []integrations.FieldSpec{
 			{Name: "service_account_json", Label: "Service account JSON key", InputType: "textarea", Target: integrations.TargetPrimaryToken, Required: true, Help: "The full JSON key file for the Google service account."},
 			{Name: "calendar_id", Label: "Target calendar ID", InputType: "text", Target: integrations.TargetConfig, Required: true, Help: "The calendar to write into (e.g. the email-like id from the calendar's settings, or 'primary')."},
+			{Name: "drive_root_folder_id", Label: "Drive root folder ID (optional)", InputType: "text", Target: integrations.TargetConfig, Required: false, Help: "Optional. A Drive folder shared with the service account; agents can then list it and name folders by path under it. Drive access needs the Drive API enabled in the service account's Google Cloud project, and each folder or file shared with the service account's email (Editor to let an agent replace files)."},
 		},
 	}
 }

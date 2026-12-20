@@ -45,3 +45,30 @@ func SaveResult(ec *ExecContext, path string, data []byte, format string) (strin
 	}
 	return services.SaveSummary(written, data, format), nil
 }
+
+// WorkspaceReader reads a file from the sandbox workspace of the agent run
+// the call belongs to, refusing one over max bytes. The agents app installs
+// it, as it does the saver.
+type WorkspaceReader func(ec *ExecContext, path string, max int) ([]byte, error)
+
+var workspaceReader atomic.Pointer[WorkspaceReader]
+
+// SetWorkspaceReader installs the reader. Nil removes it.
+func SetWorkspaceReader(fn WorkspaceReader) {
+	if fn == nil {
+		workspaceReader.Store(nil)
+		return
+	}
+	workspaceReader.Store(&fn)
+}
+
+// ReadWorkspaceFile is the other half of save_to: a tool that acts on a
+// file the run built (an upload) reads it here. Outside a sandbox run it
+// fails and reads nothing.
+func ReadWorkspaceFile(ec *ExecContext, path string, max int) ([]byte, error) {
+	read := workspaceReader.Load()
+	if read == nil {
+		return nil, errors.New("reading a workspace file needs a sandbox run, and none is available here")
+	}
+	return (*read)(ec, path, max)
+}

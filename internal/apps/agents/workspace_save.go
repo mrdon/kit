@@ -77,3 +77,45 @@ func (a *AgentsApp) saveToWorkspace(ec *tools.ExecContext, raw string, data []by
 	}
 	return p, nil
 }
+
+// readWorkspaceFile is the tools.WorkspaceReader of agent runs: a tool that
+// acts on a file the run built (a gated upload) reads it here. The path is
+// relative to the workspace and may be anywhere in it, keep/ included.
+func (a *AgentsApp) readWorkspaceFile(ec *tools.ExecContext, raw string, max int) ([]byte, error) {
+	if a.svc == nil {
+		return nil, errors.New("reading a workspace file needs a sandbox run, and none is available here")
+	}
+	w, err := a.svc.workspaceFor(ec)
+	if err != nil {
+		return nil, errors.New("this only works inside an agent's run, which has a sandbox workspace to read from")
+	}
+	if strings.HasPrefix(strings.TrimSpace(raw), "/") {
+		return nil, fmt.Errorf("%q: use a path relative to the workspace, like raw/report.pdf", raw)
+	}
+	p, err := cleanWorkspacePath(raw)
+	if err != nil {
+		return nil, err
+	}
+	if p == "." || strings.HasSuffix(raw, "/") {
+		return nil, fmt.Errorf("%q must name a file", raw)
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	sess, err := a.svc.openSession(ec.Ctx, w)
+	if err != nil {
+		return nil, err
+	}
+	data, err := sess.ReadFile(ec.Ctx, p)
+	if err != nil {
+		if errors.Is(err, ErrSandboxLost) {
+			a.svc.work.lose(ec.Ctx, w)
+			return nil, errors.New("the sandbox was lost (its runner disconnected): try the call again")
+		}
+		return nil, fmt.Errorf("could not read %s from the workspace (does it exist?): %w", p, err)
+	}
+	if len(data) > max {
+		return nil, fmt.Errorf("%s is %s, over the %s cap: nothing was read",
+			p, services.FormatBytes(int64(len(data))), services.FormatBytes(int64(max)))
+	}
+	return data, nil
+}

@@ -58,6 +58,19 @@ func (a *App) LoadClientOnly(ctx context.Context, tenantID uuid.UUID) (*Client, 
 // service-account key, and wire the token-mint hook. It deliberately does not
 // look at calendar_id — that is the caller's concern.
 func (a *App) loadClient(ctx context.Context, tenantID uuid.UUID) (*Client, *models.Integration, error) {
+	key, integ, err := a.loadKey(ctx, tenantID)
+	if err != nil {
+		return nil, nil, err
+	}
+	c := &Client{mint: func(ctx context.Context) (string, time.Time, error) {
+		return mintAccessToken(ctx, key, calendarScope)
+	}}
+	return c, integ, nil
+}
+
+// loadKey fetches the tenant's integration row and decrypts its
+// service-account key.
+func (a *App) loadKey(ctx context.Context, tenantID uuid.UUID) (*serviceAccountKey, *models.Integration, error) {
 	if a.enc == nil {
 		return nil, nil, ErrNotReady
 	}
@@ -84,11 +97,7 @@ func (a *App) loadClient(ctx context.Context, tenantID uuid.UUID) (*Client, *mod
 	if err != nil {
 		return nil, nil, err
 	}
-
-	c := &Client{mint: func(ctx context.Context) (string, time.Time, error) {
-		return mintAccessToken(ctx, key)
-	}}
-	return c, integ, nil
+	return key, integ, nil
 }
 
 // CheckWriteAccess verifies the service account can write to the configured

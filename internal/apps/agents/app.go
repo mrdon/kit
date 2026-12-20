@@ -55,6 +55,7 @@ func init() {
 	instance = &AgentsApp{}
 	apps.Register(instance)
 	tools.SetWorkspaceSaver(instance.saveToWorkspace)
+	tools.SetWorkspaceReader(instance.readWorkspaceFile)
 }
 
 // Configure hands the app what a run needs: the agent loop, the encryptor

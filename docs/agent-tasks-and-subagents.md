@@ -291,8 +291,8 @@ argument is in the shared schema; the MCP handler answers with a clear
 error). Paths are workspace-relative scratch paths: not under `keep/` (copy
 there with bash), and a result over the 25 MB one-file cap is refused, not
 cut. Built so far: the shared helper `tools.SaveResult` and
-`square_list_shifts`, the only Square read tool; Kit has no agent-facing
-Drive read tool. QuickBooks waits on the credentials question (section 9).
+`square_list_shifts`, `square_sales_report` and `drive_download`.
+QuickBooks waits on the credentials question (section 9).
 
 ## 6. Agents for Gravity / Third Space (from `../automation`)
 
@@ -372,7 +372,22 @@ push. Prompts go in `prompts/*.tmpl`.
 - Is there a gated send-email tool for agents? If not, Downtown Dialog's last
   step is manual.
 - Graphic and PDF rendering on the runner (Chrome and fonts in the sandbox image).
-- Agent tools for Drive: download, replace in place, save to a folder (writes gated).
+- ~~Agent tools for Drive: download, replace in place~~ Built: `drive_list`,
+  `drive_download` and `drive_replace` (`internal/apps/googledrive`). They use
+  the workspace's Google service account (the `google_calendar` integration;
+  a service account has no consent screen, so no re-consent): the Drive scope
+  is requested per call, `drive.readonly` for list and download and `drive`
+  only for replace, and the admin shares folders with the account's email,
+  as Editor where an agent may replace. Admin-only for people, granted to an
+  agent with `grant_agent_tool`. `drive_download` needs `save_to` (Sheets
+  export to xlsx or csv, Docs to pdf or docx, 25 MB cap) and, like
+  `drive_replace`, is refused on MCP; `drive_list` works there. `drive_replace`
+  is gated and `external`: its card shows the file's name, folder, current
+  modified time and the new size, the approved bytes are staged when the card
+  is filed (`app_drive_replace_stages`), and the upload refuses a file that
+  changed in Drive since. Still open: saving a new file into a folder (only
+  replace-in-place exists) and an optional Drive root in the Google
+  integration form (`drive_root_folder_id`) for path-named folders.
 - ~~Can Kit's Square app reach the reporting API from the server?~~ Yes: the
   Square app's `LoadReport` already calls `/reporting/v1/load` with the
   workspace's token (the `squaresales` sync uses it). The `square_sales_report`
