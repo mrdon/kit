@@ -459,8 +459,8 @@ assigned to the Copywriter. Tools: `get_event`, the poster tools, `create_decisi
 `finish_task_run`. Memory: channel voice (agent), "never post prices" (role). Output:
 a draft on a decision card; approving marks the item done.
 
-As built (P5, since replaced): off by default. It was set with `events_promo_copywriter`
-(`app_event_promo_copywriter`); that tool and its scheduled task are gone, and a binding
+As built (P5, since replaced): off by default. It was set with `events_promo_copywriter`;
+that tool and its scheduled task are gone, and a binding
 of the `events.promo_due` trigger (`docs/agent-tasks-and-subagents.md`) names the agent
 and the role now. A poll of that kind (twice an hour) opens at
 most ten tasks a pass through `OpenForAgent`. The dedup key is

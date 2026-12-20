@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // JobTypeTriggerSchedule is the jobs row behind a binding of the
@@ -21,6 +22,38 @@ const JobTypeTriggerSchedule JobType = "trigger_schedule"
 // TriggerScheduleConfig is the config of a trigger_schedule job.
 type TriggerScheduleConfig struct {
 	BindingID uuid.UUID `json:"binding_id"`
+	// ResumeAt is the scheduled instant a firing failed or was refused
+	// at: the next run starts from it, so the period is not lost.
+	ResumeAt *time.Time `json:"resume_at,omitempty"`
+}
+
+// TriggerScheduleConfigOf reads a trigger_schedule job's config.
+func (j Job) TriggerScheduleConfigOf() (TriggerScheduleConfig, error) {
+	var cfg TriggerScheduleConfig
+	if err := json.Unmarshal(j.Config, &cfg); err != nil || cfg.BindingID == uuid.Nil {
+		return cfg, errors.New("the job does not name its binding")
+	}
+	return cfg, nil
+}
+
+// SetTriggerScheduleResume records (or, with nil, clears) the instant a
+// schedule job resumes from.
+func SetTriggerScheduleResume(ctx context.Context, q interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}, tenantID, jobID uuid.UUID, at *time.Time) error {
+	var text *string
+	if at != nil {
+		s := at.UTC().Format(time.RFC3339Nano)
+		text = &s
+	}
+	_, err := q.Exec(ctx, `
+		UPDATE jobs SET config = CASE WHEN $3::text IS NULL THEN config - 'resume_at'
+			ELSE jsonb_set(config, '{resume_at}', to_jsonb($3::text)) END
+		WHERE tenant_id = $1 AND id = $2 AND job_type = $4`, tenantID, jobID, text, JobTypeTriggerSchedule)
+	if err != nil {
+		return fmt.Errorf("recording where a schedule resumes: %w", err)
+	}
+	return nil
 }
 
 // TriggerScheduleBinding reads the binding a trigger_schedule job fires.

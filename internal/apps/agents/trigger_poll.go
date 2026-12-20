@@ -80,6 +80,13 @@ func (s *AgentService) fireBinding(ctx context.Context, kind agenthooks.TriggerK
 	return s.runBinding(ctx, kind, b, kind.Fire, at)
 }
 
+// refusedError is a firing turned away: the binding's agent cannot take
+// the work now. A schedule keeps the instant and tries again; a poll just
+// looks again at its next tick.
+type refusedError struct{ why string }
+
+func (e *refusedError) Error() string { return e.why }
+
 func (s *AgentService) runBinding(ctx context.Context, kind agenthooks.TriggerKind, b *TriggerBinding, run func(context.Context, agenthooks.PollInput) error, at time.Time) error {
 	why, err := s.bindingRefusal(ctx, b, kind)
 	if err != nil {
@@ -87,7 +94,13 @@ func (s *AgentService) runBinding(ctx context.Context, kind agenthooks.TriggerKi
 	}
 	if why != "" {
 		slog.Info("trigger binding refused", "binding_id", b.ID, "kind", b.Kind, "tenant_id", b.TenantID, "why", why)
-		return markPolled(ctx, s.pool, b.TenantID, b.ID, bindingRefused, why)
+		if err := markPolled(ctx, s.pool, b.TenantID, b.ID, bindingRefused, why); err != nil {
+			return err
+		}
+		if !at.IsZero() {
+			return &refusedError{why: why}
+		}
+		return nil
 	}
 	var people []uuid.UUID
 	if kind.Personal {

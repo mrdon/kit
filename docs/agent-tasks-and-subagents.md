@@ -159,9 +159,8 @@ was last done, as before; the binding namespace is added by the trigger code).
 At most ten per poll. Drafting is unchanged: same task text, same card, and
 approving it marks the item done in code. It replaces the `events_promo_copywriter`
 tool, the `events.promo_drafts` scheduled task and the setting that chose the
-agent: the binding decides now. Migration 148 turns an existing setting into a
-binding, and an item that already has a task under the old bare key is not
-asked for again. `app_event_promo_copywriter` stays, unused.
+agent: the binding decides now. A workspace has one binding of this kind (the
+kind's `SingleBinding` trait), so promos are never drafted twice.
 
 **`schedule`** (`agents/schedkind`, wired by the agents app). Not polled: each
 binding is a `jobs` row of job type `trigger_schedule` (function lane, no model
@@ -169,16 +168,22 @@ call), made, rescheduled and paused or deleted in the same transaction as the
 binding (`TriggerKind.Saved` / `Removed`). Settings: `cron` (the workspace's
 timezone, as other jobs), `title` and `description` with `{year}`, `{month}`,
 `{month_name}`, `{quarter}` and `{date}` (the title must hold one, unknown ones
-are refused), `priority`, and `due_days` (days after the day it opens). Each
-firing calls `OpenForAgent` through the same Open as a poll, so the refusal
-check, the role and the binding tag apply. The dedup key is `schedule:` plus the
-filled-in title, so a re-fire never makes a duplicate, and a different period
-never collides. The period comes from the scheduled instant, not from when the
-job ran: after downtime the runner makes up each missed instant in order (up to
-62), so a late fire still names the right month, and a month cannot be made twice.
-A resumed or edited binding starts from its next fire; fires missed while it was
-off are not made up. A refused binding (agent off, not in the role) skips that
-instant and shows why. It does not wait for the last period's task to close.
+are refused), `priority`, and `due_days`: days after the period's scheduled
+instant, not after the task opens, so a task made up after downtime can already
+be overdue. Each firing calls `OpenForAgent` through the same Open as a poll, so
+the refusal check, the role and the binding tag apply. The dedup key is
+`schedule:` plus the filled-in title, so a re-fire never makes a duplicate and a
+different period never collides; editing a title mid-period opens a second task
+for that period. The period comes from the scheduled instant, not from when the
+job ran: after downtime the runner makes up each missed instant in order (the
+latest 62 if more were missed), in the workspace's timezone as it is when it
+fires. A firing that fails or is refused (agent off, not in the role) does not
+give up its instant: the job keeps it as `resume_at` in its config and tries
+again from it (5 minutes after a failure, an hour after a refusal, the reason in
+`last_error`), so the task is made once the cause is fixed and names the right
+period. A resumed or edited binding starts from its next fire; fires missed while
+it was switched off are not made up. Deleting an agent deletes its bindings. It
+does not wait for the last period's task to close.
 The LLM `create_job` jobs stay as they are.
 
 ## 4. Routing to another agent

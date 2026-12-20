@@ -315,7 +315,7 @@ func (s *JobService) enrich(ctx context.Context, tenantID uuid.UUID, jobs []mode
 			Model:         j.Model,
 			SkillID:       j.SkillID,
 			PolicySummary: FormatTaskPolicySummary(j.Config),
-			Editable:      j.JobType != models.JobTypeBuiltin,
+			Editable:      j.JobType != models.JobTypeBuiltin && j.JobType != models.JobTypeTriggerSchedule,
 			CreatedAt:     j.CreatedAt,
 		}
 		if policy, err := models.ParseConfigPolicy(j.Config); err == nil {

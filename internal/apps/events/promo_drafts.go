@@ -68,8 +68,10 @@ func registerPromoTrigger() {
 		Description: "A promotion on the events promo list comes due. Opens one task per item for the agent, in the binding's role, " +
 			"to draft the copy onto a card for that role's people; approving the card marks the item done, declining leaves it due. " +
 			"No settings.",
-		PollCron: "9,39 * * * *",
-		Poll:     pollPromoDue,
+		// Two bindings would draft every promo twice.
+		SingleBinding: true,
+		PollCron:      "9,39 * * * *",
+		Poll:          pollPromoDue,
 	})
 	if err != nil && !errors.Is(err, agenthooks.ErrKindRegistered) {
 		slog.Error("registering the events.promo_due trigger kind", "error", err)
@@ -97,13 +99,6 @@ func pollPromoDue(ctx context.Context, in agenthooks.PollInput) error {
 		if opened >= maxNewDraftsPerPass {
 			break
 		}
-		// A draft the old copywriter setting opened carries the bare key.
-		if legacy, err := legacyDraftExists(ctx, app.pool, tenantID, promoDedupKey(it)); err != nil || legacy {
-			if err != nil {
-				return err
-			}
-			continue
-		}
 		res, err := in.Open(ctx, agenthooks.TaskSpec{
 			Title:       promoDraftTitle(it),
 			Description: mustRender("user_promo_draft_task.tmpl", promoDraftBrief(it)),
@@ -129,19 +124,6 @@ func pollPromoDue(ctx context.Context, in agenthooks.PollInput) error {
 		slog.Info("promo drafts: opened tasks", "tenant_id", tenantID, "count", opened)
 	}
 	return nil
-}
-
-// legacyDraftExists reports whether a task already stands for an item
-// under the bare key the setting this kind replaced used: switching to a
-// binding must not ask again for what was already drafted.
-func legacyDraftExists(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID, key string) (bool, error) {
-	var exists bool
-	err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM app_tasks WHERE tenant_id = $1 AND dedup_key = $2)`,
-		tenantID, key).Scan(&exists)
-	if err != nil {
-		return false, fmt.Errorf("checking for an earlier draft: %w", err)
-	}
-	return exists, nil
 }
 
 func promoDraftTitle(it PromoItem) string {

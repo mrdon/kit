@@ -5,7 +5,6 @@ package agents
 // for the task's role, and approving the card marks the item done in code.
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -231,51 +230,6 @@ func TestCopywriter_RefusedBindingOpensNothing(t *testing.T) {
 	}
 }
 
-func TestCopywriter_ItemWithAnEarlierDraftIsNotAskedForAgain(t *testing.T) {
-	p := newPromoWorld(t)
-	e := p.event("Trivia Night")
-	p.copywriter()
-	// A draft the retired setting opened, under the bare key.
-	item := p.item(e)
-	cw, _ := p.svc.Get(p.ctx, p.admin, "Copywriter")
-	res, err := task.Service().OpenForAgent(p.ctx, task.AgentTask{
-		TenantID: p.tenant.ID, App: "events", AgentUserID: cw.UserID, RoleName: roleMarketing,
-		Title: "Draft earlier", DedupKey: fmt.Sprintf("promo:%s:%s:%s", item.EventID, item.ChannelID, item.StepKey),
-	})
-	if err != nil || res.Skipped != "" {
-		t.Fatalf("opening the earlier draft: %v %q", err, res.Skipped)
-	}
-	if n := p.sync(); n != 0 {
-		t.Errorf("the poll opened %d task(s) for an item that already has a draft", n)
-	}
-}
-
-func TestCopywriter_OldSettingBecomesABinding(t *testing.T) {
-	p := newPromoWorld(t)
-	p.event("Trivia Night")
-	cw := p.agent("Copywriter")
-	var roleID uuid.UUID
-	if err := p.pool.QueryRow(p.ctx, `SELECT id FROM roles WHERE tenant_id = $1 AND name = $2`, p.tenant.ID, roleMarketing).Scan(&roleID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := p.pool.Exec(p.ctx, `
-		INSERT INTO app_event_promo_copywriter (tenant_id, agent_user_id, role_name, role_id)
-		VALUES ($1, $2, $3, $4)`, p.tenant.ID, cw.UserID, roleMarketing, roleID); err != nil {
-		t.Fatal(err)
-	}
-	// The migration's statement, run again for this tenant.
-	migrated := `INSERT INTO trigger_bindings (tenant_id, id, kind, agent_user_id, role_id, settings, enabled, created_by)
-		SELECT c.tenant_id, gen_random_uuid(), 'events.promo_due', c.agent_user_id, c.role_id, '{}', true, c.set_by
-		FROM app_event_promo_copywriter c WHERE c.role_id IS NOT NULL AND c.tenant_id = $1
-		AND NOT EXISTS (SELECT 1 FROM trigger_bindings b WHERE b.tenant_id = c.tenant_id AND b.kind = 'events.promo_due')`
-	if _, err := p.pool.Exec(p.ctx, migrated, p.tenant.ID); err != nil {
-		t.Fatal(err)
-	}
-	if n := p.sync(); n != 1 {
-		t.Errorf("the migrated setting drafted %d item(s), want 1", n)
-	}
-}
-
 func TestCopywriter_DueItemBecomesADraftAndApprovalMarksItDone(t *testing.T) {
 	p := newPromoWorld(t)
 	p.withKeys()
@@ -402,4 +356,25 @@ func TestCopywriter_DueItemBecomesADraftAndApprovalMarksItDone(t *testing.T) {
 		t.Errorf("the task should be done with the answer in its log: status %q", tk.Status)
 	}
 	noUnstamped()
+}
+
+func TestPromoDue_OnlyOneBindingPerWorkspace(t *testing.T) {
+	p := newPromoWorld(t)
+	p.agent("Copywriter")
+	p.agent("Second")
+	first := p.bind(events.TriggerPromoDue, "Copywriter")
+	args := map[string]any{"kind": events.TriggerPromoDue, "agent": "Second", "role": roleMarketing}
+	if out, isErr := p.mcp(p.admin, toolCreateBinding, args); !isErr || !strings.Contains(out, "only one") {
+		t.Errorf("a second binding over MCP: %q (error %v)", out, isErr)
+	}
+	if _, err := p.loopTool(p.admin, toolCreateBinding, args); err == nil || !strings.Contains(err.Error(), "only one") {
+		t.Errorf("a second binding in the agent loop: %v", err)
+	}
+	if bs, _ := p.svc.ListBindings(p.ctx, p.admin, events.TriggerPromoDue, ""); len(bs) != 1 {
+		t.Errorf("bindings = %d, want 1", len(bs))
+	}
+	if err := p.svc.DeleteBinding(p.ctx, p.admin, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	p.bind(events.TriggerPromoDue, "Second") // once the first is gone, another can be made
 }

@@ -4,7 +4,10 @@ package agents
 // task per period, with no model call.
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/mrdon/kit/internal/apps/agents/schedkind"
+	"github.com/mrdon/kit/internal/apps/task"
 	"github.com/mrdon/kit/internal/models"
 	"github.com/mrdon/kit/internal/scheduler"
 	"github.com/mrdon/kit/internal/services"
@@ -260,22 +264,171 @@ func TestSchedule_JobWithoutItsBindingRetires(t *testing.T) {
 	}
 }
 
-func TestSchedule_RefusedBindingOpensNothing(t *testing.T) {
+func TestSchedule_RefusedFiringKeepsItsPeriodUntilTheAgentIsBack(t *testing.T) {
 	w := newWorld(t)
 	a := w.agent("Bookkeeper")
 	b := w.bindSchedule(a.Name, salesTax)
 	if _, err := w.svc.Update(w.ctx, w.admin, a.Name, UpdateInput{Enabled: ptr(false)}); err != nil {
 		t.Fatalf("disabling the agent: %v", err)
 	}
-	w.fireAt(b, lastFire(t, w))
+	at := lastFire(t, w)
+	w.fireAt(b, at)
 	if n := len(w.bindingTasks(b)); n != 0 || len(w.runs()) != 0 {
 		t.Errorf("a refused binding opened %d tasks and %d runs", n, len(w.runs()))
 	}
 	if got := w.bindingNow(b.ID); got.Status != bindingRefused || !strings.Contains(got.LastError, "disabled") {
 		t.Errorf("binding = %q / %q, want refused because the agent is disabled", got.Status, got.LastError)
 	}
-	if j := w.scheduleJob(b); j.Status != models.JobStatusActive || !j.NextRunAt.After(time.Now()) {
-		t.Errorf("the schedule should carry on: %+v", j)
+	j := w.scheduleJob(b)
+	cfg, _ := j.TriggerScheduleConfigOf()
+	if cfg.ResumeAt == nil || !cfg.ResumeAt.Equal(at) || j.LastError == nil || !strings.Contains(*j.LastError, "disabled") ||
+		j.NextRunAt.Before(time.Now().Add(refusedRetryAfter-time.Minute)) {
+		t.Fatalf("job = next %v resume %v error %v, want it to keep %v and retry in an hour with the reason", j.NextRunAt, cfg.ResumeAt, j.LastError, at)
+	}
+
+	if _, err := w.svc.Update(w.ctx, w.admin, a.Name, UpdateInput{Enabled: ptr(true)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := scheduler.RunJobNow(w.ctx, w.scheduleJob(b)); err != nil {
+		t.Fatal(err)
+	}
+	got := w.bindingTasks(b)
+	if len(got) != 1 || !strings.Contains(got[0].Title, strconv.Itoa(at.Year())) {
+		t.Errorf("tasks = %+v, want the period that was refused", got)
+	}
+	if cfg, _ := w.scheduleJob(b).TriggerScheduleConfigOf(); cfg.ResumeAt != nil {
+		t.Error("the resume point should be cleared once the firing worked")
+	}
+}
+
+// failOpens makes every code-trigger open fail before it writes anything,
+// until the test ends or the returned func is called.
+func failOpens(t *testing.T) (restore func()) {
+	t.Helper()
+	old := task.OnAgentWork.CheckCode
+	task.OnAgentWork.CheckCode = func(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) (string, error) {
+		return "", errors.New("the database is having a moment")
+	}
+	restore = func() { task.OnAgentWork.CheckCode = old }
+	t.Cleanup(restore)
+	return restore
+}
+
+func TestSchedule_FailedFiringResumesFromItsInstant(t *testing.T) {
+	w := newWorld(t)
+	a := w.agent("Bookkeeper")
+	b := w.bindSchedule(a.Name, salesTax)
+	start := tenantNow(t, w).AddDate(0, -3, 0).Truncate(time.Second)
+	want := 0
+	for next := start; !next.After(time.Now()); want++ {
+		next, _ = models.NextCronRun("0 8 2 * *", w.tenant.Timezone, next)
+	}
+
+	restore := failOpens(t)
+	w.fireAt(b, start) // three months down, and the first firing fails
+	j := w.scheduleJob(b)
+	cfg, _ := j.TriggerScheduleConfigOf()
+	if len(w.bindingTasks(b)) != 0 || cfg.ResumeAt == nil || !cfg.ResumeAt.Equal(start) || j.LastError == nil ||
+		j.NextRunAt.After(time.Now().Add(retryAfter+time.Minute)) {
+		t.Fatalf("after the failure: tasks %d resume %v error %v next %v", len(w.bindingTasks(b)), cfg.ResumeAt, j.LastError, j.NextRunAt)
+	}
+
+	restore()
+	if err := scheduler.RunJobNow(w.ctx, w.scheduleJob(b)); err != nil { // the retry, minutes later
+		t.Fatal(err)
+	}
+	got := w.bindingTasks(b)
+	if len(got) != want {
+		t.Errorf("tasks = %d after the retry, want every one of the %d missed periods", len(got), want)
+	}
+	j = w.scheduleJob(b)
+	cfg, _ = j.TriggerScheduleConfigOf()
+	if cfg.ResumeAt != nil || j.LastError != nil || !j.NextRunAt.After(time.Now()) {
+		t.Errorf("after the retry: resume %v error %v next %v", cfg.ResumeAt, j.LastError, j.NextRunAt)
+	}
+}
+
+func TestSchedule_RetryAfterQuarterEndNamesTheQuarterEndDay(t *testing.T) {
+	w := newWorld(t)
+	a := w.agent("Bookkeeper")
+	b := w.bindSchedule(a.Name, `{"cron":"58 23 * * *","title":"Close out {date}"}`)
+	old := scheduleNow
+	t.Cleanup(func() { scheduleNow = old })
+	scheduleNow = func() time.Time { return time.Date(2026, 3, 31, 23, 59, 30, 0, time.UTC) }
+	restore := failOpens(t)
+	w.fireAt(b, time.Date(2026, 3, 31, 23, 58, 0, 0, time.UTC))
+	restore()
+
+	scheduleNow = func() time.Time { return time.Date(2026, 4, 1, 0, 4, 0, 0, time.UTC) } // the retry
+	if err := scheduler.RunJobNow(w.ctx, w.scheduleJob(b)); err != nil {
+		t.Fatal(err)
+	}
+	got := w.bindingTasks(b)
+	if len(got) != 1 || got[0].Title != "Close out 2026-03-31" {
+		t.Errorf("tasks = %+v, want the March 31 period, not the day the retry ran", got)
+	}
+}
+
+func TestSchedule_CatchUpMakesUpTheLatestInstants(t *testing.T) {
+	now := time.Date(2026, 6, 1, 12, 30, 0, 0, time.UTC)
+	due, next, err := dueInstants("0 * * * *", "UTC", now.Add(-200*time.Hour), now)
+	if err != nil || len(due) != maxCatchUp {
+		t.Fatalf("due %d (%v), want %d", len(due), err, maxCatchUp)
+	}
+	if last := due[len(due)-1]; !last.Equal(time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)) || !next.Equal(time.Date(2026, 6, 1, 13, 0, 0, 0, time.UTC)) {
+		t.Errorf("last %v next %v, want the latest instant made up and 13:00 next", last, next)
+	}
+}
+
+func TestSchedule_UsesTheTenantsTimezoneAtFireTime(t *testing.T) {
+	w := newWorld(t)
+	a := w.agent("Bookkeeper")
+	b := w.bindSchedule(a.Name, `{"cron":"0 20 * * *","title":"Close out {date}"}`)
+	if _, err := w.pool.Exec(w.ctx, `UPDATE tenants SET timezone = 'America/Denver' WHERE id = $1`, w.tenant.ID); err != nil {
+		t.Fatal(err)
+	}
+	denver, _ := time.LoadLocation("America/Denver")
+	at := time.Date(2026, 3, 31, 20, 0, 0, 0, denver)
+	old := scheduleNow
+	scheduleNow = func() time.Time { return at.Add(time.Minute) }
+	t.Cleanup(func() { scheduleNow = old })
+	w.fireAt(b, at.UTC())
+	got := w.bindingTasks(b)
+	if len(got) != 1 || got[0].Title != "Close out 2026-03-31" {
+		t.Errorf("tasks = %+v, want the date in the zone the workspace has now", got)
+	}
+	if want := time.Date(2026, 4, 1, 20, 0, 0, 0, denver); !w.scheduleJob(b).NextRunAt.Equal(want) {
+		t.Errorf("the next fire %v, want %v: worked out in the zone the workspace has now", w.scheduleJob(b).NextRunAt, want)
+	}
+}
+
+func TestSchedule_DeletingTheAgentDeletesItsBindingsAndJobs(t *testing.T) {
+	w := newWorld(t)
+	a := w.agent("Bookkeeper")
+	b := w.bindSchedule(a.Name, salesTax)
+	id := w.scheduleJob(b).ID
+	if _, err := w.svc.Delete(w.ctx, w.admin, a.Name); err != nil {
+		t.Fatalf("deleting the agent: %v", err)
+	}
+	if got, _ := getBinding(w.ctx, w.pool, w.tenant.ID, b.ID); got != nil {
+		t.Error("the agent's binding survived it")
+	}
+	if j, _ := models.GetJob(w.ctx, w.pool, w.tenant.ID, id); j != nil {
+		t.Error("the agent's schedule job survived it")
+	}
+}
+
+func TestSchedule_ListJobsShowsTheRowAsNotEditable(t *testing.T) {
+	w := newWorld(t)
+	a := w.agent("Bookkeeper")
+	b := w.bindSchedule(a.Name, salesTax)
+	id := w.scheduleJob(b).ID
+	v, err := services.NewJobService(w.pool).Get(w.ctx, w.admin, id)
+	if err != nil || v == nil {
+		t.Fatalf("loading the job: %v", err)
+	}
+	if v.Editable {
+		t.Error("a schedule trigger's job is listed as editable")
 	}
 }
 

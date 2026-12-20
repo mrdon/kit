@@ -64,6 +64,9 @@ func (s *AgentService) CreateBinding(ctx context.Context, c *services.Caller, in
 		return nil, err
 	}
 	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		if err := singleBindingCheck(ctx, tx, kind, b); err != nil {
+			return err
+		}
 		if err := insertBinding(ctx, tx, b); err != nil {
 			return err
 		}
@@ -139,6 +142,26 @@ func (s *AgentService) DeleteBinding(ctx context.Context, c *services.Caller, id
 		kind.Deleted(ctx, b.hook())
 	}
 	return nil
+}
+
+// singleBindingCheck refuses a second binding of a kind that allows one
+// per workspace. The advisory lock makes two creates at once take turns.
+func singleBindingCheck(ctx context.Context, tx pgx.Tx, kind agenthooks.TriggerKind, b *TriggerBinding) error {
+	if !kind.SingleBinding {
+		return nil
+	}
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, "trigger-single:"+b.TenantID.String()+":"+kind.Name); err != nil {
+		return fmt.Errorf("locking for a single binding: %w", err)
+	}
+	var existing uuid.UUID
+	err := tx.QueryRow(ctx, `SELECT id FROM trigger_bindings WHERE tenant_id = $1 AND kind = $2 LIMIT 1`, b.TenantID, kind.Name).Scan(&existing)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("checking for an existing binding: %w", err)
+	}
+	return fmt.Errorf("a workspace can have only one %s trigger, and binding %s is it; change or delete that one instead", kind.Name, existing)
 }
 
 // savedHook lets the kind keep what it holds for a binding in step with

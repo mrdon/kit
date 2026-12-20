@@ -42,6 +42,10 @@ type TriggerKind struct {
 	// person only if they opted in to the binding.
 	Personal bool
 
+	// SingleBinding: a workspace may have only one binding of the kind
+	// (what it does for the workspace would otherwise be done twice).
+	SingleBinding bool
+
 	// PollCron overrides DefaultPollCron.
 	PollCron string
 	// Poll looks for work for one binding and opens tasks with in.Open.

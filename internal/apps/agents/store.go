@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/mrdon/kit/internal/apps/agents/agenthooks"
 	"github.com/mrdon/kit/internal/models"
 )
 
@@ -172,9 +173,33 @@ func softDeleteAgent(ctx context.Context, tx pgx.Tx, a *Agent) error {
 		{"renaming deleted agent", `UPDATE users SET display_name = $3 WHERE tenant_id = $1 AND id = $2 AND is_agent`,
 			[]any{a.TenantID, a.UserID, fmt.Sprintf("%s (deleted %s)", a.Name, a.UserID.String()[:8])}},
 	}
+	if err := removeAgentBindings(ctx, tx, a); err != nil {
+		return err
+	}
 	for _, s := range steps {
 		if _, err := tx.Exec(ctx, s.sql, s.args...); err != nil {
 			return fmt.Errorf("%s: %w", s.what, err)
+		}
+	}
+	return nil
+}
+
+// removeAgentBindings deletes the agent's trigger bindings, letting each
+// kind drop what it keeps for them (a schedule's job) in the same
+// transaction.
+func removeAgentBindings(ctx context.Context, tx pgx.Tx, a *Agent) error {
+	bs, err := listBindings(ctx, tx, a.TenantID, "", &a.UserID, false)
+	if err != nil {
+		return err
+	}
+	for i := range bs {
+		if kind, ok := agenthooks.TriggerKindByName(bs[i].Kind); ok && kind.Removed != nil {
+			if err := kind.Removed(ctx, tx, bs[i].hook()); err != nil {
+				return fmt.Errorf("removing trigger binding: %w", err)
+			}
+		}
+		if _, err := deleteBinding(ctx, tx, a.TenantID, bs[i].ID); err != nil {
+			return err
 		}
 	}
 	return nil
