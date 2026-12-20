@@ -202,6 +202,9 @@ func checkSource(src string) error {
 	if err := scripts.CheckText("source", src, true); err != nil {
 		return invalidf("%s", err)
 	}
+	if err := scripts.CheckSource(src); err != nil {
+		return invalidf("%s", err)
+	}
 	if what := secretIn("script.py", []byte(src)); what != "" {
 		return invalidf("the source looks like it holds a secret (%s). Kit does not keep secrets in scripts", what)
 	}

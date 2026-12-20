@@ -323,6 +323,28 @@ func CheckText(what, s string, lines bool) error {
 	return nil
 }
 
+// codingLine is Python's PEP 263 encoding declaration.
+var codingLine = regexp.MustCompile(`^[ \t\f]*#.*?coding[:=][ \t]*([-\w.]+)`)
+
+// CheckSource refuses a script whose first two lines declare a source
+// encoding other than UTF-8. Python honours the declaration and decodes
+// the whole file with it, so "unicode_escape" or "utf-7" can make code
+// run that the approval card shows as a comment.
+func CheckSource(s string) error {
+	lines := strings.SplitN(s, "\n", 3)
+	for i := 0; i < len(lines) && i < 2; i++ {
+		m := codingLine.FindStringSubmatch(lines[i])
+		if m == nil {
+			continue
+		}
+		name := strings.ToLower(strings.ReplaceAll(m[1], "_", "-"))
+		if name != "utf-8" && name != "utf8" {
+			return fmt.Errorf("source declares the encoding %q on line %d; only utf-8 is allowed, because another encoding can make Python run code that a reviewer does not see", m[1], i+1)
+		}
+	}
+	return nil
+}
+
 // CheckJSONText applies CheckText to every key and string inside a JSON
 // value.
 func CheckJSONText(what string, raw json.RawMessage, lines bool) error {
@@ -415,6 +437,11 @@ func checkData(what, s string) error {
 func Exact(what, s string) (string, error) {
 	if err := CheckText(what, s, true); err != nil {
 		return "", err
+	}
+	if what == "the source" {
+		if err := CheckSource(s); err != nil {
+			return "", err
+		}
 	}
 	longest, run := 0, 0
 	for _, r := range s {

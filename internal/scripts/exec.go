@@ -169,10 +169,19 @@ func setUp(ctx context.Context, sess Session, inv Invocation) error {
 			return fmt.Errorf("writing input %s: %w", clean, err)
 		}
 	}
-	if err := sess.WriteFile(ctx, scriptFile, inv.Source); err != nil {
+	if err := sess.WriteFile(ctx, scriptFile, withCookie(inv.Source)); err != nil {
 		return fmt.Errorf("writing the script: %w", err)
 	}
 	return nil
+}
+
+// encodingCookie pins the file Python runs to UTF-8, so no declaration
+// in the source can change how its bytes are decoded.
+const encodingCookie = "# -*- coding: utf-8 -*-\n"
+
+// withCookie puts the cookie on line 1; the source starts on line 2.
+func withCookie(src []byte) []byte {
+	return append([]byte(encodingCookie), src...)
 }
 
 // collect reads the declared outputs of a run that exited cleanly.
