@@ -59,6 +59,11 @@ func (a *AgentsApp) executeCron(ctx context.Context, rc *runCtx) error {
 	if err != nil || !started {
 		return err // not started: another scheduler has this run
 	}
+	// A scheduled run gets the same workspace a task run does: opened on
+	// its first workspace-tool call, with the kept files this run may see
+	// (its subject's, when it has one), saved and closed by endWork.
+	workCtx, endWork := a.svc.beginWork(ctx, rc.run)
+	defer endWork(false)
 	in, err := a.buildCronInput(ctx, rc, cc, modelID)
 	if err != nil {
 		return a.failRun(ctx, rc, err.Error())
@@ -66,14 +71,16 @@ func (a *AgentsApp) executeCron(ctx context.Context, rc *runCtx) error {
 	var used usageDelta
 	in.OnUsage = func(model string, u anthropic.Usage) { used.add(rc.run.ID, model, u) }
 
-	res, runErr := a.agent.RunWithResult(ctx, in)
+	res, runErr := a.agent.RunWithResult(workCtx, in)
 	interrupted := ctx.Err() != nil
+	endWork(res.Halted)
 	sctx, cancel := detached(ctx)
 	defer cancel()
 	if err := addRunUsage(sctx, a.pool, rc.tenant.ID, rc.run.ID, used); err != nil {
 		slog.Error("recording agent run usage", "run_id", rc.run.ID, "error", err)
 	}
 	err = a.settle(sctx, rc, res, runErr, interrupted)
+	a.svc.work.noteOnRun(sctx, rc.run)
 	a.cronSettled(sctx, rc, cc)
 	return err
 }
@@ -171,7 +178,7 @@ func (a *AgentsApp) buildCronInput(ctx context.Context, rc *runCtx, cc *cronCtx,
 	in := agent.RunInput{
 		Slack: slack, Tenant: rc.tenant, User: rc.user, Session: rc.session,
 		Channel: cc.cfg.OriginChannel, UserText: a.cronUserText(ctx, rc, cc), Job: job,
-		SystemSuffix:  a.cronSystemSuffix(rc, cc, roleNames),
+		SystemSuffix:  a.cronSystemSuffix(ctx, rc, cc, roleNames),
 		Model:         modelID,
 		MaxIterations: rc.agent.MaxTurnsPerRun,
 		TerminalOnly:  []string{toolFinishTaskRun},
@@ -186,7 +193,7 @@ func (a *AgentsApp) buildCronInput(ctx context.Context, rc *runCtx, cc *cronCtx,
 	return in, nil
 }
 
-func (a *AgentsApp) cronSystemSuffix(rc *runCtx, cc *cronCtx, roleNames []string) string {
+func (a *AgentsApp) cronSystemSuffix(ctx context.Context, rc *runCtx, cc *cronCtx, roleNames []string) string {
 	roles := strings.Join(roleNames, ", ")
 	if roles == "" {
 		roles = models.RoleMember
@@ -198,6 +205,8 @@ func (a *AgentsApp) cronSystemSuffix(rc *runCtx, cc *cronCtx, roleNames []string
 		"CanReply":   cc.cfg.canReply(),
 		"HasSubject": rc.run.OnBehalfOf != nil,
 		"NoExternal": cc.cfg.NoExternal,
+		"Files":      a.svc.filesPrompt(ctx, rc.run),
+		"Scripts":    a.svc.scriptsPrompt(ctx, rc.run),
 	})
 }
 

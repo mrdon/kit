@@ -269,25 +269,39 @@ func (s *Store) RecordJobOutcome(ctx context.Context, tenantID, jobID uuid.UUID,
 	return before, after, nil
 }
 
+// claimFence is the scheduler's rule for a write made after a claimed
+// run (models' claimFence, restated here because this package cannot
+// import it): with a claim token the write lands only while the row is
+// still running under that claim, so a run whose claim was recovered and
+// taken by another scheduler cannot move the row the new claim owns;
+// without one (a job run by hand) it lands unless a claim is in flight.
+// $1 is the tenant, $2 the job, $3 the claim token.
+const claimFence = ` tenant_id = $1 AND id = $2 AND (
+		($3::uuid IS NOT NULL AND status = 'running' AND claim_token = $3)
+		OR ($3::uuid IS NULL AND NOT (status = 'running' AND claim_token IS NOT NULL)))`
+
 // PauseJob marks a scheduled job inactive, for a script that was retired
-// while the job ran.
-func (s *Store) PauseJob(ctx context.Context, tenantID, jobID uuid.UUID, lastError string) error {
+// while the job ran. claim is the claim the run was made under.
+func (s *Store) PauseJob(ctx context.Context, tenantID, jobID uuid.UUID, claim *uuid.UUID, lastError string) error {
 	_, err := s.pool.Exec(ctx, `
-		UPDATE jobs SET status = 'inactive', last_run_at = now(), last_error = $3, claimed_at = NULL
-		WHERE tenant_id = $1 AND id = $2`, tenantID, jobID, lastError)
+		UPDATE jobs SET status = 'inactive', last_run_at = now(), last_error = $4,
+			claimed_at = NULL, claim_token = NULL
+		WHERE`+claimFence, tenantID, jobID, claim, lastError)
 	if err != nil {
 		return fmt.Errorf("pausing script job: %w", err)
 	}
 	return nil
 }
 
-// DeferJob puts a claimed job back on the queue to run again shortly. It
-// is not a run: last_run_at, last_error and the failure count are left
-// as they were.
-func (s *Store) DeferJob(ctx context.Context, tenantID, jobID uuid.UUID, delay time.Duration) error {
+// DeferJob puts a claimed job back on the queue to run again shortly,
+// giving up its claim (and with it the slot it held in the scheduler's
+// lane). It is not a run: last_run_at, last_error and the failure count
+// are left as they were. claim is the claim the run was made under.
+func (s *Store) DeferJob(ctx context.Context, tenantID, jobID uuid.UUID, claim *uuid.UUID, delay time.Duration) error {
 	_, err := s.pool.Exec(ctx, `
-		UPDATE jobs SET status = 'active', claimed_at = NULL, next_run_at = now() + $3::interval
-		WHERE tenant_id = $1 AND id = $2 AND status IN ('active', 'running')`, tenantID, jobID, delay.String())
+		UPDATE jobs SET status = 'active', claimed_at = NULL, claim_token = NULL,
+			next_run_at = now() + $4::interval
+		WHERE status IN ('active', 'running') AND`+claimFence, tenantID, jobID, claim, delay.String())
 	if err != nil {
 		return fmt.Errorf("deferring script job: %w", err)
 	}

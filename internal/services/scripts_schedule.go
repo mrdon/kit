@@ -367,13 +367,13 @@ func (s *ScriptService) JobOutcome(ctx context.Context, tenantID, jobID uuid.UUI
 
 // DeferJob puts a claimed script job back to run again shortly, without
 // counting it as a run.
-func (s *ScriptService) DeferJob(ctx context.Context, tenantID, jobID uuid.UUID, delay time.Duration) error {
-	return s.store.DeferJob(ctx, tenantID, jobID, delay)
+func (s *ScriptService) DeferJob(ctx context.Context, tenantID, jobID uuid.UUID, claim *uuid.UUID, delay time.Duration) error {
+	return s.store.DeferJob(ctx, tenantID, jobID, claim, delay)
 }
 
 // PauseJob marks a script job inactive with a reason.
-func (s *ScriptService) PauseJob(ctx context.Context, tenantID, jobID uuid.UUID, reason string) error {
-	return s.store.PauseJob(ctx, tenantID, jobID, reason)
+func (s *ScriptService) PauseJob(ctx context.Context, tenantID, jobID uuid.UUID, claim *uuid.UUID, reason string) error {
+	return s.store.PauseJob(ctx, tenantID, jobID, claim, reason)
 }
 
 // PruneRuns trims a tenant's script run log.

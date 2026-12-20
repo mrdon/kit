@@ -365,6 +365,12 @@ func (s *ScriptService) readUpdate(ctx context.Context, c *Caller, jobs *JobServ
 	if _, has := args["skill_name"]; has || args["policy"] != nil {
 		return nil, true, jobErrf("a script job runs a script, not an agent: skill_name and policy do not apply")
 	}
+	// update_job's cron_expr is for ordinary agent jobs. A script job's
+	// schedule was confirmed on a card by its owner; moving it here would
+	// change when unattended code runs with no card at all.
+	if args["cron_expr"] != nil {
+		return nil, true, jobErrf("a script job's schedule can't be changed with update_job. Delete the job and create it again with the new schedule: that asks its owner to confirm, like any new script job")
+	}
 	req := &jobRequest{job: job, desc: scripts.OneLine(argStr(args, "description"), 200)}
 	newArgs, hasArgs, err := scriptArgsOf(args)
 	if err != nil {

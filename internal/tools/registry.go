@@ -74,6 +74,7 @@ type ExecContext struct {
 	// images collects pictures attached by the running handler; see
 	// AttachImage.
 	images []ToolImage
+	failed bool // see MarkFailed (exec_extras.go)
 
 	// LLM is the shared Anthropic client. Populated by agent.buildExecContext
 	// and the gated-tool resolve executor; tool tests leave it nil. Handlers
@@ -547,35 +548,6 @@ type ExecResult struct {
 	// sends them as image blocks inside the tool_result; they are not
 	// persisted in session history.
 	Images []ToolImage
-}
-
-// ToolImage is one picture a tool hands back alongside its text.
-type ToolImage struct {
-	Mime string
-	Data []byte
-}
-
-// AttachImage adds a picture to the current tool call's result. Handlers
-// call it before returning; ExecuteWithResult moves the images onto the
-// ExecResult. At most four per call, and only common raster types, so a
-// single tool cannot flood the context.
-func (ec *ExecContext) AttachImage(mime string, data []byte) {
-	if len(ec.images) >= 4 || len(data) == 0 {
-		return
-	}
-	switch mime {
-	case "image/png", "image/jpeg", "image/webp", "image/gif":
-	default:
-		return
-	}
-	ec.images = append(ec.images, ToolImage{Mime: mime, Data: data})
-}
-
-// takeImages returns and clears the attached images.
-func (ec *ExecContext) takeImages() []ToolImage {
-	out := ec.images
-	ec.images = nil
-	return out
 }
 
 // Execute runs a tool by name, or intercepts via the PolicyGate path.

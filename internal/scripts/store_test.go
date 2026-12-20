@@ -168,7 +168,7 @@ func TestStore_TenantIsolationOnEveryTable(t *testing.T) {
 	if _, _, err := st.RecordJobOutcome(ctx, b.tenant, jobID, true); err == nil {
 		t.Errorf("tenant B counted a failure on tenant A's job")
 	}
-	if err := st.PauseJob(ctx, b.tenant, jobID, "x"); err != nil {
+	if err := st.PauseJob(ctx, b.tenant, jobID, nil, "x"); err != nil {
 		t.Fatal(err)
 	}
 	link, err := st.GetJob(ctx, a.tenant, jobID)

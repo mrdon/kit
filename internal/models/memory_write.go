@@ -54,6 +54,13 @@ type MemoryWrite struct {
 	// hold. A save that would add one more fails with ErrMemoryScopeFull;
 	// overwriting an existing name or key never does.
 	Cap int
+
+	// DataOnly marks a save of data a program produced (a scheduled
+	// script's output). It never has a kind, and it never overwrites a
+	// standing instruction: a key that names one fails with
+	// ErrMemoryNameHeld instead of putting the data where agents take
+	// orders from.
+	DataOnly bool
 }
 
 // SaveMemory inserts a memory, or overwrites the one that already has this
@@ -79,6 +86,9 @@ func SaveMemory(ctx context.Context, pool *pgxpool.Pool, w MemoryWrite) (uuid.UU
 		return uuid.Nil, false, fmt.Errorf("locking scope: %w", err)
 	}
 
+	if w.DataOnly {
+		w.Kind = ""
+	}
 	existing, err := findMemoryToOverwrite(ctx, tx, w, scopeID)
 	if err != nil {
 		return uuid.Nil, false, err
@@ -179,6 +189,9 @@ func overwriteMemory(ctx context.Context, tx pgx.Tx, w MemoryWrite, id uuid.UUID
 			" AND m.subject_user_id IS NULL AND " + kind + "::text IS DISTINCT FROM 'feedback')"
 	}
 	where := "(" + allowed + ")"
+	if w.DataOnly {
+		where += " AND m.kind IS DISTINCT FROM 'feedback'"
+	}
 	if guard := w.Writer.feedbackGuardSQL(); guard != "" {
 		where += " AND (COALESCE(" + kind + ", m.kind) IS DISTINCT FROM 'feedback' OR " + guard + ")"
 	}

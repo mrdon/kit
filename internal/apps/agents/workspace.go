@@ -44,6 +44,9 @@ type workspaces struct {
 	mu      sync.Mutex
 	sandbox Sandbox
 	byRun   map[uuid.UUID]*workspace
+	// runNotes is what sync-back has to say about runs with no task,
+	// held until each has ended (syncback_report.go).
+	runNotes map[uuid.UUID]string
 }
 
 func newWorkspaces(pool *pgxpool.Pool) *workspaces {
@@ -86,6 +89,9 @@ type workspace struct {
 	// diskFull is set by a command the sandbox stopped for disk: the
 	// session takes no more work and is replaced after this call.
 	diskFull bool
+	// cmdFailed is set by a bash call whose command did not succeed,
+	// for the handler to mark the tool call failed (tools.MarkFailed).
+	cmdFailed bool
 	// keepWarned is set once the model has been told keep/ holds more
 	// files than a run saves.
 	keepWarned bool

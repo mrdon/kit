@@ -8,6 +8,8 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/google/uuid"
+
 	"github.com/mrdon/kit/internal/apps/task"
 	"github.com/mrdon/kit/internal/services"
 )
@@ -97,7 +99,11 @@ func reportLines(w *workspace, rep *syncReport) []string {
 // Nothing to say means no comment.
 func (ws *workspaces) report(ctx context.Context, w *workspace, rep *syncReport) {
 	lines := reportLines(w, rep)
-	if len(lines) == 0 || w.run.TaskID == nil {
+	if len(lines) == 0 {
+		return
+	}
+	if w.run.TaskID == nil {
+		ws.reportOnRun(w, lines)
 		return
 	}
 	if extra := len(lines) - reportMaxLines; extra > 0 {
@@ -109,5 +115,61 @@ func (ws *workspaces) report(ctx context.Context, w *workspace, rep *syncReport)
 	}
 	if err := task.Service().AddComment(ctx, w.actor.Caller, *w.run.TaskID, text); err != nil {
 		slog.Error("sync-back: commenting on task", "run_id", w.run.ID, "error", err)
+	}
+}
+
+// reportOnRun is report for a run with no task (a scheduled run): what
+// sync-back refused is held until the run has ended and then put on the
+// run itself, after its summary, where get_agent_run shows it
+// (noteOnRun). A run about one person shows its summary to admins while
+// its transcript stays with that person, and the paths were chosen by
+// code working on that person's data: so there the note gives the count
+// and no path.
+func (ws *workspaces) reportOnRun(w *workspace, lines []string) {
+	text := fmt.Sprintf("- %d kept-file problem(s) when this run saved; the details are withheld because the run was about one person.", len(lines))
+	if w.run.OnBehalfOf == nil {
+		if extra := len(lines) - reportMaxLines; extra > 0 {
+			lines = append(lines[:reportMaxLines], fmt.Sprintf("- ...and %d more like these.", extra))
+		}
+		text = strings.Join(lines, "\n")
+		if len(text) > reportMaxBytes {
+			text = strings.ToValidUTF8(text[:reportMaxBytes], "") + "\n- ...(cut short)"
+		}
+	}
+	ws.mu.Lock()
+	defer ws.mu.Unlock()
+	if ws.runNotes == nil {
+		ws.runNotes = map[uuid.UUID]string{}
+	}
+	if prev := ws.runNotes[w.run.ID]; prev != "" {
+		text = prev + "\n" + text
+	}
+	ws.runNotes[w.run.ID] = text
+}
+
+// noteOnRun appends what reportOnRun held to a scheduled run's summary,
+// once the run has ended: ending a run writes its summary whole, so a
+// note added earlier would be lost. A run parked on an approval keeps
+// its note for the stretch that ends it.
+func (ws *workspaces) noteOnRun(ctx context.Context, run *Run) {
+	ws.mu.Lock()
+	text := ws.runNotes[run.ID]
+	ws.mu.Unlock()
+	if text == "" {
+		return
+	}
+	tag, err := ws.pool.Exec(ctx, `
+		UPDATE agent_runs SET summary = summary || $3
+		WHERE tenant_id = $1 AND id = $2
+		  AND status NOT IN ('queued', 'running', 'waiting_decision')`,
+		run.TenantID, run.ID, "\n\nKept files:\n"+text)
+	if err != nil {
+		slog.Error("sync-back: noting on run", "run_id", run.ID, "error", err)
+		return
+	}
+	if tag.RowsAffected() > 0 {
+		ws.mu.Lock()
+		delete(ws.runNotes, run.ID)
+		ws.mu.Unlock()
 	}
 }

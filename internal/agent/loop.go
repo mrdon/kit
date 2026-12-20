@@ -411,12 +411,14 @@ func (a *Agent) executeTools(st *runState, resp *anthropic.Response, in RunInput
 
 		res, err := registry.ExecuteWithResult(ec, toolUse.Name, inputJSON)
 		result := res.Output
+		// A call can also fail in an ordinary result (a sandbox command
+		// that exited non-zero): it holds a finish call back the same way.
+		if (ec.TakeFailed() || err != nil) && failed == "" {
+			failed = toolUse.Name
+		}
 		if err != nil {
 			slog.Error("tool execution failed", "tool", toolUse.Name, "error", err, "session_id", sessionID)
 			result = "Error: " + err.Error()
-			if failed == "" {
-				failed = toolUse.Name
-			}
 		} else {
 			slog.Info("tool result", "tool", toolUse.Name, "result", result, "halted", res.Halted, "session_id", sessionID)
 		}

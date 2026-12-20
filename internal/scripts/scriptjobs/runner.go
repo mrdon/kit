@@ -81,12 +81,12 @@ func (r *runner) Run(ctx context.Context, job *models.Job) error {
 	defer cancel()
 	switch {
 	case res.deferred:
-		if err := r.d.Svc.Scripts.DeferJob(dctx, job.TenantID, job.ID, DeferFor); err != nil {
+		if err := r.d.Svc.Scripts.DeferJob(dctx, job.TenantID, job.ID, job.ClaimToken, DeferFor); err != nil {
 			slog.Error("deferring script job", "job_id", job.ID, "error", err)
 		}
 		return nil
 	case res.retired:
-		if err := r.d.Svc.Scripts.PauseJob(dctx, job.TenantID, job.ID, res.failure); err != nil {
+		if err := r.d.Svc.Scripts.PauseJob(dctx, job.TenantID, job.ID, job.ClaimToken, res.failure); err != nil {
 			slog.Error("pausing script job", "job_id", job.ID, "error", err)
 		}
 		return nil

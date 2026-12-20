@@ -54,7 +54,12 @@ func workspaceHandler(name string, svc *AgentService) tools.HandlerFunc {
 		if err != nil {
 			return "", err
 		}
-		return svc.runWorkspaceTool(ec.Ctx, w, sess, name, args)
+		w.cmdFailed = false
+		out, err = svc.runWorkspaceTool(ec.Ctx, w, sess, name, args)
+		if w.cmdFailed {
+			ec.MarkFailed()
+		}
+		return out, err
 	}
 }
 

@@ -439,8 +439,13 @@ As built (P5):
   made by the admin tool `add_builtin_agent` (create, roles, grants in one step; undone
   if a step fails). Charters live in each app's `prompts/system_charter_*.tmpl`.
 - Scheduled runs use their own prompt templates (`system_agent_cron.tmpl`,
-  `user_agent_cron.tmpl`), so hooks added to the task-run prompt (workspaces, kept
-  files) do not reach them yet.
+  `user_agent_cron.tmpl`). The sandbox, kept-file and library-script blocks are one
+  shared template (`system_agent_workspace.tmpl`) that both system prompts include, and
+  `executeCron` opens and closes the run's workspace exactly as a task run does
+  (`beginWork`): same lazy sandbox, same sync-back, and for a run about one person only
+  that person's `keep/agent/users/<name>/`. A scheduled run has no task, so what
+  sync-back refused is appended to the run's summary instead of a task comment (a count
+  only when the run is about one person, because an admin can read the summary).
 
 Most scheduled work stays as code: the Square menu check, the Square, shifts, events
 and calendar syncs, shift notices, task categorize and resolutions, maintenance.

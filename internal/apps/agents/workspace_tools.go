@@ -174,6 +174,11 @@ func wsBash(ctx context.Context, w *workspace, sess SandboxSession, args toolArg
 		return "", fmt.Errorf("the command could not be run in the sandbox: %w", err)
 	}
 	w.diskFull = res.Killed == SandboxKilledDisk
+	// A command that exited non-zero, timed out or was stopped is an
+	// ordinary result the model reads, but it did not do what was asked:
+	// a finish_task_run sent in the same turn is held back (the handler
+	// passes the mark on to the agent loop).
+	w.cmdFailed = res.ExitCode != 0 || res.TimedOut || res.Killed != ""
 	return formatExec(res, timeout), nil
 }
 

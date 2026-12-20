@@ -70,6 +70,18 @@ func TestScripts_ScheduledOutputIsRoutedAsItsOwnerAndQuoted(t *testing.T) {
 	agents.ScenarioOutputRouting(t, fake)
 }
 
+func TestScripts_MemoryOutputIsNeverAStandingInstruction(t *testing.T) {
+	agents.ScenarioScriptMemoryNeverFeedback(t, fake)
+}
+
+func TestScripts_JobsAndAgentSchedulesKeepTheirOwnRules(t *testing.T) {
+	agents.ScenarioScriptJobsBesideAgentSchedules(t, fake)
+}
+
+func TestScripts_DeferralAtTheScriptCapLeavesTheLanesFree(t *testing.T) {
+	agents.ScenarioDeferralBesideTheLaneCap(t, fake)
+}
+
 func TestScripts_ArgsAreValidatedBeforeAnythingRuns(t *testing.T) {
 	agents.ScenarioArgs(t, fake)
 }

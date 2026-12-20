@@ -105,6 +105,30 @@ func TestWorkspace_KeepOverflowSavesWhatWasListed_RealRunner(t *testing.T) {
 	agents.ScenarioKeepOverflow(t, realRunner)
 }
 
+func TestWorkspace_ScheduledRunKeepsAFileForItsNextRun_Fake(t *testing.T) {
+	agents.ScenarioCronWorkspace(t, fake)
+}
+
+func TestWorkspace_ScheduledRunKeepsAFileForItsNextRun_RealRunner(t *testing.T) {
+	agents.ScenarioCronWorkspace(t, realRunner)
+}
+
+func TestWorkspace_ScheduledRunAboutOnePersonHasOnlyTheirFiles_Fake(t *testing.T) {
+	agents.ScenarioCronSubjectFiles(t, fake)
+}
+
+func TestWorkspace_ScheduledRunAboutOnePersonHasOnlyTheirFiles_RealRunner(t *testing.T) {
+	agents.ScenarioCronSubjectFiles(t, realRunner)
+}
+
+func TestWorkspace_FinishIsHeldAfterAFailedWorkspaceCall_Fake(t *testing.T) {
+	agents.ScenarioFinishHeldAfterFailedWorkspaceCall(t, fake)
+}
+
+func TestWorkspace_FinishIsHeldAfterAFailedWorkspaceCall_RealRunner(t *testing.T) {
+	agents.ScenarioFinishHeldAfterFailedWorkspaceCall(t, realRunner)
+}
+
 // realRunnerWithLimits is realRunner with per-session limits required:
 // every command runs in a systemd user scope with memory, task and CPU
 // caps, as a production runner does. The other real-runner tests run
