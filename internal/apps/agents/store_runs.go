@@ -187,9 +187,17 @@ func spendSince(ctx context.Context, q querier, tenantID, agentID uuid.UUID, sin
 	return usd, nil
 }
 
+// keySourceMixed is agent_runs.key_source for a run whose stretches did
+// not all run on the same key.
+const keySourceMixed = "mixed"
+
 // markRunStarted flips a run to running and records its session, its model
 // and which Anthropic key it runs on (the tenant's own or Kit's global
 // one, with the key's last four characters; never the key).
+// A run that resumes on a different key than an earlier stretch ran on
+// (the tenant added, changed or removed its key while the run waited on a
+// card) is recorded as 'mixed', with the latest suffix: its cost sums
+// every stretch, so naming one key would misattribute the rest.
 // It clears any pending wake: the stretch that starts now reads the task
 // as it stands, so it sees whatever the wake was about.
 // Only from the two states a run can start from, so a second scheduler
@@ -197,11 +205,13 @@ func spendSince(ctx context.Context, q querier, tenantID, agentID uuid.UUID, sin
 func markRunStarted(ctx context.Context, q querier, tenantID, runID, sessionID uuid.UUID, model string, key anthropic.KeyInfo) (bool, error) {
 	tag, err := q.Exec(ctx, `
 		UPDATE agent_runs SET status = 'running', session_id = $3, model = $4,
-			key_source = $5, key_suffix = $6,
+			key_source = CASE WHEN started_at IS NOT NULL AND (key_source <> $5 OR key_suffix <> $6)
+				THEN $7 ELSE $5 END,
+			key_suffix = $6,
 			started_at = COALESCE(started_at, now()), waiting_since = NULL,
 			wake_requested_at = NULL, wake_requested_by = NULL
 		WHERE tenant_id = $1 AND id = $2 AND status IN ('queued', 'waiting_decision')`,
-		tenantID, runID, sessionID, model, string(key.Source), key.Suffix)
+		tenantID, runID, sessionID, model, string(key.Source), key.Suffix, keySourceMixed)
 	if err != nil {
 		return false, fmt.Errorf("starting agent run: %w", err)
 	}

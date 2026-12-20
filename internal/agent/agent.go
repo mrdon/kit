@@ -228,7 +228,7 @@ func (a *Agent) RunWithResult(ctx context.Context, in RunInput) (RunResult, erro
 		stop, err := a.step(ctx, in, st, i)
 		if err != nil {
 			if (anthropic.IsRateLimit(err) || anthropic.IsCoolingDown(err)) && !in.Session.BotInitiated {
-				a.sendRateLimitNotice(ctx, st.ec, in)
+				a.sendLimitNotice(ctx, st.ec, in, err)
 				return st.result, nil
 			}
 			var rejected *anthropic.KeyRejectedError

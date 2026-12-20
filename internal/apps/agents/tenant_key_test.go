@@ -343,3 +343,96 @@ func TestRun_UnreadableKeyIsNotRecordedAsGlobal(t *testing.T) {
 		t.Errorf("%d model calls went out with no usable key", n)
 	}
 }
+
+// A person writes while the workspace's own key is resting after a 429
+// that asked for longer than they should be kept waiting. They are told
+// it is the key's rate limit and roughly how long, not that their
+// conversation is too long: a new thread would meet the same rest.
+func TestAgentLoop_RestingKeyTellsThePersonItIsTheRateLimitAndHowLong(t *testing.T) {
+	w := newWorld(t)
+	api := w.withKeys()
+	w.llm.refuse = func(anthropic.Request) (int, string) { return http.StatusTooManyRequests, "45" }
+	user, err := models.GetUserByID(w.ctx, w.pool, w.tenant.ID, w.maya.UserID)
+	if err != nil || user == nil {
+		t.Fatalf("loading user: %v", err)
+	}
+	session, err := models.GetOrCreateSession(w.ctx, w.pool, w.tenant.ID, "D_resting_"+uuid.NewString()[:8], "", user.ID)
+	if err != nil {
+		t.Fatalf("creating session: %v", err)
+	}
+	sentBefore := len(w.slack.Captured)
+
+	start := time.Now()
+	err = instance.agent.Run(context.Background(), agent.RunInput{
+		Slack: w.slack, Tenant: w.tenant, User: user, Session: session,
+		Channel: session.SlackChannelID, UserText: "what's on tonight?", Model: "claude-resting-" + uuid.NewString()[:8],
+	})
+	if err != nil {
+		t.Fatalf("run err = %v, want nil: the person was told", err)
+	}
+	if took := time.Since(start); took > anthropic.InteractiveRetryBudget {
+		t.Fatalf("a 45s rest held the person for %s", took.Round(time.Second))
+	}
+	if n := len(api.seen()); n != 1 {
+		t.Errorf("model calls = %d, want 1: the rest is past an interactive budget, so nothing retries", n)
+	}
+	var said []string
+	for _, m := range w.slack.Captured[sentBefore:] {
+		if m.Text != "_Thinking..._" {
+			said = append(said, m.Text)
+		}
+	}
+	notice := strings.Join(said, "\n")
+	if !strings.Contains(notice, "rate limit") || !strings.Contains(notice, "about a minute") {
+		t.Errorf("the notice should name the rate limit and roughly how long, got %q", notice)
+	}
+	if strings.Contains(notice, "getting too long") || strings.Contains(notice, testTenantKey) {
+		t.Errorf("the notice blames the conversation or leaks the key: %q", notice)
+	}
+}
+
+// A run's cost sums every stretch, so its key must not name only the
+// last one: resumed on a different key, it is recorded as mixed.
+func TestRun_ResumedOnAnotherKeyIsRecordedAsMixed(t *testing.T) {
+	w := newWorld(t)
+	a := w.agent("Promo Writer")
+	w.assign("Write a post", a.UserID)
+	run := w.onlyRun()
+	session, err := models.GetOrCreateSession(w.ctx, w.pool, w.tenant.ID, "run-"+uuid.NewString()[:8], "", a.UserID)
+	if err != nil {
+		t.Fatalf("creating session: %v", err)
+	}
+	tenantKey := anthropic.KeyInfo{Source: anthropic.KeySourceTenant, Suffix: "5151"}
+	globalKey := anthropic.KeyInfo{Source: anthropic.KeySourceGlobal, Suffix: "0000"}
+	park := func() {
+		t.Helper()
+		if _, err := w.pool.Exec(w.ctx, `UPDATE agent_runs SET status = 'waiting_decision' WHERE tenant_id = $1 AND id = $2`,
+			w.tenant.ID, run.ID); err != nil {
+			t.Fatalf("parking the run: %v", err)
+		}
+	}
+	start := func(key anthropic.KeyInfo, wantSource, wantSuffix string) {
+		t.Helper()
+		ok, err := markRunStarted(w.ctx, w.pool, w.tenant.ID, run.ID, session.ID, "claude-test", key)
+		if err != nil || !ok {
+			t.Fatalf("markRunStarted = %v, %v", ok, err)
+		}
+		got, err := getRun(w.ctx, w.pool, w.tenant.ID, run.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.KeySource != wantSource || got.KeySuffix != wantSuffix {
+			t.Errorf("after a stretch on %s/%s the run records %s/%s, want %s/%s",
+				key.Source, key.Suffix, got.KeySource, got.KeySuffix, wantSource, wantSuffix)
+		}
+	}
+	// The first stretch is never mixed, though the column defaults to
+	// 'global' before any stretch ran.
+	start(tenantKey, "tenant", "5151")
+	park()
+	start(tenantKey, "tenant", "5151")
+	park()
+	start(globalKey, keySourceMixed, "0000")
+	park()
+	start(globalKey, keySourceMixed, "0000")
+}

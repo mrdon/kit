@@ -356,10 +356,15 @@ demand, and scopes that keep each memory where it belongs.
   (a bug to fix). The model resolver stays on the global key.
 - A 429 on a tenant's key cools down only that key, for that model. The global key is
   shared, so it is never parked locally; the client's retry loop handles its 429s.
-  The loop picks the key and checks its cooldown on every attempt: a tenant key's 429
-  is retried once its wait is over, and a retry that would land inside the cooldown is
-  refused locally (`CooldownError`) and ends the call. A rejected key (401), a key
-  that may not use the model (403) and a resting key are never retried. A
+  The retry loop knows about the cooldown: after a tenant key's 429 it waits until
+  the key's rest ends (the `retry-after`, 10 s when there is none, 1 s when it says
+  zero or a past date) and then makes a real request, so one 429 followed by a 200 is
+  two calls and a success whatever the header. A rest longer than the caller's retry
+  budget (10 s for a person waiting) or than one wait may be (60 s) ends the call at
+  once with the `CooldownError`, without sleeping; the person is told it is the key's
+  rate limit and roughly how long, not to start a new thread. A rejected key (401) and
+  a key that may not use the model (403) are never retried. A run that resumes on a
+  different key than it started on records `key_source = 'mixed'`. A
   key Anthropic rejects (401 `authentication_error`) mid-run fails the run and notifies
   the admins; never silently falls back. The mark clears on the key's next success.
 

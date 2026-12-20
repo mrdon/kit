@@ -32,17 +32,20 @@ const (
 // fakeAPI stands in for api.anthropic.com. It records the key on every
 // request and answers by key: 200 unless a status is set for it.
 type fakeAPI struct {
-	mu         sync.Mutex
-	seen       []string       // "<path> <key>"
-	status     map[string]int // by key, or by "key model"
-	errType    string         // overrides the error type that goes with the status
+	mu     sync.Mutex
+	seen   []string       // "<path> <key>"
+	status map[string]int // by key, or by "key model"
+	// script, by key, is the statuses for that key's next calls in turn
+	// (0 means accept); once it runs out, status applies.
+	script     map[string][]int
+	errType    string // overrides the error type that goes with the status
 	retryAfter string
 	srv        *httptest.Server
 }
 
 func newFakeAPI(t *testing.T) *fakeAPI {
 	t.Helper()
-	f := &fakeAPI{status: map[string]int{}}
+	f := &fakeAPI{status: map[string]int{}, script: map[string][]int{}}
 	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		key := r.Header.Get("x-api-key")
 		var body struct{ Model string }
@@ -52,6 +55,9 @@ func newFakeAPI(t *testing.T) *fakeAPI {
 		status := f.status[key]
 		if s, ok := f.status[key+" "+body.Model]; ok {
 			status = s
+		}
+		if next := f.script[key]; len(next) > 0 {
+			status, f.script[key] = next[0], next[1:]
 		}
 		retry, errType := f.retryAfter, f.errType
 		f.mu.Unlock()
@@ -74,6 +80,13 @@ func newFakeAPI(t *testing.T) *fakeAPI {
 	}))
 	t.Cleanup(f.srv.Close)
 	return f
+}
+
+// then scripts the statuses of a key's next calls.
+func (f *fakeAPI) then(key string, statuses ...int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.script[key] = statuses
 }
 
 func (f *fakeAPI) setStatus(key string, status int) {
@@ -237,13 +250,12 @@ func TestRateLimit_CoolsDownOnlyThatTenantKeyAndModel(t *testing.T) {
 	clock := time.Now()
 	t.Cleanup(anthropic.SetNowForTest(func() time.Time { return clock }))
 
-	ctxA := anthropic.WithKey(context.Background(), uuid.New(), tenantAKey)
+	// A person is waiting on tenant A's calls, so a 30 s rest is more
+	// than they may wait: the call ends at once with the cooldown.
+	ctxA := anthropic.WithRetryBudget(anthropic.WithKey(context.Background(), uuid.New(), tenantAKey), anthropic.InteractiveRetryBudget)
 	ctxB := anthropic.WithKey(context.Background(), uuid.New(), tenantBKey)
 	ctxG := anthropic.WithGlobalKey(context.Background())
 
-	// CreateMessage retries a 429 (retry.go). The 429 from the API rested
-	// the key, so the retry is refused locally: the call ends with the
-	// cooldown, having reached the API once.
 	waits, restore := anthropic.SetSleepForTest()
 	t.Cleanup(restore)
 	api.setStatus(tenantAKey+" big-model", http.StatusTooManyRequests)
@@ -253,10 +265,10 @@ func TestRateLimit_CoolsDownOnlyThatTenantKeyAndModel(t *testing.T) {
 		t.Fatalf("first call: err = %v, want the cooldown its 429 started", err)
 	}
 	if n := api.calls(tenantAKey); n != 1 {
-		t.Fatalf("first call reached the API %d times, want 1: the retry must be refused locally", n)
+		t.Fatalf("first call reached the API %d times, want 1", n)
 	}
-	if w := waits(); len(w) != 1 || w[0] != 30*time.Second {
-		t.Errorf("waits = %v, want one of 30s (the retry-after)", w)
+	if w := waits(); len(w) != 0 {
+		t.Errorf("waits = %v, want none: a rest that does not fit the budget is not slept on", w)
 	}
 
 	// Anthropic would accept the key again, but it is resting: the call is

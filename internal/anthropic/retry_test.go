@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // fakeSleep swaps the retry loop's wait for one that records what it was
@@ -196,5 +198,59 @@ func TestRetryAfterHeader(t *testing.T) {
 		if got := ParseRetryAfter(h, now); got != want {
 			t.Errorf("ParseRetryAfter(%q) = %v, want %v", v, got, want)
 		}
+	}
+}
+
+// Two requests on one tenant's key are in flight and both get a 429 with
+// Retry-After 5, the second 100 ms after the first. The first sleeps its
+// five seconds and wakes inside the rest the second one extended; it
+// waits out the remainder and then makes a real request, which succeeds.
+// (It used to sleep and then fail on that rest.)
+func TestCreateMessage_ConcurrentTenant429sWaitOutTheExtendedRest(t *testing.T) {
+	var calls atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if calls.Add(1) == 1 {
+			w.Header().Set("Retry-After", "5")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"type":"error","error":{"type":"rate_limit_error"}}`))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(Response{Type: "message", StopReason: "end_turn",
+			Content: []Content{{Type: "text", Text: "ok"}}})
+	}))
+	t.Cleanup(srv.Close)
+	c := NewClientAt("global-key", srv.URL)
+	ctx := WithKey(context.Background(), uuid.New(), "sk-ant-tenant-concurrent")
+
+	clock := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	var waits []time.Duration
+	origNow, origSleep := now, sleepFn
+	t.Cleanup(func() { now, sleepFn = origNow, origSleep })
+	now = func() time.Time { return clock }
+	sleepFn = func(_ context.Context, d time.Duration) error {
+		if len(waits) == 0 {
+			// The other request's 429 lands 100 ms into this sleep.
+			clock = clock.Add(100 * time.Millisecond)
+			k, _ := c.pickKey(ctx)
+			h := http.Header{}
+			h.Set("Retry-After", "5")
+			c.startCooldown(k, "m", h)
+			d -= 100 * time.Millisecond
+			waits = append(waits, 100*time.Millisecond+d)
+		} else {
+			waits = append(waits, d)
+		}
+		clock = clock.Add(d)
+		return nil
+	}
+
+	if _, err := c.CreateMessage(ctx, &Request{Model: "m", MaxTokens: 1}); err != nil {
+		t.Fatalf("err = %v after %d call(s) and waits %v; want success once the extended rest is over", err, calls.Load(), waits)
+	}
+	if n := calls.Load(); n != 2 {
+		t.Errorf("calls = %d, want 2", n)
+	}
+	if len(waits) != 2 || waits[0] != 5*time.Second || waits[1] != 100*time.Millisecond {
+		t.Errorf("waits = %v, want 5s and then the 100ms the other request added", waits)
 	}
 }

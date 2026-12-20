@@ -17,9 +17,11 @@ package anthropic
 // The request path consults this in two places: checkCooldown before a
 // request goes out, startCooldown when a 429 comes back. A cooling key
 // answers with *CooldownError, which is not an *APIError and for which
-// IsRateLimit is false (ask IsCoolingDown): a retry loop that retries 429s
-// leaves it alone, which is right, because the wait is known and usually
-// longer than a retry loop should sit.
+// IsRateLimit is false (ask IsCoolingDown): a loop that retries 429s by
+// backing off must not treat it as one, because the wait is known.
+// CreateMessage's own loop (retry.go) reads that wait: it sleeps until
+// the rest ends when that fits the caller's budget and then makes a real
+// request, and otherwise returns the CooldownError at once.
 
 import (
 	"crypto/sha256"
@@ -91,15 +93,21 @@ func (c *Client) startCooldown(k pickedKey, model string, h http.Header) {
 	cooldowns.mu.Unlock()
 }
 
+// minCooldown is the shortest rest. A 429 that says "retry now"
+// (retry-after 0, or a date already past) still rests the key this long,
+// so a burst doesn't turn into a tight loop against Anthropic.
+const minCooldown = time.Second
+
 // cooldownFor is how long a 429 rests a key: what its retry-after asks
-// (read by ParseRetryAfter, the package's one parser of that header),
-// defaultCooldown when it has none worth using, bounded either way.
+// (read by retryAfterHeader, the package's one parser of that header),
+// bounded both ways. Only a 429 with no readable retry-after at all gets
+// defaultCooldown; one that says zero rests for minCooldown.
 func cooldownFor(h http.Header) time.Duration {
-	d := ParseRetryAfter(h, now())
-	if d <= 0 {
+	d, present := retryAfterHeader(h, now())
+	if !present {
 		d = defaultCooldown
 	}
-	return min(max(d, time.Second), maxCooldown)
+	return min(max(d, minCooldown), maxCooldown)
 }
 
 // CooldownError is returned, without calling the API, while a tenant's

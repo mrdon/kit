@@ -466,17 +466,3 @@ func (a *Agent) sendKeyRejectedNotice(ctx context.Context, ec *tools.ExecContext
 		_ = in.Slack.PostMessage(ctx, in.Channel, in.ThreadTS, notice)
 	}
 }
-
-// sendRateLimitNotice replies with a friendly "start a new thread"
-// message when we get a 429 from the Claude API. The common cause is a
-// long-running thread whose session history has pushed the per-minute
-// input-token budget over the limit — retrying in-thread won't help
-// because every subsequent call replays the same bloated history.
-func (a *Agent) sendRateLimitNotice(ctx context.Context, ec *tools.ExecContext, in RunInput) {
-	notice := "The conversation is getting too long for me to keep up. Please start a new thread (or DM) to continue — I'll have a fresh slate there."
-	if ec.Responder != nil {
-		_ = ec.Responder.Send(ctx, notice)
-		return
-	}
-	_ = in.Slack.PostMessage(ctx, in.Channel, in.ThreadTS, notice)
-}

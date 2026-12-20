@@ -5,6 +5,7 @@ package llmkeystest
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -156,4 +157,116 @@ func (a *API) WaitForKeys(t testing.TB, n int) []string {
 	}
 	t.Fatalf("waited for %d model calls, saw %d", n, len(a.Keys()))
 	return nil
+}
+
+// loopbackOnly passes requests to this machine through and refuses every
+// other host.
+type loopbackOnly struct {
+	t    testing.TB
+	next http.RoundTripper
+}
+
+func (l loopbackOnly) RoundTrip(r *http.Request) (*http.Response, error) {
+	if host := r.URL.Hostname(); host != "127.0.0.1" && host != "localhost" && host != "::1" {
+		l.t.Errorf("the code under test tried to reach %s; a test must not leave this machine", host)
+		return nil, errors.New("llmkeystest: outside calls are refused in tests")
+	}
+	return l.next.RoundTrip(r)
+}
+
+// RefuseOutsideCalls makes every HTTP client that uses the default
+// transport (Kit's Slack client does) fail a request to anywhere but this
+// machine, and fail the test with it, for entry points that build their
+// own Slack client from a stored token.
+func RefuseOutsideCalls(t testing.TB) {
+	t.Helper()
+	prev := http.DefaultTransport
+	http.DefaultTransport = loopbackOnly{t: t, next: prev}
+	t.Cleanup(func() { http.DefaultTransport = prev })
+}
+
+// Tenant creates a throwaway workspace with one admin, removed with the
+// test. withKey stores key as its own Anthropic key.
+func Tenant(t testing.TB, pool *pgxpool.Pool, enc *crypto.Encryptor, key string, withKey bool) (*models.Tenant, *models.User) {
+	t.Helper()
+	ctx := context.Background()
+	teamID := "T_keystamp_" + uuid.NewString()
+	botToken, err := enc.Encrypt("xoxb-fake-not-a-token")
+	if err != nil {
+		t.Fatalf("encrypting bot token: %v", err)
+	}
+	tenant, err := models.UpsertTenant(ctx, pool, teamID, "Key Stamp", botToken,
+		models.SanitizeSlug("keystamp-"+uuid.NewString(), teamID), nil, nil)
+	if err != nil {
+		t.Fatalf("creating tenant: %v", err)
+	}
+	t.Cleanup(func() { _, _ = pool.Exec(context.Background(), "DELETE FROM tenants WHERE id = $1", tenant.ID) })
+	user, err := models.GetOrCreateUser(ctx, pool, tenant.ID, "U_key_"+uuid.NewString()[:8], "Key Admin", "UTC")
+	if err != nil {
+		t.Fatalf("creating user: %v", err)
+	}
+	for _, role := range []string{models.RoleMember, models.RoleAdmin} {
+		if _, err := models.GetOrCreateRole(ctx, pool, tenant.ID, role, role); err != nil {
+			t.Fatalf("creating %s role: %v", role, err)
+		}
+		if err := models.AssignRole(ctx, pool, tenant.ID, user.ID, role); err != nil {
+			t.Fatalf("assigning %s: %v", role, err)
+		}
+	}
+	if withKey {
+		StoreKey(t, pool, enc, tenant.ID, user.ID, key)
+	}
+	return tenant, user
+}
+
+// Entry is one way into Kit that ends in a model call.
+type Entry struct {
+	Name string
+	// Run drives the entry point for tenant, from a context nobody has
+	// stamped, against llm. It must make at least one model call.
+	Run func(t *testing.T, llm *anthropic.Client, tenant *models.Tenant, user *models.User)
+}
+
+// CheckEntries drives each entry point for a tenant with its own key and
+// one without, and fails if any model call used the wrong key or went
+// out on a context nobody stamped. It is the run-time check that the
+// tenant's key reaches an entry point's model calls: the call-site
+// tripwire in llmkeys reads source, and misses a stamp that is removed
+// from a path it believes is covered.
+func CheckEntries(t *testing.T, pool *pgxpool.Pool, entries ...Entry) {
+	t.Helper()
+	const tenantKey = "sk-ant-fake-tenant-8383"
+	enc := Encryptor(t)
+	Configure(t, pool, enc)
+	RefuseOutsideCalls(t)
+	for _, e := range entries {
+		t.Run(e.Name, func(t *testing.T) {
+			api := NewAPI(t)
+			keyed, keyedUser := Tenant(t, pool, enc, tenantKey, true)
+			plain, plainUser := Tenant(t, pool, enc, tenantKey, false)
+			noUnstamped := WatchUnstamped(t)
+
+			e.Run(t, api.Client(), keyed, keyedUser)
+			first := api.Keys()
+			if len(first) == 0 {
+				t.Fatal("the entry point made no model call for the tenant with a key: the check proves nothing")
+			}
+			for i, k := range first {
+				if k != tenantKey {
+					t.Errorf("model call %d for the tenant with its own key used %q, want its key", i+1, k)
+				}
+			}
+			e.Run(t, api.Client(), plain, plainUser)
+			rest := api.Keys()[len(first):]
+			if len(rest) == 0 {
+				t.Fatal("the entry point made no model call for the tenant without a key")
+			}
+			for i, k := range rest {
+				if k != GlobalKey {
+					t.Errorf("model call %d for the tenant without a key used %q, want the global key", i+1, k)
+				}
+			}
+			noUnstamped()
+		})
+	}
 }
