@@ -70,7 +70,6 @@ func TestMemoryContext_AgentIndex(t *testing.T) {
 	idx := BuildKnowledgeContext(w.ctx, w.pool, about(w.writer, w.don), w.tenant)
 	for _, want := range []string{
 		"## Memory",
-		"instagram-voice [feedback] — Length limit for Instagram copy",
 		"don-puns [fact] — Don's taste in captions",
 		"no-prices [feedback] — No prices in social posts",
 		"Role marketing",
@@ -84,6 +83,9 @@ func TestMemoryContext_AgentIndex(t *testing.T) {
 	}
 	for _, not := range []string{
 		"BODY-OWN", "BODY-DON", // the agent's own named memories show no body
+		// A note the agent left itself is kept out of a run about one
+		// person: it may have come out of somebody else's material.
+		"instagram-voice",
 		"eve-puns", "BODY-EVE", // another subject
 		"triage-rules", "BODY-OTHER", // another agent
 		"don-private", "BODY-PRIVATE", // a person's own
@@ -92,6 +94,9 @@ func TestMemoryContext_AgentIndex(t *testing.T) {
 		if strings.Contains(idx, not) {
 			t.Errorf("index should not contain %q:\n%s", not, idx)
 		}
+	}
+	if plain := BuildKnowledgeContext(w.ctx, w.pool, w.writer, w.tenant); !strings.Contains(plain, "instagram-voice [feedback] — Length limit for Instagram copy") {
+		t.Errorf("a run about nobody should list the agent's own note:\n%s", plain)
 	}
 	// What a person wrote for the role is an instruction: given in full.
 	if !strings.Contains(idx, "(role:marketing) BODY-ROLE never post prices") {
@@ -214,7 +219,6 @@ func TestMemoryContext_AgentRunGetsPeoplesStandingInstructionsInFull(t *testing.
 		"(agent:Copywriter) RULE-AGENT sign off as the taproom team",
 		"(agent:Copywriter, about Don) RULE-ABOUT-DON send Don drafts before noon",
 		"## Memory",
-		"caption-length [feedback] — Caption length", // its own note stays an index line
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("the run prompt is missing %q:\n%s", want, got)
@@ -234,9 +238,17 @@ func TestMemoryContext_AgentRunGetsPeoplesStandingInstructionsInFull(t *testing.
 			t.Errorf("the standing instructions should not contain %q:\n%s", not, got)
 		}
 	}
-	// With no subject, nothing about a person.
-	if plain := BuildKnowledgeContext(w.ctx, w.pool, w.writer, w.tenant); strings.Contains(plain, "RULE-ABOUT-DON") || !strings.Contains(plain, "RULE-ROLE") {
+	if strings.Contains(got, "caption-length") {
+		t.Errorf("the agent's own note should not be in a run about one person:\n%s", got)
+	}
+	// With no subject, nothing about a person, and its own note as an
+	// index line.
+	plain := BuildKnowledgeContext(w.ctx, w.pool, w.writer, w.tenant)
+	if strings.Contains(plain, "RULE-ABOUT-DON") || !strings.Contains(plain, "RULE-ROLE") {
 		t.Errorf("a run with no subject gets the role's instructions and nobody's personal ones:\n%s", plain)
+	}
+	if !strings.Contains(plain, "caption-length [feedback] — Caption length") || strings.Contains(strings.SplitN(plain, "## Memory", 2)[0], "RULE-SELF") {
+		t.Errorf("its own note should be an index line in a run about nobody:\n%s", plain)
 	}
 
 	// Bounded like a person's: a long one is cut, and only so many shown.

@@ -45,11 +45,14 @@ type Agent struct {
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
 	SlackUserID    string
+	// BuiltinKind is the built-in this agent was made from
+	// (add_builtin_agent); empty for one an admin wrote.
+	BuiltinKind string
 }
 
 const agentColumns = `p.tenant_id, p.user_id, COALESCE(u.display_name, ''), p.description,
 	p.default_model, p.icon_emoji, p.enabled, p.max_turns_per_run, p.max_runs_per_task,
-	p.daily_budget_usd::float8, p.created_by, p.deleted_at, p.created_at, p.updated_at, u.slack_user_id, p.home_channel`
+	p.daily_budget_usd::float8, p.created_by, p.deleted_at, p.created_at, p.updated_at, u.slack_user_id, p.home_channel, p.builtin_kind`
 
 const agentFrom = ` FROM agent_profiles p JOIN users u ON u.id = p.user_id AND u.tenant_id = p.tenant_id `
 
@@ -57,7 +60,7 @@ func scanAgent(row pgx.Row) (*Agent, error) {
 	a := &Agent{}
 	err := row.Scan(&a.TenantID, &a.UserID, &a.Name, &a.Description, &a.DefaultModel,
 		&a.IconEmoji, &a.Enabled, &a.MaxTurnsPerRun, &a.MaxRunsPerTask, &a.DailyBudgetUSD,
-		&a.CreatedBy, &a.DeletedAt, &a.CreatedAt, &a.UpdatedAt, &a.SlackUserID, &a.HomeChannel)
+		&a.CreatedBy, &a.DeletedAt, &a.CreatedAt, &a.UpdatedAt, &a.SlackUserID, &a.HomeChannel, &a.BuiltinKind)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil //nolint:nilnil // not found is not an error
 	}
@@ -274,7 +277,7 @@ func listUsableAgents(ctx context.Context, q querier, tenantID uuid.UUID, roleID
 		err := rows.Scan(&a.TenantID, &a.UserID, &a.Name, &a.Description, &a.DefaultModel,
 			&a.IconEmoji, &a.Enabled, &a.MaxTurnsPerRun, &a.MaxRunsPerTask, &a.DailyBudgetUSD,
 			&a.CreatedBy, &a.DeletedAt, &a.CreatedAt, &a.UpdatedAt, &a.SlackUserID, &a.HomeChannel,
-			&a.RoleIDs, &a.RoleNames)
+			&a.BuiltinKind, &a.RoleIDs, &a.RoleNames)
 		if err != nil {
 			return nil, fmt.Errorf("scanning usable agent: %w", err)
 		}

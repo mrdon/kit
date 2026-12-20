@@ -20,6 +20,7 @@ import (
 	"github.com/mrdon/kit/internal/apps/agents/agenthooks"
 	"github.com/mrdon/kit/internal/apps/cards"
 	"github.com/mrdon/kit/internal/apps/task"
+	"github.com/mrdon/kit/internal/auth"
 	"github.com/mrdon/kit/internal/crypto"
 	"github.com/mrdon/kit/internal/models"
 	"github.com/mrdon/kit/internal/scheduler"
@@ -40,6 +41,10 @@ type AgentsApp struct {
 	// enc opens the tenant's own Anthropic key, if it has one, so a run
 	// can use it and record that it did.
 	enc *crypto.Encryptor
+	// signer authenticates the console API; baseURL is Kit's own address,
+	// for links in cards. Both set by Configure.
+	signer  *auth.SessionSigner
+	baseURL string
 }
 
 var instance *AgentsApp
@@ -52,10 +57,12 @@ func init() {
 // Configure hands the app what a run needs: the agent loop, the encryptor
 // that opens tenant bot tokens, and the scheduler to kick when a run is
 // queued. Called once at startup after the scheduler exists.
-func Configure(ag *agent.Agent, enc *crypto.Encryptor, kicker Kicker) {
+func Configure(ag *agent.Agent, enc *crypto.Encryptor, kicker Kicker, signer *auth.SessionSigner, baseURL string) {
 	if instance == nil || instance.svc == nil {
 		return
 	}
+	instance.signer = signer
+	instance.baseURL = baseURL
 	instance.agent = ag
 	instance.enc = enc
 	instance.svc.kicker = kicker
@@ -98,9 +105,11 @@ func (a *AgentsApp) Init(pool *pgxpool.Pool) {
 	}
 	cards.SetAgentAnswerHook(a.svc.onCardAnswered)
 	agenthooks.SetTaskOfJob(a.svc.taskOfJob)
+	services.OnAgentRolesChanged = a.svc.onRolesChanged
 	scheduler.RegisterJobRunner(&runner{app: a})
 	scheduler.RegisterJobRunner(&cronRunner{app: a})
 	a.registerSchedule()
+	a.registerDigest()
 }
 
 func (a *AgentsApp) Name() string { return "agents" }
@@ -126,6 +135,3 @@ func (a *AgentsApp) RegisterMCPTools(_ *pgxpool.Pool, _ *services.Services) []mc
 	}
 	return buildMCPTools(a.svc)
 }
-
-// RegisterRoutes adds nothing yet: the console pages are a later phase.
-func (a *AgentsApp) RegisterRoutes(_ apps.Mux) {}

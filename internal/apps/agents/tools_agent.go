@@ -73,7 +73,7 @@ func agentToolHandler(name string, svc *AgentService) tools.HandlerFunc {
 				return "", fmt.Errorf("parsing input: %w", err)
 			}
 		}
-		ctx := ec.Ctx
+		ctx := WithChangeSource(ec.Ctx, SourceKit)
 		if name == toolHandoff {
 			// Where the person asked, so the agent can answer there.
 			channel, thread, message := task.OriginThread(ec)

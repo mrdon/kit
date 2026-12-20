@@ -96,7 +96,6 @@ func TestMemoryRun_IndexInPromptBodyByGetMemoryScopedBySubject(t *testing.T) {
 	system := calls[0].System[0].Text
 	for _, want := range []string{
 		"## Memory",
-		"triage-rules [feedback] — How to sort mail",
 		"maya-autopay [fact] — Maya's bills on autopay",
 		"no-prices [feedback] — No prices in posts",
 		"TENANTNOTE xxxxxx",
@@ -115,7 +114,9 @@ func TestMemoryRun_IndexInPromptBodyByGetMemoryScopedBySubject(t *testing.T) {
 	}
 	// "## Standing instructions" is the guidance on taking one from a
 	// person, which a run has nobody to take from.
-	for _, not := range []string{"BODY-RULES", "BODY-MAYA", "omar-autopay", "BODY-OMAR", "promo-voice", "BODY-PROMO",
+	// "triage-rules" is a note the agent left itself: kept out of a run
+	// about one person, listed in a run about nobody (below).
+	for _, not := range []string{"triage-rules", "BODY-RULES", "BODY-MAYA", "omar-autopay", "BODY-OMAR", "promo-voice", "BODY-PROMO",
 		"## Remembered Facts", "## Standing instructions"} {
 		if strings.Contains(system, not) {
 			t.Errorf("run prompt should not contain %q", not)

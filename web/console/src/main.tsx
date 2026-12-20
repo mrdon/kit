@@ -36,6 +36,9 @@ import Roles from './pages/Roles';
 import Admin from './pages/Admin';
 import Devices from './pages/Devices';
 import Runners from './pages/Runners';
+import Agents from './pages/Agents';
+import AgentDetail from './pages/agents/AgentDetail';
+import AgentRunPage from './pages/agents/RunDetail';
 import DeviceHappyHour from './pages/device/DeviceHappyHour';
 import DeviceGlutenReduced from './pages/device/DeviceGlutenReduced';
 import DeviceEightySix from './pages/device/DeviceEightySix';
@@ -84,6 +87,7 @@ import './styles/devices.css';
 import './styles/posters.css';
 import './styles/cogs.css';
 import './styles/cogs-admin.css';
+import './styles/agents.css';
 import '@chat/chat.css';
 
 // The console is a desktop tool, not an installable PWA — it deliberately
@@ -127,6 +131,9 @@ createRoot(document.getElementById('root')!).render(
           <Route path="/admin/apps" element={<AppsSettings />} />
           <Route path="/admin/devices" element={<Devices />} />
           <Route path="/admin/runners" element={<Runners />} />
+          <Route path="/admin/agents" element={<Agents />} />
+          <Route path="/admin/agents/runs/:id" element={<AgentRunPage />} />
+          <Route path="/admin/agents/:id" element={<AgentDetail />} />
           {/* Taproom device screens: big targets, one job each. The same
               APIs as the admin pages, gated by the device's capabilities. */}
           <Route path="/device/happy-hour" element={<DeviceHappyHour />} />

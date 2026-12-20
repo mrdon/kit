@@ -22,31 +22,43 @@ type Authorization struct {
 	IsBot  bool   `json:"is_bot"`
 }
 
-// SentByThisApp reports whether the inner event is a post by Kit itself:
-// its bot user wrote it, or the post carries Kit's own app id (which a
-// post under an agent's persona does, whatever name it shows). Such a
-// post can mention Kit, and answering it would be Kit talking to itself.
-// Another app's post is not Kit's own, and is treated like a person's.
-func (o *OuterEvent) SentByThisApp() bool {
+// MentionDropReason says why an app_mention must not be answered, or ""
+// when it may be. Kit's own post is one: its bot user wrote it, or the
+// post carries Kit's own app id (which a post under an agent's persona
+// does, whatever name it shows), and answering it would be Kit talking
+// to itself. Another app's post is treated like a person's, but only
+// when it says which app it is: a bot post with no app id could be
+// Kit's own, so it is dropped rather than risk a loop.
+func (o *OuterEvent) MentionDropReason() string {
 	var ev struct {
 		User       string `json:"user"`
+		BotID      string `json:"bot_id"`
 		AppID      string `json:"app_id"`
 		BotProfile struct {
 			AppID string `json:"app_id"`
 		} `json:"bot_profile"`
 	}
 	if err := json.Unmarshal(o.Event, &ev); err != nil {
-		return false
+		return ""
 	}
+	const own = "posted by Kit itself"
 	if o.APIAppID != "" && (ev.AppID == o.APIAppID || ev.BotProfile.AppID == o.APIAppID) {
-		return true
+		return own
 	}
 	for _, a := range o.Authorizations {
 		if a.IsBot && a.UserID != "" && a.UserID == ev.User {
-			return true
+			return own
 		}
 	}
-	return false
+	if ev.BotID != "" && ev.AppID == "" && ev.BotProfile.AppID == "" {
+		return "a bot post with no app id to tell whose it is"
+	}
+	return ""
+}
+
+// SentByThisApp reports whether the inner event is a post by Kit itself.
+func (o *OuterEvent) SentByThisApp() bool {
+	return o.MentionDropReason() == "posted by Kit itself"
 }
 
 // InnerEvent is the common fields across all Slack event types.
@@ -130,7 +142,7 @@ var mentionDeniedSubtypes = map[string]bool{
 
 // DropReason says why a mention should not be processed, or "" when it
 // should. Kit's own posts are dropped earlier, by the handler, which has
-// the envelope that says who Kit is (OuterEvent.SentByThisApp).
+// the envelope that says who Kit is (OuterEvent.MentionDropReason).
 func (a *AppMentionEvent) DropReason() string {
 	if mentionDeniedSubtypes[a.SubType] {
 		return "subtype " + a.SubType

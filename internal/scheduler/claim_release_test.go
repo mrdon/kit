@@ -70,7 +70,7 @@ func TestCompletionWritesAreFencedOnTheClaim(t *testing.T) {
 			t.Errorf("%s under a lost claim = %+v, %v; want not applied", name, rel, err)
 		}
 	}
-	if err := models.UnclaimJob(f.ctx, f.pool, first.TenantID, first.ID, first.ClaimToken); err != nil {
+	if err := models.UnclaimJob(f.ctx, f.pool, first.TenantID, first.ID, first.ClaimToken, nil); err != nil {
 		t.Fatal(err)
 	}
 	row := f.row(t, "test.fence")
@@ -319,11 +319,12 @@ func (f *registryFixture) session(t *testing.T, userID uuid.UUID) *models.Sessio
 	return sess
 }
 
-// A resumed run consumes the resume marker it was claimed with. A second
-// card answered between that claim and the clear sets a new marker and
-// requeue_pending; clearing that one too left the job requeued with no
-// session to resume, so it ran again from scratch.
-func TestClearResumeSession_KeepsAMarkerSetSinceTheClaim(t *testing.T) {
+// The claim takes the resume marker off the row as it reads it. A second
+// card answered a moment later, in the same session, sets the marker
+// again with requeue_pending. When the marker was cleared by a later
+// statement that compared session ids, that second answer was wiped and
+// the job was requeued with no session to resume: a run from scratch.
+func TestClaim_TakesTheResumeMarkerSoASecondAnswerInTheSameSessionIsKept(t *testing.T) {
 	f := newRegistryFixture(t)
 	RegisterScheduledTask(ScheduledTask{Key: "test.resume", Description: "x", DefaultCron: "*/5 * * * *", Run: noopRun})
 	f.reconcile(t)
@@ -334,8 +335,8 @@ func TestClearResumeSession_KeepsAMarkerSetSinceTheClaim(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	first, second := f.session(t, u.ID), f.session(t, u.ID)
-	requeue := func(sess *models.Session) {
+	sess := f.session(t, u.ID)
+	requeue := func() {
 		t.Helper()
 		tx, err := f.pool.Begin(f.ctx)
 		if err != nil {
@@ -348,36 +349,32 @@ func TestClearResumeSession_KeepsAMarkerSetSinceTheClaim(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	requeue(first) // card one, answered while the job was idle
+	requeue() // card one, answered while the job was idle
 	jobs, err := models.ClaimDueTasksForTenants(f.ctx, f.pool, tenants, models.JobLaneFunction, 1, 0)
-	if err != nil || len(jobs) != 1 || jobs[0].ResumeSessionID == nil || *jobs[0].ResumeSessionID != first.ID {
-		t.Fatalf("claim: %+v, %v", jobs, err)
+	if err != nil || len(jobs) != 1 || jobs[0].ResumeSessionID == nil || *jobs[0].ResumeSessionID != sess.ID {
+		t.Fatalf("claim: %+v, %v; want the runner handed the session to resume", jobs, err)
 	}
-	requeue(second) // card two, answered just after the claim
-	if err := models.ClearTaskResumeSession(f.ctx, f.pool, f.tenant.ID, row.ID, *jobs[0].ResumeSessionID); err != nil {
-		t.Fatal(err)
+	if mid := f.row(t, "test.resume"); mid.ResumeSessionID != nil {
+		t.Fatalf("after the claim the row still carries the marker: %v", mid.ResumeSessionID)
 	}
-	if mid := f.row(t, "test.resume"); mid.ResumeSessionID == nil || *mid.ResumeSessionID != second.ID {
-		t.Fatalf("after the clear: resume marker %v, want the second card's session kept", mid.ResumeSessionID)
-	}
+	requeue() // card two of the same session, answered just after the claim
 	rel, err := models.CompleteTask(f.ctx, f.pool, f.tenant.ID, row.ID, jobs[0].ClaimToken, nil)
 	after := f.row(t, "test.resume")
 	if err != nil || !rel.Applied || !rel.Requeued || after.Status != models.JobStatusActive ||
-		after.ResumeSessionID == nil || *after.ResumeSessionID != second.ID {
-		t.Errorf("after the run: release %+v err %v status %q resume %v; want requeued into the second session",
+		after.ResumeSessionID == nil || *after.ResumeSessionID != sess.ID {
+		t.Fatalf("after the run: release %+v err %v status %q resume %v; want requeued into the same session",
 			rel, err, after.Status, after.ResumeSessionID)
 	}
-
-	// With nothing answered since the claim, the marker it read is consumed.
-	if _, err := f.pool.Exec(f.ctx, `
-		UPDATE jobs SET status='active', next_run_at = now() - interval '1 minute', requeue_pending = false,
-			resume_session_id = $2 WHERE id = $1`, row.ID, first.ID); err != nil {
+	// And the next claim resumes it, once.
+	jobs, err = models.ClaimDueTasksForTenants(f.ctx, f.pool, tenants, models.JobLaneFunction, 1, 0)
+	if err != nil || len(jobs) != 1 || jobs[0].ResumeSessionID == nil || *jobs[0].ResumeSessionID != sess.ID {
+		t.Fatalf("second claim: %+v, %v", jobs, err)
+	}
+	// A job nothing can run goes back with the marker it was claimed with.
+	if err := models.UnclaimJob(f.ctx, f.pool, f.tenant.ID, row.ID, jobs[0].ClaimToken, jobs[0].ResumeSessionID); err != nil {
 		t.Fatal(err)
 	}
-	if err := models.ClearTaskResumeSession(f.ctx, f.pool, f.tenant.ID, row.ID, first.ID); err != nil {
-		t.Fatal(err)
-	}
-	if cleared := f.row(t, "test.resume"); cleared.ResumeSessionID != nil {
-		t.Errorf("the consumed marker is still set: %v", cleared.ResumeSessionID)
+	if back := f.row(t, "test.resume"); back.Status != models.JobStatusActive || back.ResumeSessionID == nil || *back.ResumeSessionID != sess.ID {
+		t.Errorf("handed back: status %q resume %v, want active with its marker", back.Status, back.ResumeSessionID)
 	}
 }

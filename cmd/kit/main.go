@@ -362,7 +362,7 @@ func main() {
 
 	// Named agents: their runs are agent_task jobs this scheduler claims,
 	// so the app needs the loop and the scheduler before the first claim.
-	agents.Configure(app.Agent, enc, sched)
+	agents.Configure(app.Agent, enc, sched, sessionSigner, cfg.BaseURL)
 	wireSandbox(pool, svc, sched, enc)
 	if router := agents.NewRouter(); router != nil {
 		app.Agents = router

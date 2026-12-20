@@ -84,8 +84,8 @@ func briefLine(s string) string {
 
 func briefExtra(s string) string {
 	s = strings.TrimSpace(s)
-	if len(s) > triageExtraMax {
-		s = s[:triageExtraMax]
+	if r := []rune(s); len(r) > triageExtraMax {
+		s = string(r[:triageExtraMax])
 	}
 	return s
 }

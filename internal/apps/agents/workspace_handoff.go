@@ -159,5 +159,5 @@ func (a *AgentsApp) handBack(ctx context.Context, rc *runCtx, used usageDelta) e
 	if err := addRunUsage(sctx, a.pool, rc.tenant.ID, rc.run.ID, used); err != nil {
 		logErr("recording agent run usage", rc.run.ID, err)
 	}
-	return models.UnclaimJob(sctx, a.pool, rc.tenant.ID, rc.job.ID, rc.job.ClaimToken)
+	return models.UnclaimJob(sctx, a.pool, rc.tenant.ID, rc.job.ID, rc.job.ClaimToken, rc.job.ResumeSessionID)
 }

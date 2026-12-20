@@ -50,6 +50,9 @@ func (s *MemoryService) resolveScope(ctx context.Context, c *Caller, scope, agen
 	if c.AgentUser && agentName != "" {
 		return memoryScope{}, ErrMemoryOtherAgent
 	}
+	if forWrite && c.AgentUser && c.SubjectUserID != nil && scope != models.MemoryClassAgentUser {
+		return memoryScope{}, ErrSubjectRunMemory
+	}
 	switch scope {
 	case string(models.ScopeTypeUser):
 		if c.AgentUser {

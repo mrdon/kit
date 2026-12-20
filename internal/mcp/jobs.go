@@ -41,54 +41,7 @@ func jobMCPHandler(name string, _ *pgxpool.Pool, svc *services.Services, llm *an
 		})
 	case "update_job":
 		return mcpauth.WithCaller(func(ctx context.Context, req mcp.CallToolRequest, caller *services.Caller) (*mcp.CallToolResult, error) {
-			idStr, _ := req.RequireString("id")
-			jobID, err := uuid.Parse(idStr)
-			if err != nil {
-				return mcp.NewToolResultError("Invalid job id."), nil
-			}
-			if req.GetBool("delete", false) {
-				err = svc.Jobs.Delete(ctx, caller, jobID)
-				if errors.Is(err, services.ErrNotFound) {
-					return mcp.NewToolResultError("Job not found."), nil
-				}
-				if err != nil {
-					return nil, err
-				}
-				return mcp.NewToolResultText("Job deleted."), nil
-			}
-			desc := req.GetString("description", "")
-			policy, perr := policyFromMCP(req)
-			if perr != "" {
-				return mcp.NewToolResultError(perr), nil
-			}
-			update := services.UpdateInput{}
-			if desc != "" {
-				update.Description = &desc
-			}
-			if s, ok := req.GetArguments()["skill_name"].(string); ok {
-				update.SkillName = &s
-			}
-			update.Policy = policy
-			if cron := req.GetString("cron_expr", ""); cron != "" {
-				update.CronExpr = &cron
-			}
-			if update.Empty() {
-				return mcp.NewToolResultError(services.JobUpdateNothing), nil
-			}
-			err = svc.Jobs.Update(ctx, caller, jobID, update)
-			if msg, refused := services.JobScheduleRefusal(err); refused {
-				return mcp.NewToolResultError(msg), nil
-			}
-			if errors.Is(err, services.ErrNotFound) {
-				if update.SkillName != nil && *update.SkillName != "" {
-					return mcp.NewToolResultError(fmt.Sprintf("Job not found, or skill %q not found.", *update.SkillName)), nil
-				}
-				return mcp.NewToolResultError("Job not found."), nil
-			}
-			if err != nil {
-				return nil, err
-			}
-			return mcp.NewToolResultText("Job updated."), nil
+			return handleMCPUpdateJob(ctx, req, caller, svc)
 		})
 	default:
 		return nil

@@ -37,12 +37,16 @@ const (
 	BuiltinInboxTriage = "inbox_triage"
 
 	// triageBatchSize is how many messages one run is shown. A backlog
-	// larger than this is worked off oldest first, a batch per run.
-	triageBatchSize = 40
-	// triageMaxFailures is how many runs may fail on the same batch
-	// before the mailbox moves past it.
-	triageMaxFailures = 3
-	triageInbox       = "INBOX"
+	// larger than this is worked off oldest first, a batch per run. A
+	// message that needs a task costs about three turns (read it, look
+	// for a task that covers it, create one), so a full batch fits in
+	// triageMaxTurns with room for the briefing and a few memory calls.
+	triageBatchSize = 10
+	triageMaxTurns  = 40
+	triageInbox     = "INBOX"
+	// triageMailboxBackoff is how long a mailbox that will not open is
+	// left alone between tries.
+	triageMailboxBackoff = time.Hour
 )
 
 type triageRun = agenthooks.Run
@@ -54,6 +58,13 @@ func (a *TaskApp) registerTriage() {
 		Subjects:    a.triageSubjects,
 		Prepare:     a.prepareTriage,
 		Finished:    a.triageFinished,
+		BeforeBriefing: func(ctx context.Context, tenantID, subject uuid.UUID) error {
+			err := takeRunQuota(ctx, a.svc.pool, tenantID, subject, "pending_briefings")
+			if errors.Is(err, errRunQuota) {
+				return errors.New("this run has already filed as many briefings as its batch allows: one for the batch is enough")
+			}
+			return err
+		},
 	})
 	agenthooks.RegisterBuiltin(agenthooks.Builtin{
 		Kind:    BuiltinInboxTriage,
@@ -62,18 +73,57 @@ func (a *TaskApp) registerTriage() {
 		Charter: mustRender("system_charter_inbox_triage.tmpl", nil),
 		Model:   "anthropic:haiku",
 		Tools: []string{
-			"search_emails", "read_email", "read_attachment", toolFindSimilarTasks, "create_task", "create_briefing",
+			"search_emails", "read_email", toolFindSimilarTasks, "create_task", "create_briefing",
 			"save_memory", "search_memories", "forget_memory",
 		},
+		MaxTurnsPerRun: triageMaxTurns,
 		NextStep: "to turn inbox triage on, call schedule_agent with agent=\"{agent}\", subjects=\"" + SubjectSetEmailIntake +
-			"\", cron_expr=\"6,21,36,51 * * * *\" and instructions=\"Triage the new mail.\" From then on {agent} reads the mailboxes and the built-in " +
+			"\", cron_expr=\"" + triageCron + "\" and instructions=\"" + triageInstructions + "\" From then on {agent} reads the mailboxes and the built-in " +
 			"email intake stops reading them; it picks up where the intake left off and replays nothing. To turn it off, pause or delete that " +
 			"schedule with update_agent_schedule (or disable {agent}): the built-in intake takes over again from where {agent} got to.",
+		Status: a.triageStatus,
+		Schedule: &agenthooks.BuiltinSchedule{
+			Name: "Inbox triage", Subjects: SubjectSetEmailIntake, CronExpr: triageCron, Instructions: triageInstructions,
+		},
 	})
 }
 
+// The schedule that turns inbox triage on. The minutes sit between the
+// built-in intake's own (6, 21, 36, 51), so the two never look at once.
+const (
+	triageCron         = "1,16,31,46 * * * *"
+	triageInstructions = "Triage the new mail."
+)
+
+// triageStatus is the Inbox Triage built-in's console status. Whether
+// this agent's schedule is on is the agents app's to say; this adds what
+// the built-in email intake is doing, which is decided per workspace.
+func (a *TaskApp) triageStatus(ctx context.Context, tenantID, _ uuid.UUID) (agenthooks.BuiltinStatus, error) {
+	on, err := a.triageOn(ctx, tenantID)
+	if err != nil {
+		return agenthooks.BuiltinStatus{}, err
+	}
+	var people int
+	if err := a.svc.pool.QueryRow(ctx,
+		`SELECT count(*) FROM app_task_email_intake WHERE tenant_id = $1 AND enabled`, tenantID).Scan(&people); err != nil {
+		return agenthooks.BuiltinStatus{}, fmt.Errorf("counting mailboxes with intake on: %w", err)
+	}
+	st := agenthooks.BuiltinStatus{On: on}
+	switch {
+	case on:
+		st.Legacy = "Kit's built-in email intake is standing down while an agent's triage schedule is on."
+	case people == 0:
+		st.Legacy = "Kit's built-in email intake has nothing to read: nobody has turned intake on for their mailbox."
+	default:
+		st.Legacy = "Kit's built-in email intake is reading the mailboxes."
+	}
+	st.Detail = fmt.Sprintf("%d people have email intake on for their mailbox (Tasks settings).", people)
+	return st, nil
+}
+
 // TriageOn reports whether an agent has taken over this workspace's
-// mailboxes: an active schedule over the email-intake people, owned by an
+// mailboxes: a schedule over the email-intake people that is not paused
+// (active, or running because it is firing this second), owned by an
 // agent that is enabled and not deleted. Read straight from the tables;
 // the task app does not import the agents app.
 func TriageOn(ctx context.Context, tenantID uuid.UUID) (bool, error) {
@@ -86,9 +136,9 @@ func (a *TaskApp) triageOn(ctx context.Context, tenantID uuid.UUID) (bool, error
 		SELECT EXISTS (
 			SELECT 1 FROM jobs j
 			JOIN agent_profiles p ON p.user_id = j.created_by AND p.tenant_id = j.tenant_id
-			WHERE j.tenant_id = $1 AND j.job_type = $2 AND j.status = $3
-			  AND j.config->>'subjects' = $4 AND p.enabled AND p.deleted_at IS NULL)`,
-		tenantID, models.JobTypeAgentCron, models.JobStatusActive, SubjectSetEmailIntake).Scan(&on)
+			WHERE j.tenant_id = $1 AND j.job_type = $2 AND j.status IN ('active', 'running')
+			  AND j.config->>'subjects' = $3 AND p.enabled AND p.deleted_at IS NULL)`,
+		tenantID, models.JobTypeAgentCron, SubjectSetEmailIntake).Scan(&on)
 	if err != nil {
 		return false, fmt.Errorf("checking whether inbox triage is on: %w", err)
 	}
@@ -123,15 +173,30 @@ func (a *TaskApp) triageSubjects(ctx context.Context, tenantID uuid.UUID) ([]uui
 	if err != nil {
 		return nil, err
 	}
+	failing, err := failingMailboxes(ctx, a.svc.pool, tenantID)
+	if err != nil {
+		return nil, err
+	}
 	now := time.Now()
-	var out []uuid.UUID
+	// A mailbox that will not open is tried again only now and then, and
+	// goes to the back: it must not hold one of the places ahead of
+	// mailboxes that work.
+	var out, retry []uuid.UUID
 	for _, in := range intakes {
-		if len(out) >= emailIntakeMaxUsers {
-			break
+		if !emailIntakeDue(in, tenant.Timezone, now) {
+			continue
 		}
-		if emailIntakeDue(in, tenant.Timezone, now) {
+		failedAt, bad := failing[in.UserID]
+		switch {
+		case !bad:
 			out = append(out, in.UserID)
+		case now.Sub(failedAt) >= triageMailboxBackoff:
+			retry = append(retry, in.UserID)
 		}
+	}
+	out = append(out, retry...)
+	if len(out) > emailIntakeMaxUsers {
+		out = out[:emailIntakeMaxUsers]
 	}
 	return out, nil
 }
@@ -162,16 +227,15 @@ func (a *TaskApp) prepareTriage(ctx context.Context, r triageRun) (agenthooks.Pr
 	if err != nil {
 		return agenthooks.Prepared{}, err
 	}
-	batch, err := email.FetchAfterUID(ctx, pool, a.enc, r.TenantID, r.Subject, triageInbox, mb.LastUID, triageBatchSize)
+	batch, err := email.FetchAfterUID(ctx, pool, a.enc, r.TenantID, r.Subject, triageInbox, mb.LastUID, mb.batchLimit())
 	if err != nil {
 		return agenthooks.Prepared{}, fmt.Errorf("reading the mailbox: %w", err)
 	}
 	if batch.UIDValidity != mb.UIDValidity {
-		// The server renumbered the folder: the old place means nothing.
-		if _, err := a.triagePlaceAt(ctx, r, in, time.Time{}); err != nil {
+		if err := a.triageRenumbered(ctx, r, in); err != nil {
 			return agenthooks.Prepared{}, err
 		}
-		return skip("The mail server renumbered this mailbox, so triage starts again from the mail that arrives from now on.")
+		return skip("The mail server renumbered this mailbox. The next run picks up from the mail since the last read.")
 	}
 	if len(batch.Mails) == 0 {
 		return a.triageNothingNew(ctx, r, "No new mail.")
@@ -184,12 +248,33 @@ func (a *TaskApp) prepareTriage(ctx context.Context, r triageRun) (agenthooks.Pr
 		if err := advanceTriageMailbox(ctx, pool, r.TenantID, r.Subject, last); err != nil {
 			return agenthooks.Prepared{}, err
 		}
-		return a.triageNothingNew(ctx, r, fmt.Sprintf("No new mail: %d message(s) were already handled from another mailbox.", len(batch.Mails)))
+		return a.triageNothingNew(ctx, r, fmt.Sprintf("No new mail: %d message(s) were other copies of mail already handled.", len(batch.Mails)))
 	}
-	if err := setTriagePending(ctx, pool, r.TenantID, r.Subject, r.RunID, last, newest); err != nil {
+	if err := setTriagePending(ctx, pool, r.TenantID, r.Subject, r.RunID, last, newest, len(fresh)); err != nil {
 		return agenthooks.Prepared{}, err
 	}
 	return agenthooks.Prepared{Brief: a.triageBrief(ctx, r, in, fresh, len(batch.Mails)-len(fresh), batch.More)}, nil
+}
+
+// batchLimit is how many messages the next run of this mailbox is shown:
+// fewer than a full batch after a run could not get through one.
+func (mb triageMailbox) batchLimit() int {
+	if mb.BatchSize > 0 {
+		return min(mb.BatchSize, triageBatchSize)
+	}
+	return triageBatchSize
+}
+
+// triageRenumbered handles a mailbox the server has renumbered: the old
+// place means nothing, so it is placed again from the mail since the last
+// read, by date, and nothing that arrived in between is skipped.
+func (a *TaskApp) triageRenumbered(ctx context.Context, r triageRun, in *models.EmailIntake) error {
+	since := time.Time{}
+	if in.LastScannedAt != nil {
+		since = *in.LastScannedAt
+	}
+	_, err := a.triagePlaceAt(ctx, r, in, since)
+	return err
 }
 
 // triageNothingNew ends a run that found nothing to do, stamping the
@@ -249,41 +334,6 @@ func (a *TaskApp) claimBatch(ctx context.Context, r triageRun, batch *email.Batc
 		}
 	}
 	return fresh, last, newest, nil
-}
-
-// triageFinished settles the batch once its run is over, and keeps the
-// legacy watermark level with triage so turning triage off replays
-// nothing.
-func (a *TaskApp) triageFinished(ctx context.Context, r triageRun, completed bool) {
-	pool := a.svc.pool
-	moved, newest, gaveUp, err := settleTriagePending(ctx, pool, r.TenantID, r.Subject, r.RunID, completed, triageMaxFailures)
-	if err != nil {
-		slog.Error("inbox triage: settling a batch", "tenant_id", r.TenantID, "user_id", r.Subject, "run_id", r.RunID, "error", err)
-		return
-	}
-	if gaveUp {
-		slog.Warn("inbox triage: moved past a batch no run could finish",
-			"tenant_id", r.TenantID, "user_id", r.Subject, "run_id", r.RunID, "attempts", triageMaxFailures)
-	}
-	if !moved {
-		return // the batch is read again on the next run
-	}
-	if newest != nil {
-		err = models.AdvanceEmailIntakeWatermark(ctx, pool, r.TenantID, r.Subject, *newest)
-	} else {
-		err = models.StampEmailIntakeRun(ctx, pool, r.TenantID, r.Subject)
-	}
-	if err != nil {
-		slog.Warn("inbox triage: moving the intake watermark", "tenant_id", r.TenantID, "user_id", r.Subject, "error", err)
-		return
-	}
-	in, err := models.GetEmailIntake(ctx, pool, r.TenantID, r.Subject)
-	if err != nil || in == nil {
-		return
-	}
-	if err := setTriageLegacyMark(ctx, pool, r.TenantID, r.Subject, in.LastScannedAt); err != nil {
-		slog.Warn("inbox triage: recording the intake watermark", "tenant_id", r.TenantID, "user_id", r.Subject, "error", err)
-	}
 }
 
 // subjectCaller is the Caller a person would be, used where a run about

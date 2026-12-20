@@ -140,9 +140,10 @@ func TestTriage_OneRunPerPersonEachWithOnlyTheirOwnMailAndMemory(t *testing.T) {
 	}
 	m.briefingsGoOnlyTo(map[string]uuid.UUID{"Confirm keg order briefing": m.maya.UserID, "Arrange produce delivery briefing": pat.UserID})
 
-	// An admin can see that the run happened and what it cost, not the mail.
+	// An admin can see that the run happened and what it cost, not the
+	// mail and not the summary written from it.
 	run := m.runsAbout(m.maya)[1]
-	if out := m.mustMCP(m.admin, "get_agent_run", map[string]any{"run_id": run.ID.String()}); strings.Contains(out, "MAYABODY") || strings.Contains(out, "MAYAMAIL") || !strings.Contains(out, "1 read, 1 task") {
+	if out := m.mustMCP(m.admin, "get_agent_run", map[string]any{"run_id": run.ID.String()}); strings.Contains(out, "MAYABODY") || strings.Contains(out, "MAYAMAIL") || strings.Contains(out, "1 read, 1 task") || !strings.Contains(out, "Cost: $") {
 		t.Errorf("an admin's view of a run about Maya: %s", out)
 	}
 	if out := m.mustMCP(m.maya, "get_agent_run", map[string]any{"run_id": run.ID.String()}); !strings.Contains(out, "MAYABODY") {
@@ -249,7 +250,12 @@ func TestTriage_AMailboxToolWorksOnlyInARunAboutItsOwner(t *testing.T) {
 	}
 }
 
-func TestTriage_TheSameMessageIsHandledOncePerWorkspace(t *testing.T) {
+// Mail sent to two people is each one's to triage: the claim on a
+// Message-ID is per mailbox. It was once per workspace, so the second
+// person never saw the mail, and anyone who could guess a Message-ID
+// could have real mail to someone else passed over by sending it to
+// themselves first.
+func TestTriage_TheSameMessageIsHandledOncePerMailbox(t *testing.T) {
 	m := newMailWorld(t)
 	pat := m.person("Pat Kitchen", "kitchen")
 	mayaBox, patBox := m.mailbox(m.maya, "maya@gravity.test"), m.mailbox(pat, "pat@gravity.test")
@@ -259,25 +265,17 @@ func TestTriage_TheSameMessageIsHandledOncePerWorkspace(t *testing.T) {
 	shared := emailtest.Mail{From: "events@guild.test", Subject: "SHAREDMAIL guild meeting", MessageID: "guild-meeting-1@guild.test", Text: "Thursday at six."}
 	mayaBox.Deliver(shared)
 	patBox.Deliver(shared)
-	patBox.Deliver(emailtest.Mail{From: "sam@farm.test", Subject: "PATONLY produce", Text: "Tuesday?"})
-	m.routeScripts(
-		scriptFor{"SHAREDMAIL", []anthropic.Response{finishOnly("1 read")}},
-		scriptFor{"PATONLY", []anthropic.Response{finishOnly("1 read")}},
-	)
+	m.routeScripts(scriptFor{"SHAREDMAIL", []anthropic.Response{finishOnly("1 read"), finishOnly("1 read")}})
 	m.triage()
 
-	if got := len(m.callsMentioning("SHAREDMAIL")); got != 1 {
-		t.Fatalf("the shared message was put before the model %d times, want once", got)
+	if got := len(m.callsMentioning("SHAREDMAIL")); got != 2 {
+		t.Fatalf("mail sent to two people was put before the model %d times, want once for each", got)
 	}
-	// Whoever's run came second was told one was left out, and still got
-	// the mail that was only theirs.
-	patCalls := m.callsMentioning("PATONLY")
-	if len(patCalls) != 1 {
-		t.Fatalf("Pat's own mail reached the model %d times", len(patCalls))
-	}
-	text := requestText(t, patCalls[0])
-	if strings.Contains(text, "SHAREDMAIL") != !strings.Contains(text, "already handled from another mailbox") {
-		t.Errorf("Pat's run should either hold the shared message or say it was left out, not both or neither")
+	for _, who := range []*services.Caller{m.maya, pat} {
+		runs := m.runsAbout(who)
+		if last := runs[len(runs)-1]; last.Status != StatusCompleted || last.Summary != "1 read" {
+			t.Errorf("the run about %s: %s %q", who.UserID, last.Status, last.Summary)
+		}
 	}
 	// A second copy of a message already seen, in the same mailbox, is
 	// not triaged again either.
@@ -349,7 +347,7 @@ func TestTriage_ABacklogBiggerThanABatchIsAllProcessedInOrder(t *testing.T) {
 	m.on()
 	m.triage()
 
-	const total = 95 // the legacy scan keeps the newest 40 and loses the rest
+	const total = 25 // more than two batches of ten
 	for i := 1; i <= total; i++ {
 		box.Deliver(emailtest.Mail{From: "list@guild.test", Subject: fmt.Sprintf("BACKLOG-%03d-END", i), Text: "body"})
 	}
@@ -364,7 +362,7 @@ func TestTriage_ABacklogBiggerThanABatchIsAllProcessedInOrder(t *testing.T) {
 	}
 	calls := m.llm.calls()[before:]
 	if len(calls) != 3 {
-		t.Fatalf("%d runs reached the model, want 3 (40 + 40 + 15) and then nothing new", len(calls))
+		t.Fatalf("%d runs reached the model, want 3 (10 + 10 + 5) and then nothing new", len(calls))
 	}
 	next := 1
 	for i, req := range calls {
@@ -374,9 +372,9 @@ func TestTriage_ABacklogBiggerThanABatchIsAllProcessedInOrder(t *testing.T) {
 			next++
 			in++
 		}
-		wantIn, wantMore := 40, true
+		wantIn, wantMore := 10, true
 		if i == 2 {
-			wantIn, wantMore = 15, false
+			wantIn, wantMore = 5, false
 		}
 		if in != wantIn || strings.Contains(text, "longer backlog") != wantMore {
 			t.Errorf("run %d was shown %d messages (more=%v), want %d (more=%v)", i+1, in, strings.Contains(text, "longer backlog"), wantIn, wantMore)

@@ -521,6 +521,62 @@ mailbox owner with all their tools, for up to 25 users in one job. As an agent:
     corrections, stale memories) and `get_config_history`.
   - A built-in `kit-review` skill: the procedure and the levers.
 
+As built (P6):
+
+- **Console.** `internal/apps/agents/web.go`, `web_runs.go`, `web_types.go`; pages in
+  `web/console/src/pages/Agents.tsx` and `pages/agents/`. Every handler calls the
+  `AgentService` method the matching tool calls. All routes are `console.AdminJSON`
+  except `GET agent-runs` and `GET agent-runs/{id}`, which are `console.JSON`: the
+  service decides what a caller sees, as `list_agent_runs` and `get_agent_run` do. The
+  form saves through `SaveConfig` (`config_edit.go`): every part is checked before any
+  is written, the parts are applied with the per-part methods the tools use, and the
+  whole save is one version.
+- **A subject run's summary is withheld too**, not only its transcript
+  (`hideFromOthers` in `runs_read.go`): the summary is the model's account of what it
+  read. Admins get status, cost, tokens and the error. This differs from P5, where an
+  admin saw the summary.
+- **Versions.** `agent_config_versions` holds a full JSON snapshot per version
+  (`services.AgentConfig`: profile, roles, tools, schedules) rather than charter and
+  tools columns, so a diff and a restore need nothing else. A version is written
+  after the change, by the service method that made it (`recordVersion`), and only if
+  the snapshot differs from the latest one; composite operations run their parts in a
+  batch context and write once. Role changes made on the roles page reach it through
+  `services.OnAgentRolesChanged`. Existing agents get a version 1 from the migration.
+  The version in force for a run is derived by time (`versionInForceSQL`), so the run
+  path writes nothing.
+- **Restore** (`AgentService.Restore`) is an edit: the same checks, one new version
+  with `restored_from`. It does not restore `enabled` or a schedule's paused state,
+  and a schedule it re-creates is paused: those two switches start work, and undoing
+  a charter should not also start mail triage.
+- **Signals** are derived, not written on the run path. `CollectSignals`
+  (`signals_collect.go`) fills `agent_signals` from the run row, the transcript (tool
+  results that begin `Error: `, by tool name, never their text), the cards the run
+  filed (`app_card_decisions.origin_session_id` / `origin_job_id`), and the task's
+  event log. It is idempotent (unique on run, kind, source) and runs hourly, before
+  the prune (which deletes the transcripts and jobs it reads) and before any read.
+  "Draft edited" is `app_card_decisions.revised_at`, stamped by
+  `revise_decision_option`: the only edit Kit can know about. A draft's outcome is
+  read from the chosen option's id or label (approve/decline words), since a draft's
+  options are free text; anything else is "answered". A subject run's signals carry
+  no detail text. The doc's "edited (with the diff)" and "stale memories" are not
+  built. Kept-file reads are not an input (the sandbox branch is not merged).
+- **Review digest.** `agents.review_digest` (`digest.go`), a scheduled task,
+  `LLMBound`, Mondays. One Sonnet call per enabled agent with at least 3 finished
+  runs since its last digest; the answer is a `propose_changes` tool call, checked in
+  code: at most 3 proposals, and `field`/`value` are kept only for six fields a review
+  may touch (`charter_append`, the three limits, `model`, `revoke_tool`) with a value
+  that field can take. One briefing card for the admin role, with console links that
+  open the form prefilled (`?review=&proposal=`). It writes `agent_review_digests`
+  and nothing else. The prompt carries setup, counts and quoted notes inside a
+  per-call random fence; subject runs contribute counts only.
+- **Tools** (both surfaces, admin): `get_agent_signals` (the doc's
+  `get_review_digest`), `get_config_history`, `restore_agent_config`,
+  `get_agent_review`; `note` on the editing tools; `task_id` on `list_agent_runs`.
+- **Built-in switches.** `agenthooks.Builtin` gained `Status`, `Switch` and
+  `Schedule`; `agent_profiles.builtin_kind` records which built-in an agent is. The
+  Copywriter's switch is the events tool's own code; Inbox Triage's is its schedule.
+- **`kit-review`** is an admin-only built-in skill.
+
 ## Later (cut from the first build)
 
 - Sandbox, kept files and scripts: their own track, `docs/agent-sandbox.md`.
@@ -584,6 +640,77 @@ As built (P5), and where it differs from the list above:
   that instruction; code does not filter mail by rule. Cancelling through `update_task`
   or the swipe card does not offer it.
 
+Changed after the P5 review (these replace what the list above says):
+
+- **Triage is on** while the schedule row is `active` or `running` (it is `running`
+  for the moment it fires). The suggested cron is `1,16,31,46`, clear of the legacy
+  intake's own minutes.
+- **Batches** (`triage_batch.go`, migration 149): 10 messages a run, 40 turns for the
+  built-in. How a run ended reaches the subject set as an `agenthooks.Outcome`. An
+  infrastructure failure (API or key error, budget, cancelled, interrupted) counts for
+  nothing. `stopped_limit`, or a second genuine failure, halves the batch (down to
+  one); a finished batch doubles it back up to 10. Only one message failing three
+  times alone is passed over: its owner gets a briefing with the sender and subject,
+  admins one with a count.
+- **Dedupe is per mailbox**: unique on `(tenant_id, user_id, message_id)`. Migration
+  147 was edited for this (the tenant-wide index is gone from it); a database that ran
+  the earlier 147 keeps the old index until it is dropped by hand
+  (`DROP INDEX app_task_triage_mail_message`), and until then a message sent to two
+  people is still triaged once.
+- **Watermark**: triage moves the legacy `last_scanned_at` to `min(newest date, now)`
+  and never backwards.
+- **UIDVALIDITY change**: re-placed from `last_scanned_at`, not the end of the folder.
+  Tasks made after a renumbering are keyed `email:<user>:<uidvalidity>:<uid>`; before
+  one the shared `email:<user>:<uid>` key stays.
+- **`source_email_uid`** must be a UID recorded for this run's batch; a run makes at
+  most batch size + 3 tasks and as many briefings (`takeRunQuota`, counted on the
+  mailbox row; briefings through `SubjectSet.BeforeBriefing`).
+- **Memory in any subject run** (`services/memory_scope.go`, `models/memory_access.go`):
+  saves go to `agent_user` for that subject only; rows a person wrote cannot be
+  overwritten or forgotten by the agent; the agent's own `agent`-scope rows that it
+  wrote itself are not readable there (rows a person wrote in that scope are). The 200
+  cap counts agent-written and person-written rows apart.
+- **Hidden text**: `visible_css.go`, `visible_html.go`, `visible_colour.go` cover
+  spaced `! important`, CSS comments and escapes, near-white ink on a light background
+  (own, `<font color>`, nearest painted ancestor), font-size up to 2px, opacity under
+  0.1, clip and clip-path, scale near zero, boxes up to 1px, offsets past -100px or
+  1000px, element, attribute and descendant selectors (matched on the last compound,
+  so wider than a browser), `<noframes>`, `<iframe>`, closed `<dialog>`, U+034F and
+  variation selectors. Not covered: colours set by a stylesheet class, media queries,
+  anything needing layout.
+- **Ignore rules** keep the sender's address (parsed as an address) and the person's
+  reason, and are named per cancelled task so a second does not replace the first. A
+  sender line that is not an address gets no rule.
+- **Health** (`agents/cron_health.go`): a briefing to admins on the first
+  `skipped_budget` of a day and when the last three runs of a schedule for one subject
+  failed (once per streak). A mailbox whose last three runs could not open it is
+  retried hourly and sorted after healthy ones before the cap of 25. A `queued` cron
+  run whose job is gone is failed at the next fire rather than blocking its subject.
+- `read_attachment` is no longer granted to the built-in.
+
+Scheduler, jobs and the rest, from the same review:
+
+- **A job cut short** (its context cancelled under it: the claim looked lost, or Kit
+  is stopping) is left `running` for the recovery sweep. Only a run that returned
+  without that records its outcome on the detached context (`scheduler.cutShort`).
+- **Resume marker**: the claiming UPDATE takes `resume_session_id` off the row and
+  returns the value it took, so a second answer in the same session after the claim
+  is kept. `ClearTaskResumeSession` is gone.
+- **Slack**: an `app_mention` with a `bot_id` and no app id is dropped
+  (`OuterEvent.MentionDropReason`); another app's post is answered only when it says
+  which app it is.
+- **`update_job`** refuses `agent_task` and `agent_cron` rows on both surfaces, for
+  edits and deletes. A scheduled run's external tools are removed again when it
+  starts, from the run itself, whatever the policy stored on its job row says.
+- **Schedules**: a unique index (migration 150) allows one `agent_cron` row per
+  subject set per tenant; `UpdateSchedule` applies its change and a pause in one
+  transaction.
+- **Budget** is checked again when a queued run starts; one that would start over
+  budget ends `skipped_budget` without a model call.
+- **`agenthooks.DraftOptions`** returns an error when the run's task cannot be looked
+  up, and the card is then not created.
+- **Copywriter**: the approving role is stored by id (migration 151).
+
 ## Tests
 
 - Tenant isolation on every new table and column.
@@ -609,6 +736,11 @@ As built (P5), and where it differs from the list above:
 - Anthropic 429 retry (`httptest`); key validator; ctx key overrides global; `Stamp`
   cache invalidation.
 - Pruner keeps waiting runs.
+- P6 (`internal/apps/agents/`): `console_test.go` (admin end to end, non-admins,
+  another tenant's ids, a subject run's transcript, built-in switches),
+  `versions_test.go` (one version per edit path, restore), `signals_test.go` (a
+  scripted scenario), `digest_test.go` (card, proposals, no change, no subject data,
+  tenant key), `review_skill_test.go`.
 
 ## Docs to update when building
 

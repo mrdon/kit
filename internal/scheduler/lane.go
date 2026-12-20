@@ -276,6 +276,21 @@ func releaseCtx(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.WithoutCancel(ctx), releaseTimeout)
 }
 
+// cutShort reports a run that did not finish because its own context was
+// cancelled under it: the claim looked lost (a database blip took the
+// heartbeats) or the process is stopping. Such a run has no outcome to
+// record. Writing one, on the detached context, marked a one-time job
+// completed with "context canceled" and it never ran again.
+func cutShort(ctx context.Context, runErr error) bool {
+	return runErr != nil && ctx.Err() != nil
+}
+
+// leaveForRecovery leaves a cut-short job's row as it is, 'running'
+// under its claim, for the stuck-row sweep to hand back and run again.
+func leaveForRecovery(job models.Job, runErr error) {
+	slog.Warn("job cut short before it finished; left for recovery", "job_id", job.ID, "job_type", job.JobType, "error", runErr)
+}
+
 // beatResult is what one heartbeat showed.
 type beatResult int
 

@@ -111,7 +111,9 @@ func (w *world) people(name string, who ...*services.Caller) *subjectSetRecorder
 			}
 			return agenthooks.Prepared{Brief: "Nothing gathered."}, nil
 		},
-		Finished: func(_ context.Context, r agenthooks.Run, completed bool) { rec.finished[r.Subject] = completed },
+		Finished: func(_ context.Context, r agenthooks.Run, out agenthooks.Outcome) {
+			rec.finished[r.Subject] = out == agenthooks.OutcomeCompleted
+		},
 	})
 	return rec
 }

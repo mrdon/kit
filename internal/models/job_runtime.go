@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -30,6 +31,13 @@ const jobColumnsT = `t.id, t.tenant_id, t.created_by, t.description, t.cron_expr
 	`t.channel_id, t.run_once, t.job_type, t.status, t.next_run_at, t.last_run_at, t.last_error, ` +
 	`t.config, t.resume_session_id, t.model, t.skill_id, t.created_at, t.builtin_key, t.lane, t.claimed_at, ` +
 	`t.claim_token, t.recovered_at`
+
+// claimedJobColumns is jobColumnsT for the claiming UPDATE, which takes
+// the resume marker off the row as it claims it and hands the runner the
+// value it took. Read and cleared in one statement, a card answered a
+// moment later (even one in the same session) sets a marker nothing is
+// about to clear.
+var claimedJobColumns = strings.Replace(jobColumnsT, "t.resume_session_id", "c.resume_session_id", 1)
 
 // jobScanner is satisfied by both pgx.Row and pgx.Rows.
 type jobScanner interface {
@@ -144,16 +152,16 @@ func claimDue(ctx context.Context, pool *pgxpool.Pool, tenantIDs []uuid.UUID, la
 			LIMIT $4
 		),
 		claimed AS (
-			SELECT j.id FROM jobs j
+			SELECT j.id, j.resume_session_id FROM jobs j
 			JOIN picked p ON p.id = j.id
 			WHERE j.status = $2
 			FOR UPDATE OF j SKIP LOCKED
 		)
 		UPDATE jobs t
-		SET status = $3, claimed_at = now(), claim_token = gen_random_uuid(), requeue_pending = false
+		SET status = $3, claimed_at = now(), claim_token = gen_random_uuid(), requeue_pending = false, resume_session_id = NULL
 		FROM claimed c
 		WHERE t.id = c.id
-		RETURNING `+jobColumnsT,
+		RETURNING `+claimedJobColumns,
 		lane, JobStatusActive, JobStatusRunning, limit, perTenant, tenantIDs, JobStaleAfter.String())
 	if err != nil {
 		return nil, fmt.Errorf("claiming due jobs in lane %q: %w", lane, err)
@@ -321,12 +329,13 @@ func ParkJob(ctx context.Context, pool *pgxpool.Pool, tenantID, jobID uuid.UUID,
 // UnclaimJob hands a claimed job back untouched (status active, same
 // next_run_at) because nothing could run it. Only the claim that holds
 // the row may do so.
-func UnclaimJob(ctx context.Context, pool *pgxpool.Pool, tenantID, jobID uuid.UUID, claim *uuid.UUID) error {
+func UnclaimJob(ctx context.Context, pool *pgxpool.Pool, tenantID, jobID uuid.UUID, claim, resume *uuid.UUID) error {
 	_, err := pool.Exec(ctx, `
-		UPDATE jobs SET status = $4, claimed_at = NULL, claim_token = NULL
+		UPDATE jobs SET status = $4, claimed_at = NULL, claim_token = NULL,
+			resume_session_id = COALESCE(resume_session_id, $6)
 		WHERE tenant_id = $1 AND id = $2 AND status = $5
 		  AND claim_token IS NOT DISTINCT FROM $3
-	`, tenantID, jobID, claim, JobStatusActive, JobStatusRunning)
+	`, tenantID, jobID, claim, JobStatusActive, JobStatusRunning, resume)
 	if err != nil {
 		return fmt.Errorf("returning unclaimed job to active: %w", err)
 	}
@@ -358,22 +367,6 @@ func RequeueJobForResumeTx(ctx context.Context, tx pgx.Tx, tenantID, jobID, resu
 	`, tenantID, jobID, JobStatusActive, resumeSessionID, JobStatusRunning)
 	if err != nil {
 		return fmt.Errorf("requeuing job for resume: %w", err)
-	}
-	return nil
-}
-
-// ClearTaskResumeSession consumes the resume marker a run read when it was
-// claimed, so a later cron tick doesn't resume into the same session. It
-// clears only that marker: a card answered since the claim has set a new
-// one (and requeue_pending), and clearing that would requeue the job with
-// no session to resume, a run from scratch.
-func ClearTaskResumeSession(ctx context.Context, pool *pgxpool.Pool, tenantID, jobID, consumed uuid.UUID) error {
-	_, err := pool.Exec(ctx, `
-		UPDATE jobs SET resume_session_id = NULL
-		WHERE tenant_id = $1 AND id = $2 AND resume_session_id = $3
-	`, tenantID, jobID, consumed)
-	if err != nil {
-		return fmt.Errorf("clearing job resume session: %w", err)
 	}
 	return nil
 }

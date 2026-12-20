@@ -51,7 +51,8 @@ func (a *AgentsApp) registerSchedule() {
 			now := time.Now()
 			_, expireErr := a.svc.ExpireWaitingRuns(ctx, job.TenantID, now.Add(-ApprovalExpiry))
 			_, stuckErr := a.svc.FailStuckRuns(ctx, job.TenantID, StuckRunAfter)
-			return errors.Join(expireErr, stuckErr)
+			// After the two above, so a run they just ended is collected.
+			return errors.Join(expireErr, stuckErr, a.svc.CollectSignals(ctx, job.TenantID))
 		},
 	})
 	scheduler.RegisterScheduledTask(scheduler.ScheduledTask{
@@ -60,6 +61,10 @@ func (a *AgentsApp) registerSchedule() {
 		DefaultCron: "41 3 * * *",
 		AppliesTo:   a.hasAgents,
 		Run: func(ctx context.Context, job models.Job) error {
+			// Signals are read from the transcripts and jobs this deletes.
+			if err := a.svc.CollectSignals(ctx, job.TenantID); err != nil {
+				return fmt.Errorf("collecting signals before pruning: %w", err)
+			}
 			now := time.Now()
 			res, err := Prune(ctx, a.pool, job.TenantID, now.Add(-TranscriptRetention), now.Add(-RunRetention))
 			if err == nil && res.any() {

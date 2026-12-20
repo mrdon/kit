@@ -30,7 +30,7 @@ func mcpToolHandler(name string, svc *AgentService) mcpserver.ToolHandlerFunc {
 		if args == nil {
 			args = toolArgs{}
 		}
-		out, err := svc.callTool(ctx, caller, name, args, nil)
+		out, err := svc.callTool(WithChangeSource(ctx, SourceMCP), caller, name, args, nil)
 		if err != nil {
 			return mcp.NewToolResultError(toolError(err)), nil
 		}

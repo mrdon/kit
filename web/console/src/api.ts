@@ -10,6 +10,7 @@ export * from './api/posters.types';
 export * from './api/posters';
 export * from './api/cogs';
 export * from './api/runners';
+export * from './api/agents';
 
 import { coreApi } from './api/core';
 import { devicesApi } from './api/devices';
@@ -20,6 +21,7 @@ import { eventsApi } from './api/events';
 import { postersApi } from './api/posters';
 import { cogsApi } from './api/cogs';
 import { runnersApi } from './api/runners';
+import { agentsApi } from './api/agents';
 
 // One object, so `api.someMethod` keeps working from every page. Each
 // area owns its own slice in ./api/<area>.ts; this just spreads them.
@@ -33,4 +35,5 @@ export const api = {
   ...postersApi,
   ...cogsApi,
   ...runnersApi,
+  ...agentsApi,
 };

@@ -36,8 +36,19 @@ type cronCtx struct {
 	set      *agenthooks.SubjectSet
 }
 
-// executeCron runs one stretch of a scheduled run.
+// executeCron runs one stretch of a scheduled run and, if that makes
+// three failures in a row, says so.
 func (a *AgentsApp) executeCron(ctx context.Context, rc *runCtx) error {
+	err := a.runCron(ctx, rc)
+	if !rc.parked {
+		sctx, cancel := detached(ctx)
+		defer cancel()
+		a.alertIfFailing(sctx, rc)
+	}
+	return err
+}
+
+func (a *AgentsApp) runCron(ctx context.Context, rc *runCtx) error {
 	ctx = llmkeys.Stamp(ctx, a.pool, a.enc, rc.tenant.ID)
 	key := a.agent.LLM().KeyInfo(ctx)
 	if stop, err := a.preflight(ctx, rc); stop || err != nil {
@@ -84,7 +95,7 @@ func (a *AgentsApp) executeCron(ctx context.Context, rc *runCtx) error {
 	}
 	err = a.settle(sctx, rc, res, runErr, interrupted)
 	a.svc.work.noteOnRun(sctx, rc.run)
-	a.cronSettled(sctx, rc, cc)
+	a.cronSettled(sctx, rc, cc, runErr != nil || interrupted)
 	return err
 }
 
@@ -140,7 +151,7 @@ func (cc *cronCtx) hookRun(rc *runCtx) agenthooks.Run {
 }
 
 // cronSettled tells the subject set how the run ended, once it has.
-func (a *AgentsApp) cronSettled(ctx context.Context, rc *runCtx, cc *cronCtx) {
+func (a *AgentsApp) cronSettled(ctx context.Context, rc *runCtx, cc *cronCtx, infra bool) {
 	if cc.set == nil || cc.set.Finished == nil {
 		return
 	}
@@ -148,7 +159,7 @@ func (a *AgentsApp) cronSettled(ctx context.Context, rc *runCtx, cc *cronCtx) {
 	if err != nil || now == nil || now.IsLive() {
 		return // parked on an approval: not over yet
 	}
-	cc.set.Finished(ctx, cc.hookRun(rc), now.Status == StatusCompleted)
+	cc.set.Finished(ctx, cc.hookRun(rc), cronOutcome(now.Status, infra))
 }
 
 // buildCronInput assembles the loop's input for a scheduled run.
@@ -168,6 +179,14 @@ func (a *AgentsApp) buildCronInput(ctx context.Context, rc *runCtx, cc *cronCtx,
 	_, roleNames, err := agentRoles(ctx, a.pool, rc.tenant.ID, rc.user.ID)
 	if err != nil {
 		return agent.RunInput{}, err
+	}
+	// What this run may not reach is decided again here from the run
+	// itself, not only read back from the policy stored on its job row:
+	// a run about one person, or one with nobody to ask, has no tool
+	// that leaves Kit whatever that row has come to say.
+	if cc.cfg.NoExternal || rc.run.OnBehalfOf != nil || len(roleNames) == 0 {
+		allowed := withoutExternal(*policy.AllowedTools)
+		policy.AllowedTools = &allowed
 	}
 	job := &agent.JobContext{
 		ID: rc.job.ID, Label: rc.agent.Name, SkipTaskPrompt: true, Policy: policy,

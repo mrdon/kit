@@ -80,7 +80,9 @@ func handleCreateDecision(svc *CardService) tools.HandlerFunc {
 		caller := ec.Caller()
 		var userScopes []uuid.UUID
 		if caller.AgentUser {
-			fixedDraftOptions(ec, &inp)
+			if err := fixedDraftOptions(ec, &inp); err != nil {
+				return "", err
+			}
 			roles, users, err := agentCardInput(ec, inp.Options)
 			if err != nil {
 				return "", err

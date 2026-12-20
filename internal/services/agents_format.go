@@ -55,6 +55,9 @@ type AgentRunView struct {
 	Finished         *time.Time
 	// Subject is the person the run was about, when it had one.
 	Subject string
+	// SummaryWithheld is set when the run was about a person and the
+	// reader is someone else: the summary is that person's.
+	SummaryWithheld bool
 }
 
 // FormatAgentLine renders one agent on a line, for lists.
@@ -174,6 +177,8 @@ func FormatAgentRunDetail(r AgentRunView, transcript string) string {
 	fmt.Fprintf(&b, "Cost: $%.4f (%s)\n", r.CostUSD, FormatRunTokens(r))
 	if r.Summary != "" {
 		fmt.Fprintf(&b, "\nSummary:\n%s\n", r.Summary)
+	} else if r.SummaryWithheld {
+		fmt.Fprintf(&b, "\nSummary: (withheld: the run was about %s; only they can read what it wrote)\n", r.Subject)
 	}
 	if r.Error != "" {
 		fmt.Fprintf(&b, "\nError: %s\n", r.Error)

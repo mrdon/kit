@@ -149,7 +149,7 @@ Turn it on:
 
 1. `add_builtin_agent` with `kind: inbox_triage`. It does nothing yet.
 2. `schedule_agent` with `agent: Inbox Triage`, `subjects: email_intake`,
-   `cron_expr: 6,21,36,51 * * * *` and `instructions: Triage the new mail.`
+   `cron_expr: 1,16,31,46 * * * *` and `instructions: Triage the new mail.`
 
 From then on the original intake stops reading this workspace's mailboxes and the
 agent reads them instead. Nothing is read twice and nothing is replayed: the agent
@@ -159,9 +159,26 @@ their mailbox is read; the agent's schedule is how often Kit checks who is due.
 
 What is different from the original intake:
 
-- Every new message is handled, however many arrive between runs (40 per run, oldest
-  first, until it has caught up).
-- A message sent to several people is triaged once for the workspace.
+- Every new message is handled, however many arrive between runs: 10 per run, oldest
+  first, until it has caught up. The built-in is given 40 turns a run so a full batch
+  fits.
+- A run that fails for a reason that is not the mail's (the model API, the key, the
+  budget, a restart) costs nothing: the same messages are read again next time.
+- A batch the agent cannot get through (it runs out of turns, or twice stops without
+  finishing) is halved and tried again, down to one message. Only a single message
+  that fails three times on its own is passed over. Kit then tells the person which
+  one (its sender and subject) and tells admins that one was skipped, without what it
+  said.
+- A message sent to several people is triaged for each of them. A second copy of a
+  message in the same mailbox is not triaged again.
+- The agent makes tasks only from the messages its run was given, and no more tasks
+  or briefings in a run than that batch could call for.
+- It saves what it learns about a person with that person and nowhere else, and it
+  cannot change or forget a rule a person gave it.
+- Admins get a briefing when triage stops working: the first time in a day the agent
+  is out of budget, and when a mailbox (or the schedule) has failed three times
+  running. A mailbox that will not open is then tried once an hour rather than every
+  time, and does not hold up the others.
 - Hidden text in a message (comments, invisible characters, text styled not to show)
   is removed before the agent sees it, and long messages are cut.
 - Tasks go in the person's primary role, assigned to them. Someone in more than one
@@ -171,10 +188,12 @@ What is different from the original intake:
 - **You can teach it.** Cancel a task it made and give a reason (`cancel_task` with
   `reason`, or tell Kit "cancel that, I never read these"). Kit asks whether to
   ignore similar mail from now on. Say yes and the agent has that rule in front of it
-  on every later run about you, and only you.
-- An admin can see that a run happened, its summary and what it cost
-  (`list_agent_runs`, `get_agent_run`), but not what it read: the full record of a
-  run about a person opens only for that person.
+  on every later run about you, and only you. The rule names the sender's address
+  and your reason, nothing else from the email.
+- An admin can see that a run happened, how it ended and what it cost
+  (`list_agent_runs`, `get_agent_run`, or the console), but not what it read or what
+  it wrote about it: the transcript and the summary of a run about a person open
+  only for that person.
 
 Turn it off: `update_agent_schedule` with the `schedule_id` and `paused: true` (or
 `delete: true`), or `update_agent` with `enabled: false`. The original intake takes
@@ -198,6 +217,95 @@ waits: for Inbox Triage that means mail is picked up the next day, not lost.
 
 `list_agent_runs` shows each run's status, cost and summary. The cost is an estimate
 from list prices.
+
+## The console
+
+Admin, then **Agents**, in the web console is the same thing as the tools, with
+pictures. Everything it does goes through the same service as the tools, so the same
+checks apply and the same history is written.
+
+- **The list** shows each agent with today's spend against its budget. **New agent**
+  opens the form; **Add a built-in** makes a Copywriter or an Inbox Triage.
+- **Setup** is the form: charter, model, roles, tools, limits, home channel. Tools are
+  grouped by what calling them does: *Reads*, *Changes Kit*, or *Leaves Kit* (every
+  call of those waits for a person on an approval card). One Save is one entry in the
+  history; say why in the note field and the next person will know.
+- A built-in agent has a **switch** at the top of its page: on or off, and what the
+  path it replaces is doing right now (for Inbox Triage, whether Kit's own email
+  intake is reading the mailboxes or standing down). Flipping it is the same as
+  `events_promo_copywriter` or `schedule_agent` / `update_agent_schedule`.
+- **Schedules** adds, edits, pauses and deletes schedules.
+- **Runs** is the history: status, what triggered it, who it was about, cost, tokens
+  (hover for cached input), whose Anthropic key paid, how long it took, and its
+  summary. Click *task* on a row for every run on that task, or the time for the run
+  itself with its transcript.
+- **Spend** is cost per day for two weeks against the daily budget.
+- **History** and **Review** are the next two sections.
+
+A run about one person (a triage pass over their mailbox) shows an admin its status,
+cost and tokens. Its transcript and its summary are that person's: they can open the
+run from Agents in the console, or with `get_agent_run`, and nobody else can.
+
+## History: what changed, and putting it back
+
+Every change to an agent's charter, model, limits, home channel, roles, tools or
+schedules is kept as a numbered version: who made it, when, from where (Kit, MCP, the
+console, a restore) and the note they gave. A change that changes nothing writes
+nothing.
+
+- `get_config_history` (`agent`) lists them; with `version` it shows exactly what that
+  version changed, the charter as a line diff. The console's **History** tab is the
+  same.
+- Pass `note` to `update_agent`, `grant_agent_tool`, `revoke_agent_tool`,
+  `set_agent_roles`, `schedule_agent` or `update_agent_schedule` to say why.
+- `restore_agent_config` (`agent`, `version`, `note`), or **Restore** in the console,
+  puts an earlier version back as a new version. It is checked like any edit: if a
+  role it names has been deleted or a tool can no longer be granted, it is refused
+  whole and you make the change by hand.
+- A restore never switches an agent on or off and never resumes a schedule. A schedule
+  it has to create again comes back paused; resume it when you want it to run.
+
+Each run records which version was in force when it started.
+
+## Reviewing an agent
+
+Kit keeps count of what each run led to. Nothing extra is asked of the agent: the
+counts come from what is already recorded.
+
+- **How runs ended**: finished, blocked for a person, handed on, failed, stopped at the
+  turn limit, skipped because the budget was spent.
+- **Tool calls that failed**, by tool (a tool it calls but was never granted shows up
+  here). A tool that answers "not found" in words is not a failure.
+- **What people did with its cards**: approvals approved, declined or left to expire;
+  drafts approved or declined; cards someone rewrote before answering.
+- **What happened to its tasks afterwards**: cancelled (with the reason given),
+  reopened, taken back off the agent.
+
+`get_agent_signals` (`agent`, `days`) shows the counts, the rejection rate, and the
+same split by version, so you can see whether your last change helped. The console's
+**Review** tab is the same. For runs about one person there are counts and nothing
+else.
+
+**The weekly review.** On Monday mornings Kit looks at each enabled agent that has
+finished at least three runs since its last review, asks a model what (if anything)
+is worth changing, and files one briefing card for admins: a few sentences per agent
+and at most three proposals each. **Nothing is changed.** A proposal that is exactly
+one setting (a sentence to add to the charter, a limit, the model, a tool to take
+away) has a link that opens the agent's form in the console with that edit filled in;
+you read it and press Save, or you don't. It never proposes granting a tool or adding
+a role. `get_agent_review` shows the last one. The review costs one model call per
+agent reviewed, on your own Anthropic key if you have set one.
+
+What the reviewing model is shown: the agent's setup, the counts, and short notes from
+runs that had no subject (a cancel reason, which tool failed), quoted and marked as
+data. From a run about a person it gets the counts only.
+
+**Doing it yourself.** Point Claude Code (or any MCP client) at Kit and load the
+`kit-review` skill: it walks through `get_agent_signals`, `list_agent_runs`,
+`get_agent_run`, `get_config_history` and how to propose and apply a change.
+
+Signals are kept as long as runs are (90 days). Transcripts are kept 7 days, so read
+the runs behind a count while they are fresh.
 
 ## Steps for the workspace owner
 

@@ -54,7 +54,53 @@ func init() {
 		NeedsRole: true,
 		NextStep: "to have {agent} draft promo copy, call events_promo_copywriter with agent=\"{agent}\" and role set to one of its roles. " +
 			"To stop, call events_promo_copywriter with off=true.",
+		Status: copywriterStatus,
+		Switch: copywriterSwitch,
 	})
+}
+
+// copywriterStatus is the Copywriter built-in's console status: on when
+// this agent is the one set to draft promo copy.
+func copywriterStatus(ctx context.Context, tenantID, agentUserID uuid.UUID) (agenthooks.BuiltinStatus, error) {
+	if instance == nil || instance.pool == nil {
+		return agenthooks.BuiltinStatus{}, errors.New("events app not initialised")
+	}
+	cur, ok, err := getCopywriter(ctx, instance.pool, tenantID)
+	switch {
+	case err != nil:
+		return agenthooks.BuiltinStatus{}, err
+	case !ok:
+		return agenthooks.BuiltinStatus{Detail: "Promo copy drafting is off.", Legacy: "The promotion list is worked by hand."}, nil
+	case cur.AgentUserID != agentUserID:
+		return agenthooks.BuiltinStatus{Detail: "Promo copy is drafted by " + cur.AgentName + ", not this agent."}, nil
+	}
+	return agenthooks.BuiltinStatus{
+		On:     true,
+		Detail: fmt.Sprintf("Drafts a post for each promo item that comes due, for approval by the %s role.", cur.RoleName),
+		Legacy: "Items it has not drafted yet can still be worked by hand on the promotion list.",
+	}, nil
+}
+
+// copywriterSwitch is the console's on/off for the Copywriter: the same
+// code as the events_promo_copywriter tool, with the same checks.
+func copywriterSwitch(ctx context.Context, c *services.Caller, sw agenthooks.BuiltinSwitch) (string, error) {
+	if instance == nil || instance.svc == nil {
+		return "", errors.New("events app not initialised")
+	}
+	if !sw.On {
+		cur, ok, err := getCopywriter(ctx, instance.pool, c.TenantID)
+		if err != nil {
+			return "", err
+		}
+		if !ok || cur.AgentUserID != sw.AgentUserID {
+			return "Promo copy drafting was not on for " + sw.AgentName + ".", nil
+		}
+	}
+	raw, err := json.Marshal(map[string]any{"agent": sw.AgentName, "role": sw.Role, "off": !sw.On})
+	if err != nil {
+		return "", fmt.Errorf("encoding the switch: %w", err)
+	}
+	return corePromoCopywriter(ctx, c, instance.svc, raw)
 }
 
 // copywriterSetting is a workspace's promo copywriter.
@@ -65,12 +111,13 @@ type copywriterSetting struct {
 }
 
 // getCopywriter returns the workspace's setting; ok is false when there
-// is none.
+// is none. The role is held by id, so its name here is its name now.
 func getCopywriter(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID) (s copywriterSetting, ok bool, err error) {
 	err = pool.QueryRow(ctx, `
-		SELECT c.agent_user_id, COALESCE(u.display_name, ''), c.role_name
+		SELECT c.agent_user_id, COALESCE(u.display_name, ''), COALESCE(r.name, c.role_name)
 		FROM app_event_promo_copywriter c
 		JOIN users u ON u.id = c.agent_user_id AND u.tenant_id = c.tenant_id
+		LEFT JOIN roles r ON r.id = c.role_id AND r.tenant_id = c.tenant_id
 		WHERE c.tenant_id = $1`, tenantID).Scan(&s.AgentUserID, &s.AgentName, &s.RoleName)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return s, false, nil
@@ -92,30 +139,39 @@ func (a *App) hasCopywriter(ctx context.Context, tenantID uuid.UUID) bool {
 
 // findAgentInRole resolves an agent by name and checks it works in the
 // role. Read straight from the tables: the agents app is not imported.
-func findAgentInRole(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID, name, role string) (uuid.UUID, string, error) {
+func findAgentInRole(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID, name, role string) (agentRole, error) {
 	var (
-		id      uuid.UUID
-		display string
-		inRole  bool
+		out    agentRole
+		roleID *uuid.UUID
 	)
 	err := pool.QueryRow(ctx, `
-		SELECT u.id, COALESCE(u.display_name, ''),
-		       EXISTS (SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id AND r.tenant_id = ur.tenant_id
-		               WHERE ur.tenant_id = u.tenant_id AND ur.user_id = u.id AND lower(r.name) = lower($3))
+		SELECT u.id, COALESCE(u.display_name, ''), r.id, COALESCE(r.name, '')
 		FROM users u
 		JOIN agent_profiles p ON p.user_id = u.id AND p.tenant_id = u.tenant_id
+		LEFT JOIN roles r ON r.tenant_id = u.tenant_id AND lower(r.name) = lower($3)
+			AND EXISTS (SELECT 1 FROM user_roles ur
+			            WHERE ur.tenant_id = u.tenant_id AND ur.user_id = u.id AND ur.role_id = r.id)
 		WHERE u.tenant_id = $1 AND u.is_agent AND p.deleted_at IS NULL AND lower(u.display_name) = lower($2)`,
-		tenantID, strings.TrimSpace(name), strings.TrimSpace(role)).Scan(&id, &display, &inRole)
+		tenantID, strings.TrimSpace(name), strings.TrimSpace(role)).Scan(&out.AgentUserID, &out.AgentName, &roleID, &out.RoleName)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return uuid.Nil, "", invalid("there is no agent named %q", name)
+		return out, invalid("there is no agent named %q", name)
 	}
 	if err != nil {
-		return uuid.Nil, "", fmt.Errorf("looking up agent: %w", err)
+		return out, fmt.Errorf("looking up agent: %w", err)
 	}
-	if !inRole {
-		return uuid.Nil, "", invalid("%s does not work in the %q role; give it that role with set_agent_roles first", display, role)
+	if roleID == nil {
+		return out, invalid("%s does not work in the %q role; give it that role with set_agent_roles first", out.AgentName, role)
 	}
-	return id, display, nil
+	out.RoleID = *roleID
+	return out, nil
+}
+
+// agentRole is an agent and one role it works in.
+type agentRole struct {
+	AgentUserID uuid.UUID
+	AgentName   string
+	RoleID      uuid.UUID
+	RoleName    string
 }
 
 // corePromoCopywriter backs events_promo_copywriter on both surfaces.
@@ -149,20 +205,20 @@ func corePromoCopywriter(ctx context.Context, caller *services.Caller, svc *Serv
 	case strings.TrimSpace(in.Role) == "":
 		return "Say which role approves the drafts (role).", nil
 	}
-	id, name, err := findAgentInRole(ctx, svc.pool, caller.TenantID, in.Agent, in.Role)
+	ar, err := findAgentInRole(ctx, svc.pool, caller.TenantID, in.Agent, in.Role)
 	if err != nil {
 		return userError(err)
 	}
 	if _, err := svc.pool.Exec(ctx, `
-		INSERT INTO app_event_promo_copywriter (tenant_id, agent_user_id, role_name, set_by)
-		VALUES ($1, $2, $3, $4)
-		ON CONFLICT (tenant_id) DO UPDATE SET agent_user_id = EXCLUDED.agent_user_id,
+		INSERT INTO app_event_promo_copywriter (tenant_id, agent_user_id, role_id, role_name, set_by)
+		VALUES ($1, $2, $3, $4, $5)
+		ON CONFLICT (tenant_id) DO UPDATE SET agent_user_id = EXCLUDED.agent_user_id, role_id = EXCLUDED.role_id,
 			role_name = EXCLUDED.role_name, set_by = EXCLUDED.set_by, created_at = now()`,
-		caller.TenantID, id, strings.ToLower(strings.TrimSpace(in.Role)), caller.UserID); err != nil {
+		caller.TenantID, ar.AgentUserID, ar.RoleID, ar.RoleName, caller.UserID); err != nil {
 		return "", fmt.Errorf("saving promo copywriter: %w", err)
 	}
 	return fmt.Sprintf("%s now drafts promo copy, for approval by the %s role. A task is opened for each item as it comes due, "+
-		"starting with what is due now. Turn it off with off=true.", name, strings.ToLower(strings.TrimSpace(in.Role))), nil
+		"starting with what is due now. Turn it off with off=true.", ar.AgentName, ar.RoleName), nil
 }
 
 // dispatchExtras handles the tools declared outside tools.go; ok is false

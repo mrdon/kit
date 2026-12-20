@@ -58,6 +58,11 @@ var (
 	ErrMemoryGone        = errors.New("no memory matches that among the ones you can use")
 	// ErrAgentMemberMemory: every user holds `member`, so a memory there
 	// is as good as tenant-wide.
+	// ErrSubjectRunMemory: a run about one person reads that person's
+	// material, so what it saves stays with that person. Anything wider
+	// would carry one person's mail into runs about everybody else.
+	ErrSubjectRunMemory = errors.New("this run is about one person, so it can only save to scope 'agent_user' (what you remember about them); " +
+		"nothing from this run may go into your general memory or a role's")
 	ErrAgentMemberMemory = errors.New("an agent can't save to the `member` role, which is everyone; use scope 'agent' or a role for your team")
 	// ErrAgentRoleFeedback: a role's standing instructions are read by its
 	// people and its other agents as orders. Those come from people.
@@ -123,6 +128,10 @@ func (s *MemoryService) SaveMemory(ctx context.Context, c *Caller, in MemorySave
 	}
 	if in.Scope == "" {
 		in.Scope = string(models.ScopeTypeUser)
+		if c.AgentUser && c.SubjectUserID != nil {
+			// The one scope a run about a person may save to.
+			in.Scope = models.MemoryClassAgentUser
+		}
 	}
 	target, err := s.resolveScope(ctx, c, in.Scope, in.Agent, true)
 	if err != nil {

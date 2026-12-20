@@ -245,11 +245,11 @@ func TestTriage_CancellingWithAReasonTeachesTheAgentAboutThatPersonOnly(t *testi
 		t.Fatalf("Maya's next run made %d model calls", len(again))
 	}
 	text := requestText(t, again[0])
-	if !strings.Contains(text, "Standing Instructions") || !strings.Contains(text, "Do not create tasks for mail like this one") {
+	if !strings.Contains(text, "Standing Instructions") || !strings.Contains(text, "Do not create tasks for mail from deals@shop.test") {
 		t.Fatal("Maya's rule is not in her next run as a standing instruction")
 	}
 	pats := m.callsMentioning("PATSMAIL")
-	if len(pats) != 1 || strings.Contains(requestText(t, pats[0]), "Do not create tasks for mail like this one") {
+	if len(pats) != 1 || strings.Contains(requestText(t, pats[0]), "Do not create tasks for mail from deals@shop.test") {
 		t.Fatal("Maya's rule reached a run about Pat")
 	}
 	if n := len(m.tasks()); n != 1 {

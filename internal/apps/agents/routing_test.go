@@ -318,8 +318,8 @@ func TestRouting_EditedMentionsAreIgnoredAndOtherAppsAreAnswered(t *testing.T) {
 		t.Fatalf("an edited or deleted mention ran Kit's loop %d time(s)", n)
 	}
 	for i, extra := range []map[string]string{
-		{"bot_id": "B0FLOW"},
-		{"bot_id": "B0FLOW", "subtype": "bot_message"},
+		{"bot_id": "B0FLOW", "app_id": "A0FLOW"},
+		{"bot_id": "B0FLOW", "app_id": "A0FLOW", "subtype": "bot_message"},
 	} {
 		mention(extra)
 		if n := len(w.llm.calls()); n != i+1 {

@@ -91,6 +91,10 @@ const (
 	memUnowned  = "m.agent_user_id IS NULL"
 	memIsTenant = "sc.role_id IS NULL AND sc.user_id IS NULL"
 	memNothing  = "false"
+	// memByPerson holds for a row a person wrote (an agent's rows and
+	// rows with no recorded author do not count).
+	memByPerson = "(m.author_user_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM users w " +
+		"WHERE w.id = m.author_user_id AND w.tenant_id = m.tenant_id AND w.is_agent))"
 )
 
 // readSQL is everything v may read with no filter.
@@ -105,8 +109,15 @@ func (v MemoryViewer) readSQL(a *memArgs) string {
 	me := a.add(v.UserID)
 	if v.Agent {
 		// Its own memory in any run; memory about a person only in a
-		// run whose subject is that person.
-		clauses = append(clauses, "(sc.user_id = "+me+" AND m.subject_user_id IS NULL)")
+		// run whose subject is that person. In such a run it reads one
+		// person's material, so of its own memory it sees only what a
+		// person wrote there: a note it left itself may have come out of
+		// somebody else's mail.
+		own := "(sc.user_id = " + me + " AND m.subject_user_id IS NULL"
+		if v.SubjectID != nil {
+			own += " AND " + memByPerson
+		}
+		clauses = append(clauses, own+")")
 		if v.SubjectID != nil {
 			clauses = append(clauses, "(sc.user_id = "+me+" AND m.agent_user_id = "+me+
 				" AND m.subject_user_id = "+a.add(*v.SubjectID)+")")
@@ -190,9 +201,10 @@ func (f MemoryFilter) restSQL(a *memArgs) []string {
 
 // modifySQL is what v may edit, forget or overwrite by name.
 //
-//   - An agent: its own memory, its memory about the current run's
-//     subject, and in a role it holds only the rows it wrote itself.
-//     Never tenant memory, never what a person wrote for a role.
+//   - An agent: its own memory, and in a role it holds only the rows it
+//     wrote itself. Never tenant memory, never what a person wrote for
+//     a role. In a run about one person: only what it wrote itself
+//     about that person, and nothing else at all.
 //   - A person: their own, whatever an agent holds about them, and the
 //     shared memories they wrote themselves (in a role they still hold,
 //     or tenant-wide unless it is a standing instruction: those are an
@@ -206,14 +218,16 @@ func (v MemoryViewer) modifySQL(a *memArgs) string {
 	}
 	me := a.add(v.UserID)
 	mine := "m.author_user_id = " + me + " AND " + memUnowned
+	if v.Agent && v.SubjectID != nil {
+		// A run about one person changes only what it holds about that
+		// person, and never a row a person wrote.
+		return "(sc.user_id = " + me + " AND m.agent_user_id = " + me +
+			" AND m.subject_user_id = " + a.add(*v.SubjectID) + " AND NOT " + memByPerson + ")"
+	}
 	if v.Agent {
 		clauses := []string{"(sc.user_id = " + me + " AND m.subject_user_id IS NULL)"}
 		if len(v.RoleIDs) > 0 {
 			clauses = append(clauses, "(sc.role_id = ANY("+a.add(v.RoleIDs)+") AND "+mine+")")
-		}
-		if v.SubjectID != nil {
-			clauses = append(clauses, "(sc.user_id = "+me+" AND m.agent_user_id = "+me+
-				" AND m.subject_user_id = "+a.add(*v.SubjectID)+")")
 		}
 		return strings.Join(clauses, " OR ")
 	}
