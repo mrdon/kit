@@ -361,6 +361,7 @@ func (s *AgentService) runView(ctx context.Context, r *Run, names map[uuid.UUID]
 	v := services.AgentRunView{
 		ID: r.ID.String(), AgentName: name, Trigger: r.Trigger, Status: r.Status,
 		Model: r.Model, CostUSD: r.CostUSD, TokensIn: r.InputTokens, TokensOut: r.OutputTokens,
+		TokensCacheRead: r.CacheReadTokens, TokensCacheWrite: r.CacheWriteTokens,
 		Summary: r.Summary, Error: r.Error, CreatedAt: r.CreatedAt, Finished: r.FinishedAt,
 	}
 	if r.TaskID != nil {

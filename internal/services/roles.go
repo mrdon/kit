@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -101,6 +102,9 @@ func (s *RoleService) List(ctx context.Context, c *Caller) ([]models.Role, error
 func (s *RoleService) Create(ctx context.Context, c *Caller, name, description string) (*models.Role, error) {
 	if !c.IsAdmin {
 		return nil, ErrForbidden
+	}
+	if strings.TrimSpace(name) == "" {
+		return nil, missingRoleArg("name")
 	}
 	return models.CreateRole(ctx, s.pool, c.TenantID, name, description)
 }
@@ -207,6 +211,9 @@ func (s *RoleService) Update(ctx context.Context, c *Caller, name, description s
 	if !c.IsAdmin {
 		return ErrForbidden
 	}
+	if strings.TrimSpace(name) == "" {
+		return missingRoleArg("name")
+	}
 	return models.UpdateRole(ctx, s.pool, c.TenantID, name, description)
 }
 
@@ -232,6 +239,9 @@ func (s *RoleService) DeletionImpact(ctx context.Context, c *Caller, name string
 func (s *RoleService) Delete(ctx context.Context, c *Caller, name string, force bool) error {
 	if !c.IsAdmin {
 		return ErrForbidden
+	}
+	if strings.TrimSpace(name) == "" {
+		return missingRoleArg("name")
 	}
 	if name == models.RoleAdmin || name == models.RoleMember {
 		return fmt.Errorf("cannot delete builtin role %q", name)

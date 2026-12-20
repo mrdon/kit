@@ -98,6 +98,10 @@ func TestMemoryRun_IndexInPromptBodyByGetMemoryScopedBySubject(t *testing.T) {
 		"no-prices [feedback] — No prices in posts",
 		"TENANTNOTE xxxxxx",
 		"TENANTNOTE x", // all six tenant notes, not the five newest
+		// What a person wrote for the role is an instruction: in full,
+		// with no get_memory needed.
+		"## Standing Instructions",
+		"(role:marketing) BODY-ROLE never post prices",
 	} {
 		if !strings.Contains(system, want) {
 			t.Errorf("run prompt is missing %q", want)
@@ -106,7 +110,9 @@ func TestMemoryRun_IndexInPromptBodyByGetMemoryScopedBySubject(t *testing.T) {
 	if strings.Count(system, "TENANTNOTE") != 6 {
 		t.Errorf("the index should list every visible memory, got %d of 6 tenant notes", strings.Count(system, "TENANTNOTE"))
 	}
-	for _, not := range []string{"BODY-RULES", "BODY-MAYA", "BODY-ROLE", "omar-autopay", "BODY-OMAR", "promo-voice", "BODY-PROMO",
+	// "## Standing instructions" is the guidance on taking one from a
+	// person, which a run has nobody to take from.
+	for _, not := range []string{"BODY-RULES", "BODY-MAYA", "omar-autopay", "BODY-OMAR", "promo-voice", "BODY-PROMO",
 		"## Remembered Facts", "## Standing instructions"} {
 		if strings.Contains(system, not) {
 			t.Errorf("run prompt should not contain %q", not)

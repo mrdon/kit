@@ -56,7 +56,7 @@ func BuildSystemPrompt(ctx context.Context, pool *pgxpool.Pool, baseURL string, 
 // BuildSystemPromptFor is BuildSystemPrompt for a turn with a message:
 // userText picks which remembered facts are relevant enough to include.
 func BuildSystemPromptFor(ctx context.Context, pool *pgxpool.Pool, baseURL string, tenant *models.Tenant, user *models.User, taskCtx *JobContext, userText string) string {
-	return buildSystemPrompt(ctx, pool, baseURL, tenant, user, taskCtx, userText).Text()
+	return buildSystemPrompt(ctx, pool, baseURL, tenant, user, taskCtx, userText, true).Text()
 }
 
 // SystemPrompt is a system prompt in the two parts the loop sends.
@@ -77,7 +77,13 @@ func (p SystemPrompt) Text() string {
 	return p.Stable + "\n\n" + p.Facts
 }
 
-func buildSystemPrompt(ctx context.Context, pool *pgxpool.Pool, baseURL string, tenant *models.Tenant, user *models.User, taskCtx *JobContext, userText string) SystemPrompt {
+// buildSystemPrompt assembles the prompt for a person's conversation, a
+// job or a named agent's run. canSaveMemory says whether the run has the
+// memory tools: the guidance on taking a standing instruction tells the
+// model to call save_memory and search_memories, and a run clamped to
+// other tools (the name-prefix handoff) must not be told to call what it
+// doesn't have.
+func buildSystemPrompt(ctx context.Context, pool *pgxpool.Pool, baseURL string, tenant *models.Tenant, user *models.User, taskCtx *JobContext, userText string, canSaveMemory bool) SystemPrompt {
 	parts := []string{
 		mustRender("system_platform_identity.tmpl", map[string]any{"TenantName": tenant.Name}),
 		mustRender("system_slack_output.tmpl", nil),
@@ -122,7 +128,7 @@ func buildSystemPrompt(ctx context.Context, pool *pgxpool.Pool, baseURL string, 
 		caller.SubjectUserID = taskCtx.SubjectUserID
 	}
 	parts = append(parts, services.BuildStableKnowledgeContext(ctx, pool, caller, tenant))
-	if !caller.AgentUser && taskCtx == nil {
+	if !caller.AgentUser && taskCtx == nil && canSaveMemory {
 		// Only a conversation with a person takes standing instructions.
 		// A scheduled job or the email intake reads text nobody vetted
 		// and has nobody to ask, and a named agent's run prompt covers
@@ -190,4 +196,15 @@ func buildDeviceSystemPrompt(ctx context.Context, pool *pgxpool.Pool, tenant *mo
 			services.BuildStableKnowledgeContext(ctx, pool, caller, tenant),
 		Facts: services.RelevantFactsContext(ctx, pool, caller, question),
 	}
+}
+
+// hasMemoryTools reports whether a run can call save_memory: it can
+// unless its tools are clamped to a list that leaves it out.
+func hasMemoryTools(in RunInput) bool {
+	for _, only := range [][]string{in.OnlyTools, in.WidgetAllowedTools} {
+		if len(only) > 0 && !slices.Contains(only, "save_memory") {
+			return false
+		}
+	}
+	return true
 }

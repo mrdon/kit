@@ -47,7 +47,7 @@ make db-reset    # Wipe and restart Postgres
 
 - Go 1.25, Postgres 16 (pgvector image)
 - Slack Events API + OAuth
-- Claude API (Haiku for Q&A, Sonnet for file ingestion). Read model IDs through `anthropic.ModelSonnet()` and friends, never a literal: Kit boots on the compiled-in defaults in `internal/anthropic/models.go` and a background goroutine (`ResolveLatestInBackground`) moves each tier to the newest release the Models API lists, retrying while Anthropic is down and re-checking daily. Keep the defaults current anyway
+- Claude API (Haiku for Q&A, Sonnet for file ingestion). Read model IDs through `anthropic.ModelSonnet()` and friends, never a literal: Kit boots on the compiled-in defaults in `internal/anthropic/models.go` and a background goroutine (`ResolveLatestInBackground`) moves each tier to the newest release the Models API lists, retrying while Anthropic is down and re-checking daily. Keep the defaults current anyway, and when you change one add its list prices to `internal/anthropic/pricing.go`: prices differ by generation within a family, the table is keyed by model id with the family's dearest rate as the fallback, and budgets trip early on a model it doesn't list (`TestDefaultModelsAreInThePriceTable` fails on a default with no entry)
 - Deployed on Dokku (apps.twdata.org)
 
 ## Code Rules

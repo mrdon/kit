@@ -245,8 +245,8 @@ var cardsTools = []services.ToolMeta{
 					"required": []string{"option_id", "label"},
 				},
 			},
-			"recommended_option_id": services.Field("string", "Which option the user should swipe-right for"),
-			"priority":              services.Field("string", "Priority: low, medium, high"),
+			"recommended_option_id": services.Field("string", "Which option the user should swipe-right for: exactly one of the option_id values in options, with no quotes around it"),
+			"priority":              cardPriorityField("How urgent the card is. Defaults to medium. Not a task's priority: tasks use other words."),
 			"ttl_days": services.Field("number",
 				"Shelf life in days, after which the decision is archived unanswered and leaves the stack. "+
 					"Only for a choice that genuinely stops mattering (an RSVP whose event has passed). "+
@@ -288,7 +288,7 @@ var cardsTools = []services.ToolMeta{
 			"card_id":               services.Field("string", "Card UUID"),
 			"title":                 services.Field("string", "New title"),
 			"context":               services.Field("string", "New markdown context"),
-			"priority":              services.Field("string", "low, medium, high"),
+			"priority":              cardPriorityField("New urgency."),
 			"recommended_option_id": services.Field("string", "New recommended option id"),
 			"options": map[string]any{
 				"type":        "array",
@@ -399,4 +399,14 @@ var cardsTools = []services.ToolMeta{
 			"card_id": services.Field("string", "Resolved decision card UUID"),
 		}, "card_id"),
 	},
+}
+
+// cardPriorityField is the priority property of a decision card: an enum,
+// so a model is not left to guess the words (tasks use blocker/high/normal).
+func cardPriorityField(description string) map[string]any {
+	return map[string]any{
+		"type":        "string",
+		"enum":        []string{string(DecisionPriorityLow), string(DecisionPriorityMedium), string(DecisionPriorityHigh)},
+		"description": description,
+	}
 }

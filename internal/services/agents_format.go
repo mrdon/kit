@@ -44,10 +44,15 @@ type AgentRunView struct {
 	CostUSD   float64
 	TokensIn  int64
 	TokensOut int64
-	Summary   string
-	Error     string
-	CreatedAt time.Time
-	Finished  *time.Time
+	// TokensCacheRead and TokensCacheWrite are the input tokens read from
+	// and written to the prompt cache. They are billed, and are not part
+	// of TokensIn.
+	TokensCacheRead  int64
+	TokensCacheWrite int64
+	Summary          string
+	Error            string
+	CreatedAt        time.Time
+	Finished         *time.Time
 }
 
 // FormatAgentLine renders one agent on a line, for lists.
@@ -158,7 +163,7 @@ func FormatAgentRunDetail(r AgentRunView, transcript string) string {
 	if r.Finished != nil {
 		fmt.Fprintf(&b, "Finished: %s\n", r.Finished.UTC().Format(time.RFC3339))
 	}
-	fmt.Fprintf(&b, "Cost: $%.4f (%d tokens in, %d out)\n", r.CostUSD, r.TokensIn, r.TokensOut)
+	fmt.Fprintf(&b, "Cost: $%.4f (%s)\n", r.CostUSD, FormatRunTokens(r))
 	if r.Summary != "" {
 		fmt.Fprintf(&b, "\nSummary:\n%s\n", r.Summary)
 	}
@@ -172,6 +177,14 @@ func FormatAgentRunDetail(r AgentRunView, transcript string) string {
 		b.WriteString(transcript)
 	}
 	return b.String()
+}
+
+// FormatRunTokens is a run's token line. Cached input is most of what a
+// multi-turn run reads, so leaving it out made the count look nothing
+// like the cost beside it.
+func FormatRunTokens(r AgentRunView) string {
+	return fmt.Sprintf("%d tokens in, %d out; cached input: %d read, %d written",
+		r.TokensIn, r.TokensOut, r.TokensCacheRead, r.TokensCacheWrite)
 }
 
 // FormatGrantableTools renders the tool picker: every tool an agent can be

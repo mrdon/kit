@@ -51,23 +51,41 @@ func publicMemoryReader(c *Caller) bool {
 // say. It only changes when memories do, so it can sit in the cached part
 // of the prompt.
 //
-// A named agent gets an index (name and description of everything its run
-// may read) and opens bodies with get_memory. Everyone else gets their
-// standing instructions in full, since an instruction only works if it is
-// always in view. The facts relevant to one message are relevantFacts.
+// Standing instructions are written out in full for whoever must follow
+// them, since an instruction only works if it is always in view: a
+// person's chat gets theirs, and a named agent's run gets the ones people
+// wrote where it reads. An agent then gets an index (name and description
+// of everything its run may read) and opens bodies with get_memory. The
+// facts relevant to one message are relevantFacts.
 func memoryContext(ctx context.Context, pool *pgxpool.Pool, c *Caller) string {
-	if c.AgentUser {
-		return memoryIndex(ctx, pool, c)
-	}
 	if publicMemoryReader(c) {
 		return ""
 	}
-	// An instruction comes from a person. What agents hold about this
-	// person is for those agents, and what an agent wrote to a role is a
-	// note, not an order: neither is ever listed here.
-	found, err := models.ListMemories(ctx, pool, memoryViewer(c),
-		models.MemoryFilter{Kind: models.MemoryKindFeedback, ExcludeAgentOwned: true, ExcludeAgentAuthored: true},
-		"", contextInstructionLimit+1)
+	if c.AgentUser {
+		return strings.TrimSpace(standingInstructions(ctx, pool, c) + "\n\n" + memoryIndex(ctx, pool, c))
+	}
+	return standingInstructions(ctx, pool, c)
+}
+
+// standingInstructions is the feedback memories c must follow, in full,
+// newest first and bounded in count and in the length of each; "" when
+// there are none.
+//
+// An instruction comes from a person, so nothing a named agent wrote is
+// ever listed: not what an agent left in a role or tenant-wide (a note,
+// not an order), and not an agent's own notes to itself, which stay in
+// its index. A person gets theirs, their roles' and the workspace's, and
+// not what agents hold about them, which is for those agents. An agent's
+// run gets what people wrote for the workspace, its roles, the agent
+// itself, and the agent about the person the run is for.
+func standingInstructions(ctx context.Context, pool *pgxpool.Pool, c *Caller) string {
+	filter := models.MemoryFilter{Kind: models.MemoryKindFeedback, ExcludeAgentAuthored: true}
+	tmpl := "system_memory_agent_instructions.tmpl"
+	if !c.AgentUser {
+		filter.ExcludeAgentOwned = true
+		tmpl = "system_memory_instructions.tmpl"
+	}
+	found, err := models.ListMemories(ctx, pool, memoryViewer(c), filter, "", contextInstructionLimit+1)
 	if err != nil {
 		slog.Warn("loading standing instructions for prompt", "tenant_id", c.TenantID, "error", err)
 	}
@@ -87,7 +105,7 @@ func memoryContext(ctx context.Context, pool *pgxpool.Pool, c *Caller) string {
 		}
 		lines = append(lines, line)
 	}
-	return renderPrompt("system_memory_instructions.tmpl", map[string]any{
+	return renderPrompt(tmpl, map[string]any{
 		"Instructions": lines, "More": more, "Limit": contextInstructionLimit,
 	})
 }

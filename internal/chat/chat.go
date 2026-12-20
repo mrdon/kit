@@ -145,6 +145,12 @@ type TurnUsage struct {
 	CacheR  int     `json:"cache_read_input_tokens"`
 	CacheW  int     `json:"cache_creation_input_tokens"`
 	CostUSD float64 `json:"cost_usd,omitempty"`
+
+	// usd adds up each call priced on its own (a model priced by prompt
+	// length can't be priced from the turn's totals); unpriced is set once
+	// any call was on a model with no known price.
+	usd      float64
+	unpriced bool
 }
 
 func (t *TurnUsage) add(model string, u anthropic.Usage) {
@@ -154,14 +160,14 @@ func (t *TurnUsage) add(model string, u anthropic.Usage) {
 	t.Output += u.OutputTokens
 	t.CacheR += u.CacheReadInputTokens
 	t.CacheW += u.CacheCreationInputTokens
+	usd, ok := anthropic.EstimateCost(model, u)
+	t.usd += usd
+	t.unpriced = t.unpriced || !ok
 }
 
 func (t TurnUsage) priced() TurnUsage {
-	usd, ok := anthropic.EstimateCost(t.Model, anthropic.Usage{
-		InputTokens: t.Input, OutputTokens: t.Output, CacheReadInputTokens: t.CacheR, CacheCreationInputTokens: t.CacheW,
-	})
-	if ok {
-		t.CostUSD = usd
+	if !t.unpriced {
+		t.CostUSD = t.usd
 	}
 	return t
 }

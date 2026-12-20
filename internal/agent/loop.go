@@ -245,7 +245,7 @@ func (a *Agent) buildSystemPrompt(ctx context.Context, in RunInput) []anthropic.
 	case in.Device != nil:
 		p = buildDeviceSystemPrompt(ctx, a.pool, in.Tenant, in.Device, in.UserText)
 	default:
-		p = buildSystemPrompt(ctx, a.pool, a.baseURL, in.Tenant, in.User, in.Job, in.UserText)
+		p = buildSystemPrompt(ctx, a.pool, a.baseURL, in.Tenant, in.User, in.Job, in.UserText, hasMemoryTools(in))
 	}
 	if in.SystemSuffix != "" {
 		p.Stable += "\n\n" + in.SystemSuffix
@@ -347,17 +347,31 @@ func (a *Agent) handleEndTurn(ctx context.Context, ec *tools.ExecContext, in Run
 }
 
 // skipReason says why a tool call in a batch must not run, or "" when it
-// should: an earlier call halted the turn at a gate, or a TerminalOnly
+// should: an earlier call halted the turn at a gate; a TerminalOnly
 // run already ended on an earlier call (an agent's finish_task_run) and
-// nothing after that may act under it.
-func skipReason(halted, terminal bool, in RunInput) string {
+// nothing after that may act under it; or the call is the one that ends a
+// TerminalOnly run and an earlier call in the batch failed. The model
+// wrote its closing summary before it saw that failure, so ending the run
+// on it would record something that did not happen (a card that was never
+// created): it gets the error and another turn instead.
+func skipReason(b batchState, name string, in RunInput) string {
 	switch {
-	case halted:
+	case b.halted:
 		return "skipped — prior tool halted this turn"
-	case terminal && len(in.TerminalOnly) > 0:
+	case b.terminal && len(in.TerminalOnly) > 0:
 		return "skipped — the run had already finished"
+	case b.failed != "" && slices.Contains(in.TerminalOnly, name):
+		return fmt.Sprintf("not run: %s failed above; fix it, then call %s in its own turn", b.failed, name)
 	}
 	return ""
+}
+
+// batchState is what the calls already made in one assistant turn mean
+// for the ones after them.
+type batchState struct {
+	terminal, halted bool
+	// failed names the first tool in the batch that returned an error.
+	failed string
 }
 
 // executeTools runs each tool_use block in resp.Content, collects tool_result
@@ -374,11 +388,12 @@ func skipReason(halted, terminal bool, in RunInput) string {
 func (a *Agent) executeTools(st *runState, resp *anthropic.Response, in RunInput) (results []anthropic.Content, terminal, halted bool) {
 	ec, registry, status := st.ec, st.registry, st.status
 	sessionID := ec.Session.ID
+	var failed string
 
 	for _, toolUse := range resp.ToolUses() {
 		inputJSON, _ := json.Marshal(toolUse.Input)
 
-		if why := skipReason(halted, terminal, in); why != "" {
+		if why := skipReason(batchState{terminal: terminal, halted: halted, failed: failed}, toolUse.Name, in); why != "" {
 			// Emit a synthetic tool_result so the API accepts the
 			// message pairing, but don't invoke the tool.
 			results = append(results, anthropic.Content{Type: "tool_result", ToolUseID: toolUse.ID, Content: why})
@@ -399,6 +414,9 @@ func (a *Agent) executeTools(st *runState, resp *anthropic.Response, in RunInput
 		if err != nil {
 			slog.Error("tool execution failed", "tool", toolUse.Name, "error", err, "session_id", sessionID)
 			result = "Error: " + err.Error()
+			if failed == "" {
+				failed = toolUse.Name
+			}
 		} else {
 			slog.Info("tool result", "tool", toolUse.Name, "result", result, "halted", res.Halted, "session_id", sessionID)
 		}

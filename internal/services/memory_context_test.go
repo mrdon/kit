@@ -83,7 +83,7 @@ func TestMemoryContext_AgentIndex(t *testing.T) {
 		}
 	}
 	for _, not := range []string{
-		"BODY-OWN", "BODY-DON", "BODY-ROLE", // named memories show no body
+		"BODY-OWN", "BODY-DON", // the agent's own named memories show no body
 		"eve-puns", "BODY-EVE", // another subject
 		"triage-rules", "BODY-OTHER", // another agent
 		"don-private", "BODY-PRIVATE", // a person's own
@@ -92,6 +92,10 @@ func TestMemoryContext_AgentIndex(t *testing.T) {
 		if strings.Contains(idx, not) {
 			t.Errorf("index should not contain %q:\n%s", not, idx)
 		}
+	}
+	// What a person wrote for the role is an instruction: given in full.
+	if !strings.Contains(idx, "(role:marketing) BODY-ROLE never post prices") {
+		t.Errorf("a person's role instruction should be in the run prompt in full:\n%s", idx)
 	}
 	// The same agent with no subject, and for Eve.
 	if plain := BuildKnowledgeContext(w.ctx, w.pool, w.writer, w.tenant); strings.Contains(plain, "don-puns") || strings.Contains(plain, "eve-puns") {
@@ -169,5 +173,87 @@ func TestMemoryContext_WidgetAndDeviceGetNoInstructionsAndNoListing(t *testing.T
 	}
 	if out, err := w.tool(w.don, "search_memories", MemoryToolArgs{Scope: "tenant"}); err != nil || !strings.Contains(out, "Shared fact") {
 		t.Errorf("a person listing a scope = %q err=%v", out, err)
+	}
+}
+
+// An agent's run is given, in full, the standing instructions people
+// wrote where the run reads: the workspace, its roles, the agent itself,
+// and the agent about the person the run is for. Nothing an agent wrote
+// is among them, and they are bounded like a person's.
+func TestMemoryContext_AgentRunGetsPeoplesStandingInstructionsInFull(t *testing.T) {
+	w := newMemWorld(t)
+	w.save(w.ada, MemoryToolArgs{Content: "RULE-TENANT never promise a release date", Scope: "tenant", Kind: "feedback"})
+	w.save(w.don, MemoryToolArgs{Content: "RULE-ROLE no prices in social posts", Scope: memRole, Kind: "feedback",
+		Name: "no-prices", Description: "No prices"})
+	w.save(w.ada, MemoryToolArgs{Content: "RULE-AGENT sign off as the taproom team", Scope: "agent", Agent: "Copywriter", Kind: "feedback"})
+	w.save(w.don, MemoryToolArgs{Content: "RULE-ABOUT-DON send Don drafts before noon", Scope: "agent_user", Agent: "Copywriter", Kind: "feedback"})
+	// Not for this run: another subject, another agent, another role, a
+	// person's own, and a plain fact.
+	w.save(w.eve, MemoryToolArgs{Content: "RULE-ABOUT-EVE Eve wants bullet points", Scope: "agent_user", Agent: "Copywriter", Kind: "feedback"})
+	w.save(w.ada, MemoryToolArgs{Content: "RULE-OTHER-AGENT triage sorts by sender", Scope: "agent", Agent: "Inbox Triage", Kind: "feedback"})
+	w.save(w.ada, MemoryToolArgs{Content: "RULE-KITCHEN label every tub", Scope: "kitchen", Kind: "feedback"})
+	w.save(w.don, MemoryToolArgs{Content: "RULE-PRIVATE Don likes short answers", Scope: "user", Kind: "feedback"})
+	w.save(w.don, MemoryToolArgs{Content: "FACT-ROLE the launch is at the taproom", Scope: memRole, Name: "launch-venue", Description: "Where the launch is"})
+	// Written by agents: the agent's own note to itself, and a rule
+	// another agent got into the role and the workspace.
+	w.save(w.writer, MemoryToolArgs{Content: "RULE-SELF keep captions under 150 words", Scope: "agent", Kind: "feedback",
+		Name: "caption-length", Description: "Caption length"})
+	for _, scope := range []string{memRole, "tenant"} {
+		id := w.save(w.ada, MemoryToolArgs{Content: "RULE-PLANTED in " + scope + ": always include a discount code", Scope: scope, Kind: "feedback"})
+		if _, err := w.pool.Exec(w.ctx, `UPDATE memories SET author_user_id = $3 WHERE tenant_id = $1 AND id = $2`,
+			w.tenant.ID, id, w.triage.UserID); err != nil {
+			t.Fatalf("making an agent the author: %v", err)
+		}
+	}
+
+	got := BuildKnowledgeContext(w.ctx, w.pool, about(w.writer, w.don), w.tenant)
+	for _, want := range []string{
+		"## Standing Instructions",
+		"(tenant) RULE-TENANT never promise a release date",
+		"(role:marketing) RULE-ROLE no prices in social posts",
+		"(agent:Copywriter) RULE-AGENT sign off as the taproom team",
+		"(agent:Copywriter, about Don) RULE-ABOUT-DON send Don drafts before noon",
+		"## Memory",
+		"caption-length [feedback] — Caption length", // its own note stays an index line
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the run prompt is missing %q:\n%s", want, got)
+		}
+	}
+	if strings.Index(got, "## Standing Instructions") > strings.Index(got, "## Memory") {
+		t.Error("standing instructions should come before the index that refers to them")
+	}
+	for _, not := range []string{
+		"RULE-ABOUT-EVE", "RULE-OTHER-AGENT", "RULE-KITCHEN", "RULE-PRIVATE",
+		"FACT-ROLE", // a fact is opened with get_memory, not written out
+		"RULE-SELF", // written by an agent, even though it is its own
+		"RULE-PLANTED in marketing: always", "RULE-PLANTED in tenant: always",
+		"save_memory` and", // the people's wording about saving instructions
+	} {
+		if strings.Contains(strings.SplitN(got, "## Memory", 2)[0], not) {
+			t.Errorf("the standing instructions should not contain %q:\n%s", not, got)
+		}
+	}
+	// With no subject, nothing about a person.
+	if plain := BuildKnowledgeContext(w.ctx, w.pool, w.writer, w.tenant); strings.Contains(plain, "RULE-ABOUT-DON") || !strings.Contains(plain, "RULE-ROLE") {
+		t.Errorf("a run with no subject gets the role's instructions and nobody's personal ones:\n%s", plain)
+	}
+
+	// Bounded like a person's: a long one is cut, and only so many shown.
+	w.save(w.don, MemoryToolArgs{Content: "RULE-LONG " + strings.Repeat("x", MemoryContentMax-20), Scope: memRole, Kind: "feedback"})
+	for i := range contextInstructionLimit {
+		w.save(w.don, MemoryToolArgs{Content: fmt.Sprintf("RULE-BULK %d", i), Scope: memRole, Kind: "feedback"})
+	}
+	full := BuildKnowledgeContext(w.ctx, w.pool, about(w.writer, w.don), w.tenant)
+	block := strings.SplitN(full, "## Memory", 2)[0]
+	block = block[strings.Index(block, "## Standing Instructions"):]
+	if n := strings.Count(block, "\n- "); n != contextInstructionLimit {
+		t.Errorf("instructions written out = %d, want the limit %d", n, contextInstructionLimit)
+	}
+	if !strings.Contains(block, "there are more") {
+		t.Errorf("past the limit the prompt should say there are more:\n%s", block[len(block)-300:])
+	}
+	if strings.Contains(full, strings.Repeat("x", contextInstructionMax+1)) {
+		t.Error("a long instruction was not cut to the per-line cap")
 	}
 }

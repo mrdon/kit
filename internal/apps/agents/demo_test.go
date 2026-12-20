@@ -255,6 +255,11 @@ func TestDemo_MessageNamingTheAgentBecomesTwoParallelPersonaRuns(t *testing.T) {
 	if !strings.Contains(shown, "This message is for Copywriter") {
 		t.Error("the split should be told who the message is for")
 	}
+	// It has neither memory tool, so it is not told how to take a
+	// standing instruction with them.
+	if strings.Contains(shown, standingInstructionGuidance) {
+		t.Error("the split was given the guidance that tells it to call save_memory, which it doesn't have")
+	}
 	if strings.Contains(shown, "Copywriter, two Instagram") {
 		t.Error("the agent's name should be taken off the front of the request")
 	}
@@ -289,6 +294,20 @@ func TestDemo_UnnamedRequestIsHandedOffByKitsLoop(t *testing.T) {
 	if !strings.Contains(handoff.Description, "- Copywriter: Write promo copy for events.") {
 		t.Errorf("handoff description should list the agents Maya can use, got: %s", handoff.Description)
 	}
+	assertHandoffFidelity(t, "Kit's loop", handoff.Description)
+	if !strings.Contains(requestText(t, kit[0]), standingInstructionGuidance) {
+		t.Error("Kit's full loop, which can save memories, should still be told how to take a standing instruction")
+	}
+	overMCP := false
+	for _, tool := range instance.RegisterMCPTools(d.pool, nil) {
+		if tool.Tool.Name == toolHandoff {
+			overMCP = true
+			assertHandoffFidelity(t, "MCP", tool.Tool.Description)
+		}
+	}
+	if !overMCP {
+		t.Error("handoff is not offered over MCP")
+	}
 	plain := 0
 	for _, p := range d.slackAPI.posts() {
 		if p.str("text") == "Copywriter is on it." {
@@ -306,3 +325,25 @@ func TestDemo_UnnamedRequestIsHandedOffByKitsLoop(t *testing.T) {
 	d.runDue()
 	d.assertWorked(tasks)
 }
+
+// assertHandoffFidelity checks a handoff description tells whoever writes
+// the tasks to pass the request on as it was given. From the live run:
+// Kit's loop added "use only confirmed facts, leave placeholders" and
+// resolved "Saturday" to a date, and the drafts came back as shells.
+func assertHandoffFidelity(t *testing.T, surface, description string) {
+	t.Helper()
+	for _, want := range []string{
+		"Copy the person's specifics across",
+		"Don't add requirements, cautions or conditions they didn't state",
+		"Quote an ambiguous date in their words",
+	} {
+		if !strings.Contains(description, want) {
+			t.Errorf("%s: the handoff description is missing %q:\n%s", surface, want, description)
+		}
+	}
+}
+
+// standingInstructionGuidance is a phrase from the guidance on taking a
+// standing instruction (internal/agent/prompts/system_standing_instructions.tmpl),
+// which ends by telling the model to call save_memory and search_memories.
+const standingInstructionGuidance = "telling you how things should go from here on"

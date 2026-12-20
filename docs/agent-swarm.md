@@ -205,6 +205,19 @@ Built by an agent (Fable) with subagents. Rules for whoever builds it:
     does, `internal/tools/registry.go:171,808`). Split `internal/agent/agent.go` (852
     lines) in the same change.
   - A run that ends without the tool: a fallback comment, task blocked.
+  - As built (after the first live run): a model usually calls `create_decision` and
+    `finish_task_run` in one turn. In a `TerminalOnly` run the loop now holds the terminal
+    call back when an earlier call in the same turn returned an error, and answers it with
+    "not run: create_decision failed above; fix it, then call finish_task_run in its own
+    turn", so a run can't finish with a summary that claims a card it never made. The run
+    prompt and the tool's description ask for finish in a turn of its own. Only a call that
+    returned an error counts; a tool that reports a problem in an ordinary result does not.
+    Cost is priced per request from `internal/anthropic/pricing.go`, which is keyed by
+    model id (dated suffix removed) with the family as fallback, because generations of one
+    family list at different prices (Haiku 5.5 is $0.10/$0.50 per MTok up to a 100K-token
+    prompt, Haiku 4.5 $1/$5). A model of no known family is priced at the dearest rate.
+    `get_agent_run` shows cached input tokens beside the cost and leaves thinking
+    signatures out of the transcript.
 - **Approval at the end** (the existing gate path, unchanged): an external tool call
   files a gate card and halts the run as `waiting_decision`. Approving runs the call as
   the approver, posted under the agent's persona when the origin job is `agent_task`
@@ -330,6 +343,16 @@ demand, and scopes that keep each memory where it belongs.
   replace it.
 - **A user sees and edits their own** agent + user memories ("what do you remember
   about me?").
+
+As built: an agent's run also gets, written out in full above its index, the standing
+instructions **people** wrote where it reads: the workspace, its roles, the agent
+itself, and the agent about the run's subject (at most 30, each cut at 1000 bytes, the
+same bounds as a person's chat). Nothing an agent wrote is among them, its own notes to
+itself included; those stay index lines. A loop clamped to tools without `save_memory`
+(the name-prefix handoff, scoped chats) is not given the guidance on taking a standing
+instruction, since it could not save one. The `handoff` description tells whoever writes
+the tasks to copy the person's specifics across, add no requirements they didn't state,
+and quote an ambiguous date in their words.
 
 ## 7. Per-tenant Anthropic key (P4)
 

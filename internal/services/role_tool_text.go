@@ -16,12 +16,23 @@ import (
 // person and a device.
 var ErrRoleTarget = errors.New("pass exactly one of slack_user_id or device")
 
+// missingRoleArg is the error for a role tool called without the argument
+// that names the role. A call that spells the argument wrong ("role" for
+// "role_name") arrives with it empty; without this the answer was
+// `"": role does not exist`, which reads as a typo in the role's name.
+func missingRoleArg(arg string) error {
+	return fmt.Errorf("%s is required: the role's name (see list_roles)", arg)
+}
+
 // ChangeRole assigns (assign=true) or removes a role from a person (by
 // Slack id) or a paired device (by id or label), and returns the text to
 // show. A missing person or device comes back as text, not an error, to
 // match the existing unassign behaviour.
 func (s *RoleService) ChangeRole(ctx context.Context, c *Caller, slackUserID, device, roleName string, assign bool) (string, error) {
 	slackUserID, device = strings.TrimSpace(slackUserID), strings.TrimSpace(device)
+	if strings.TrimSpace(roleName) == "" {
+		return "", missingRoleArg("role_name")
+	}
 	if (slackUserID == "") == (device == "") {
 		return "", ErrRoleTarget
 	}
@@ -65,6 +76,9 @@ func roleChangeText(roleName, who string, assign bool) string {
 
 // RoleMembersText lists the people and paired devices holding a role.
 func (s *RoleService) RoleMembersText(ctx context.Context, c *Caller, roleName string) (string, error) {
+	if strings.TrimSpace(roleName) == "" {
+		return "", missingRoleArg("role_name")
+	}
 	users, err := s.ListMembers(ctx, c, roleName)
 	if err != nil {
 		return "", err

@@ -25,6 +25,7 @@ var agentTools = []services.ToolMeta{
 			"It creates one task per deliverable, assigned to the agent, and the agent starts on each at once, side by side: " +
 			"\"two posts\" is two tasks, not one. Give each task a title that stands on its own and a description with everything " +
 			"the agent needs (the event, the date, the tone asked for): the agent sees only its task, not this conversation. " +
+			handoffFidelity + " " +
 			"If the request is too vague to write the tasks, ask the person first. " +
 			"When the request came from a Slack thread, the agent replies there itself. list_agents shows who you can hand work to.",
 		Schema: services.PropsReq(map[string]any{
@@ -35,7 +36,7 @@ var agentTools = []services.ToolMeta{
 				"description": "One task per deliverable.",
 				"items": services.PropsReq(map[string]any{
 					"title":       services.Field("string", "What to produce, in a line."),
-					"description": services.Field("string", "Everything the agent needs to do it without seeing this conversation."),
+					"description": services.Field("string", "Everything the person said about it, in their specifics, and nothing they didn't say."),
 					"due_date":    services.Field("string", "Optional due date, YYYY-MM-DD."),
 					"priority":    services.Field("string", "Optional task priority."),
 				}, "title"),
@@ -146,9 +147,10 @@ var agentTools = []services.ToolMeta{
 	},
 	{
 		Name: toolFinishTaskRun,
-		Description: "End your run on the task you are working. Call it exactly once, last. " +
+		Description: "End your run on the task you are working. Call it exactly once, last, in a turn of its own " +
+			"after you have seen the results of your other calls: sent alongside a call that fails, it is not run. " +
 			"Writes your summary as a comment on the task, then closes it (done), blocks it for a person (blocked), " +
-			"or hands it to someone else (reassign).",
+			"or hands it to someone else (reassign). The summary may only claim what a tool result confirmed.",
 		Schema: services.PropsReq(map[string]any{
 			"summary": services.Field("string", "What you did and what is left, for whoever reads the task next."),
 			"outcome": map[string]any{
@@ -162,3 +164,13 @@ var agentTools = []services.ToolMeta{
 		Effect: services.EffectInternal,
 	},
 }
+
+// handoffFidelity is the rule for writing a handed-off task, in the
+// handoff tool's description on both surfaces (the name-prefix prompt,
+// prompts/system_direct_handoff.tmpl, says the same). Without it Kit's
+// loop "improved" requests on the way through: it added conditions nobody
+// asked for ("use only confirmed facts, leave placeholders") and turned
+// "Saturday" into a date, and the drafts came back as placeholder shells.
+const handoffFidelity = "Copy the person's specifics across as they gave them. " +
+	"Don't add requirements, cautions or conditions they didn't state, and don't tell the agent how to do its job. " +
+	"Quote an ambiguous date in their words (\"Saturday\", \"next week\") rather than resolving it to a date yourself."
