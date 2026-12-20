@@ -122,19 +122,26 @@ func agentCardInput(ec *tools.ExecContext, options []DecisionOption) (roles []st
 // there is such an app. That app acts on the answer in code (approving a
 // promo draft marks the promo item done), so which choice means what must
 // not depend on a label the model made up.
-func fixedDraftOptions(ec *tools.ExecContext, inp *createDecisionInput) {
+//
+// When the lookup fails the card is not created at all: falling back to
+// the model's choices is the one thing this must never do.
+func fixedDraftOptions(ec *tools.ExecContext, inp *createDecisionInput) error {
 	if ec.TaskID == nil || ec.Tenant == nil {
-		return
+		return nil
 	}
-	fixed := agenthooks.DraftOptions(ec.Ctx, ec.Tenant.ID, *ec.TaskID)
+	fixed, err := agenthooks.DraftOptions(ec.Ctx, ec.Tenant.ID, *ec.TaskID)
+	if err != nil {
+		return fmt.Errorf("could not check which choices this card must offer, so it was not created: %w", err)
+	}
 	if len(fixed) == 0 {
-		return
+		return nil
 	}
 	inp.Options = make([]DecisionOption, 0, len(fixed))
 	for i, o := range fixed {
 		inp.Options = append(inp.Options, DecisionOption{OptionID: o.ID, Label: o.Label, SortOrder: i})
 	}
 	inp.RecommendedOptionID = ""
+	return nil
 }
 
 // refuseUnscopedAgentCard stops an agent creating a card with no scope,

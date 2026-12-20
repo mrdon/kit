@@ -109,26 +109,28 @@ func handleCreateTask(svc *TaskService) tools.HandlerFunc {
 		}
 		t, err := svc.Create(ec.Ctx, caller, in)
 		if err != nil {
-			if errors.Is(err, ErrDuplicateTask) {
-				return fmt.Sprintf("Skipped — a task already exists for this email (uid %d): [%s] %s (status: %s). Not creating a duplicate.", inp.SourceEmailUID, t.ID, t.Title, t.Status), nil
-			}
-			if errors.Is(err, ErrPrimaryRoleNotSet) {
-				return primaryRoleNotSetMessage(caller), nil
-			}
-			if errors.Is(err, services.ErrForbidden) {
-				return "You don't have permission to create a task with those settings.", nil
-			}
-			if errors.Is(err, ErrInvalidRole) {
-				return fmt.Sprintf("Role %q does not exist. Use list_roles to see available roles.", inp.RoleScope), nil
-			}
-			if errors.Is(err, ErrInvalidPriority) {
-				return fmt.Sprintf("Invalid priority. Use one of: %s.", strings.Join(Priorities, ", ")), nil
-			}
-			return "", fmt.Errorf("creating task: %w", err)
+			return createTaskRefusal(err, caller, t, inp.RoleScope, inp.SourceEmailUID)
 		}
-
 		return fmt.Sprintf("Created task [%s]: %s", t.ID, t.Title), nil
 	}
+}
+
+// createTaskRefusal is what create_task says when the service would not
+// make the task; an error it does not know is returned as one.
+func createTaskRefusal(err error, caller *services.Caller, t *Task, roleScope string, sourceEmailUID uint32) (string, error) {
+	switch {
+	case errors.Is(err, ErrDuplicateTask):
+		return fmt.Sprintf("Skipped — a task already exists for this email (uid %d): [%s] %s (status: %s). Not creating a duplicate.", sourceEmailUID, t.ID, t.Title, t.Status), nil
+	case errors.Is(err, ErrPrimaryRoleNotSet):
+		return primaryRoleNotSetMessage(caller), nil
+	case errors.Is(err, services.ErrForbidden):
+		return "You don't have permission to create a task with those settings.", nil
+	case errors.Is(err, ErrInvalidRole):
+		return fmt.Sprintf("Role %q does not exist. Use list_roles to see available roles.", roleScope), nil
+	case errors.Is(err, ErrInvalidPriority):
+		return fmt.Sprintf("Invalid priority. Use one of: %s.", strings.Join(Priorities, ", ")), nil
+	}
+	return "", fmt.Errorf("creating task: %w", err)
 }
 
 func handleListTasks(svc *TaskService) tools.HandlerFunc {

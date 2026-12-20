@@ -227,23 +227,12 @@ func (a *TaskApp) prepareTriage(ctx context.Context, r triageRun) (agenthooks.Pr
 	if err != nil {
 		return agenthooks.Prepared{}, err
 	}
-	limit := triageBatchSize
-	if mb.BatchSize > 0 {
-		limit = min(mb.BatchSize, triageBatchSize)
-	}
-	batch, err := email.FetchAfterUID(ctx, pool, a.enc, r.TenantID, r.Subject, triageInbox, mb.LastUID, limit)
+	batch, err := email.FetchAfterUID(ctx, pool, a.enc, r.TenantID, r.Subject, triageInbox, mb.LastUID, mb.batchLimit())
 	if err != nil {
 		return agenthooks.Prepared{}, fmt.Errorf("reading the mailbox: %w", err)
 	}
 	if batch.UIDValidity != mb.UIDValidity {
-		// The server renumbered the folder: the old place means nothing.
-		// Start again from the mail since the last read, by date, so
-		// nothing that arrived in between is skipped.
-		since := time.Time{}
-		if in.LastScannedAt != nil {
-			since = *in.LastScannedAt
-		}
-		if _, err := a.triagePlaceAt(ctx, r, in, since); err != nil {
+		if err := a.triageRenumbered(ctx, r, in); err != nil {
 			return agenthooks.Prepared{}, err
 		}
 		return skip("The mail server renumbered this mailbox. The next run picks up from the mail since the last read.")
@@ -265,6 +254,27 @@ func (a *TaskApp) prepareTriage(ctx context.Context, r triageRun) (agenthooks.Pr
 		return agenthooks.Prepared{}, err
 	}
 	return agenthooks.Prepared{Brief: a.triageBrief(ctx, r, in, fresh, len(batch.Mails)-len(fresh), batch.More)}, nil
+}
+
+// batchLimit is how many messages the next run of this mailbox is shown:
+// fewer than a full batch after a run could not get through one.
+func (mb triageMailbox) batchLimit() int {
+	if mb.BatchSize > 0 {
+		return min(mb.BatchSize, triageBatchSize)
+	}
+	return triageBatchSize
+}
+
+// triageRenumbered handles a mailbox the server has renumbered: the old
+// place means nothing, so it is placed again from the mail since the last
+// read, by date, and nothing that arrived in between is skipped.
+func (a *TaskApp) triageRenumbered(ctx context.Context, r triageRun, in *models.EmailIntake) error {
+	since := time.Time{}
+	if in.LastScannedAt != nil {
+		since = *in.LastScannedAt
+	}
+	_, err := a.triagePlaceAt(ctx, r, in, since)
+	return err
 }
 
 // triageNothingNew ends a run that found nothing to do, stamping the

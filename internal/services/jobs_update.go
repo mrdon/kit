@@ -36,6 +36,21 @@ func JobScheduleRefusal(err error) (string, bool) {
 	return "", false
 }
 
+// errAgentJob refuses the generic job tools on a row the agents app
+// owns. Such a row carries the tool policy its run is held to and the
+// link to its run or schedule; editing or deleting it here would go
+// round the agent's own checks and its version history.
+var errAgentJob = &JobScheduleError{Reason: "This job belongs to an agent, so update_job can't change or delete it. " +
+	"Use update_agent_schedule for a schedule and update_agent for the agent itself."}
+
+// refuseAgentJob returns errAgentJob for an agent's schedule or run.
+func refuseAgentJob(job *models.Job) error {
+	if job != nil && (job.JobType == models.JobTypeAgentTask || job.JobType == models.JobTypeAgentCron) {
+		return errAgentJob
+	}
+	return nil
+}
+
 // reschedule applies UpdateInput.CronExpr: the job's next run is worked
 // out from now in its own timezone, and a job that was parked because its
 // old expression could not be read is put back in the schedule.

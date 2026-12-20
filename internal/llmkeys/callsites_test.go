@@ -106,7 +106,7 @@ var stampPoints = map[string]string{
 	"internal/auth/tenant_path.go:TenantFromPath":              "every /{slug}/ route, signed in or not",
 	"internal/app.go:HandleSlackEvent":                         "Slack messages and file uploads",
 	"internal/app.go:HandlePostInstall":                        "onboarding after install",
-	"internal/apps/agents/run.go:execute":                      "named-agent runs (and the key recorded on agent_runs)",
+	"internal/apps/agents/run.go:stampKey":                     "named-agent runs (and the key recorded on agent_runs)",
 	"internal/apps/agents/cron_run.go:runCron":                 "a named agent's scheduled runs",
 	"internal/apps/agents/digest.go:RunReviewDigest":           "the weekly agent review digest",
 	"internal/apps/task/categorize.go:runCategorizer":          "detached categorizer goroutine",

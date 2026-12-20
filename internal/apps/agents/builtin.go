@@ -120,10 +120,13 @@ func builtinsText() string {
 
 // taskOfJob is agenthooks.TaskOfJob: the task the run carried by a job is
 // working, when it has one.
-func (s *AgentService) taskOfJob(ctx context.Context, tenantID, jobID uuid.UUID) (uuid.UUID, bool) {
+func (s *AgentService) taskOfJob(ctx context.Context, tenantID, jobID uuid.UUID) (uuid.UUID, bool, error) {
 	run, err := getRunByJob(ctx, s.pool, tenantID, jobID)
-	if err != nil || run == nil || run.TaskID == nil {
-		return uuid.Nil, false
+	if err != nil {
+		return uuid.Nil, false, err
 	}
-	return *run.TaskID, true
+	if run == nil || run.TaskID == nil {
+		return uuid.Nil, false, nil
+	}
+	return *run.TaskID, true, nil
 }

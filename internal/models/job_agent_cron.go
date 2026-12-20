@@ -60,16 +60,16 @@ func ListAgentCronJobs(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UU
 	return collectJobs(rows)
 }
 
-// SetAgentCronJobPaused pauses or resumes an agent schedule. A resumed
+// SetAgentCronJobPausedTx pauses or resumes an agent schedule. A resumed
 // schedule is due at its next fire from now: fires missed while it was
 // paused are not made up. Pausing waits for a fire in progress (ErrJobBusy).
-func SetAgentCronJobPaused(ctx context.Context, pool *pgxpool.Pool, tenantID, jobID uuid.UUID, paused bool, nextRun time.Time) error {
+func SetAgentCronJobPausedTx(ctx context.Context, tx pgx.Tx, tenantID, jobID uuid.UUID, paused bool, nextRun time.Time) error {
 	from, to := JobStatusInactive, JobStatusActive
 	if paused {
 		from, to = JobStatusActive, JobStatusInactive
 	}
 	var status JobStatus
-	err := pool.QueryRow(ctx, `
+	err := tx.QueryRow(ctx, `
 		WITH before AS (
 			SELECT id, status FROM jobs
 			WHERE tenant_id = $1 AND id = $2 AND job_type = $3 FOR UPDATE
@@ -92,10 +92,10 @@ func SetAgentCronJobPaused(ctx context.Context, pool *pgxpool.Pool, tenantID, jo
 	return nil
 }
 
-// UpdateAgentCronJob replaces an agent schedule's cron expression, label
+// UpdateAgentCronJobTx replaces an agent schedule's cron expression, label
 // and config. The next fire is recomputed by the caller.
-func UpdateAgentCronJob(ctx context.Context, pool *pgxpool.Pool, tenantID, jobID uuid.UUID, description, cronExpr string, config []byte, nextRun time.Time) error {
-	tag, err := pool.Exec(ctx, `
+func UpdateAgentCronJobTx(ctx context.Context, tx pgx.Tx, tenantID, jobID uuid.UUID, description, cronExpr string, config []byte, nextRun time.Time) error {
+	tag, err := tx.Exec(ctx, `
 		UPDATE jobs SET description = $4, cron_expr = $5, config = $6,
 			next_run_at = CASE WHEN status = 'running' THEN next_run_at ELSE $7::timestamptz END
 		WHERE tenant_id = $1 AND id = $2 AND job_type = $3`,

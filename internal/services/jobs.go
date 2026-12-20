@@ -383,12 +383,17 @@ type UpdateInput struct {
 	CronExpr *string
 }
 
-// Update updates a job's description, linked skill and/or policy. The
+// Update updates a job's description, linked skill and/or policy. An
+// agent's own rows (its schedules and runs) are refused. The
 // caller must be allowed to manage the job (canManage): admins tenant-wide,
 // non-admins only within their visible scope. Fields with nil pointers are
 // left untouched. A non-nil Policy replaces the job's policy wholesale.
 func (s *JobService) Update(ctx context.Context, c *Caller, jobID uuid.UUID, in UpdateInput) error {
-	if _, err := s.canManage(ctx, c, jobID); err != nil {
+	job, err := s.canManage(ctx, c, jobID)
+	if err != nil {
+		return err
+	}
+	if err := refuseAgentJob(job); err != nil {
 		return err
 	}
 	if in.Description != nil {
@@ -433,7 +438,11 @@ func (s *JobService) Update(ctx context.Context, c *Caller, jobID uuid.UUID, in 
 // Delete deletes a job the caller is allowed to manage (canManage): admins
 // tenant-wide, non-admins only within their visible scope.
 func (s *JobService) Delete(ctx context.Context, c *Caller, jobID uuid.UUID) error {
-	if _, err := s.canManage(ctx, c, jobID); err != nil {
+	job, err := s.canManage(ctx, c, jobID)
+	if err != nil {
+		return err
+	}
+	if err := refuseAgentJob(job); err != nil {
 		return err
 	}
 	return models.DeleteJob(ctx, s.pool, c.TenantID, jobID)

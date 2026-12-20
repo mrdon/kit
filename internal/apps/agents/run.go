@@ -96,11 +96,7 @@ func (a *AgentsApp) execute(ctx context.Context, job *models.Job) error {
 			a.svc.reflectOutcome(ctx, rc.tenant.ID, rc.task.ID)
 		}
 	}()
-	// The run's model calls go out on the tenant's own Anthropic key if it
-	// has one. The scheduler stamped ctx already; stamping here as well
-	// means the key recorded on the run is the one the loop will use.
-	ctx = llmkeys.Stamp(ctx, a.pool, a.enc, rc.tenant.ID)
-	key := a.agent.LLM().KeyInfo(ctx)
+	ctx, key := a.stampKey(ctx, rc)
 	if stop, err := a.preflight(ctx, rc); stop || err != nil {
 		return err
 	}
@@ -138,6 +134,14 @@ func (a *AgentsApp) execute(ctx context.Context, job *models.Job) error {
 		slog.Error("recording agent run usage", "run_id", rc.run.ID, "error", err)
 	}
 	return a.settle(sctx, rc, res, runErr, interrupted)
+}
+
+// stampKey puts the tenant's own Anthropic key (if it has one) on the
+// run's context. The scheduler stamped ctx already; stamping here as well
+// means the key recorded on the run is the one the loop will use.
+func (a *AgentsApp) stampKey(ctx context.Context, rc *runCtx) (context.Context, anthropic.KeyInfo) {
+	ctx = llmkeys.Stamp(ctx, a.pool, a.enc, rc.tenant.ID)
+	return ctx, a.agent.LLM().KeyInfo(ctx)
 }
 
 // add tallies one model response. A model Kit has no price for is charged
@@ -218,16 +222,11 @@ func (a *AgentsApp) preflight(ctx context.Context, rc *runCtx) (stop bool, err e
 	case rc.agent.DeletedAt != nil || !rc.agent.Enabled:
 		return true, a.failRun(ctx, rc, rc.agent.Name+" was disabled before it could run")
 	}
-	return false, nil
+	return a.overBudgetAtStart(ctx, rc)
 }
 
 // openSession continues the session a run was parked in, or starts one.
 func (a *AgentsApp) openSession(ctx context.Context, rc *runCtx) error {
-	if rc.job.ResumeSessionID != nil {
-		if err := models.ClearTaskResumeSession(ctx, a.pool, rc.tenant.ID, rc.job.ID, *rc.job.ResumeSessionID); err != nil {
-			slog.Warn("clearing resume_session_id", "job_id", rc.job.ID, "error", err)
-		}
-	}
 	if rc.run.Status == StatusWaitingDecision {
 		if rc.run.SessionID == nil {
 			return errors.New("waiting run has no session to resume")

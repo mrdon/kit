@@ -57,6 +57,12 @@ func (a *App) registerScheduledTasks() {
 		},
 	})
 
+	a.registerOutwardTasks()
+}
+
+// registerOutwardTasks declares the scheduled work that reaches past the
+// calendar: the website, the copywriter and the staff notices.
+func (a *App) registerOutwardTasks() {
 	// The website is a static build, so Kit and the web are only in step
 	// just after one. A nightly build closes that gap without anyone having
 	// to remember to press publish — an event edited on Tuesday afternoon is

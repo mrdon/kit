@@ -271,14 +271,7 @@ func handleUpdateTask(ec *ExecContext, input json.RawMessage, reg *Registry) (st
 	}
 
 	if inp.Delete {
-		err = ec.Svc.Jobs.Delete(ec.Ctx, ec.Caller(), jobID)
-		if errors.Is(err, services.ErrNotFound) {
-			return "Job not found or you don't have permission to delete it.", nil
-		}
-		if err != nil {
-			return "", err
-		}
-		return "Job deleted.", nil
+		return deleteJob(ec, jobID)
 	}
 
 	policy, msg, err := parseAndValidatePolicy(inp.Policy, reg)
@@ -289,14 +282,10 @@ func handleUpdateTask(ec *ExecContext, input json.RawMessage, reg *Registry) (st
 		return msg, nil
 	}
 
-	update := services.UpdateInput{}
+	update := services.UpdateInput{SkillName: inp.SkillName, Policy: policy}
 	if inp.Description != "" {
 		update.Description = &inp.Description
 	}
-	if inp.SkillName != nil {
-		update.SkillName = inp.SkillName
-	}
-	update.Policy = policy
 	if inp.CronExpr != "" {
 		update.CronExpr = &inp.CronExpr
 	}
@@ -318,4 +307,18 @@ func handleUpdateTask(ec *ExecContext, input json.RawMessage, reg *Registry) (st
 		return "", err
 	}
 	return "Job updated.", nil
+}
+
+func deleteJob(ec *ExecContext, jobID uuid.UUID) (string, error) {
+	err := ec.Svc.Jobs.Delete(ec.Ctx, ec.Caller(), jobID)
+	if msg, refused := services.JobScheduleRefusal(err); refused {
+		return msg, nil
+	}
+	if errors.Is(err, services.ErrNotFound) {
+		return "Job not found or you don't have permission to delete it.", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return "Job deleted.", nil
 }

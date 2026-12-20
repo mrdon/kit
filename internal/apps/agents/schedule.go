@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/mrdon/kit/internal/apps/agents/agenthooks"
 	"github.com/mrdon/kit/internal/models"
@@ -135,6 +136,12 @@ func (s *AgentService) CreateSchedule(ctx context.Context, c *services.Caller, i
 		job, txErr = models.CreateAgentCronJobTx(ctx, tx, c.TenantID, a.UserID, name, in.CronExpr, tz, cfg)
 		return txErr
 	})
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "jobs_agent_cron_subjects" {
+		// Another call made the group's schedule between the check
+		// above and this insert.
+		return nil, fmt.Errorf("the %q group already has a schedule; change or delete that one with update_agent_schedule", in.Subjects)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -224,36 +231,23 @@ func (s *AgentService) UpdateSchedule(ctx context.Context, c *services.Caller, i
 		}
 		return nil, s.recordVersion(ctx, c, job.CreatedBy)
 	}
-	cfg, err := parseScheduleConfig(job.Config)
+	raw, next, err := mergeSchedule(job, u)
 	if err != nil {
 		return nil, err
 	}
-	if u.CronExpr != nil {
-		job.CronExpr = strings.TrimSpace(*u.CronExpr)
-	}
-	if u.Name != nil && strings.TrimSpace(*u.Name) != "" {
-		job.Description = strings.TrimSpace(*u.Name)
-	}
-	if u.Instructions != nil {
-		if cfg.Instructions = strings.TrimSpace(*u.Instructions); cfg.Instructions == "" {
-			return nil, errors.New("instructions can't be empty")
+	// One transaction: a pause refused because the schedule is firing
+	// must not leave the rest of the change applied with no version.
+	err = s.inTx(ctx, func(tx pgx.Tx) error {
+		if err := models.UpdateAgentCronJobTx(ctx, tx, c.TenantID, id, job.Description, job.CronExpr, raw, next); err != nil {
+			return err
 		}
-	}
-	next, err := models.NextCronRun(job.CronExpr, job.Timezone, time.Now())
+		if u.Paused == nil {
+			return nil
+		}
+		return models.SetAgentCronJobPausedTx(ctx, tx, c.TenantID, id, *u.Paused, next)
+	})
 	if err != nil {
-		return nil, fmt.Errorf("cron_expr %q is not a cron expression: %w", job.CronExpr, err)
-	}
-	raw, err := json.Marshal(cfg)
-	if err != nil {
-		return nil, fmt.Errorf("encoding schedule: %w", err)
-	}
-	if err := models.UpdateAgentCronJob(ctx, s.pool, c.TenantID, id, job.Description, job.CronExpr, raw, next); err != nil {
 		return nil, err
-	}
-	if u.Paused != nil {
-		if err := models.SetAgentCronJobPaused(ctx, s.pool, c.TenantID, id, *u.Paused, next); err != nil {
-			return nil, err
-		}
 	}
 	job, err = models.GetJob(ctx, s.pool, c.TenantID, id)
 	if err != nil || job == nil {
@@ -263,6 +257,35 @@ func (s *AgentService) UpdateSchedule(ctx context.Context, c *services.Caller, i
 		return nil, err
 	}
 	return scheduleFromJob(job, s.agentName(ctx, &Run{TenantID: c.TenantID, AgentUserID: job.CreatedBy})), nil
+}
+
+// mergeSchedule applies u to the loaded schedule row and returns its new
+// config and next fire.
+func mergeSchedule(job *models.Job, u ScheduleUpdate) ([]byte, time.Time, error) {
+	cfg, err := parseScheduleConfig(job.Config)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	if u.CronExpr != nil {
+		job.CronExpr = strings.TrimSpace(*u.CronExpr)
+	}
+	if u.Name != nil && strings.TrimSpace(*u.Name) != "" {
+		job.Description = strings.TrimSpace(*u.Name)
+	}
+	if u.Instructions != nil {
+		if cfg.Instructions = strings.TrimSpace(*u.Instructions); cfg.Instructions == "" {
+			return nil, time.Time{}, errors.New("instructions can't be empty")
+		}
+	}
+	next, err := models.NextCronRun(job.CronExpr, job.Timezone, time.Now())
+	if err != nil {
+		return nil, time.Time{}, fmt.Errorf("cron_expr %q is not a cron expression: %w", job.CronExpr, err)
+	}
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		return nil, time.Time{}, fmt.Errorf("encoding schedule: %w", err)
+	}
+	return raw, next, nil
 }
 
 func scheduleFromJob(j *models.Job, agentName string) *Schedule {

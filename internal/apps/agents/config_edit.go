@@ -231,20 +231,9 @@ func enabledWord(on bool) string {
 	return "disabled"
 }
 
-// restoreSchedules makes the agent's schedules those of an old version:
-// ones it no longer had are removed, ones that still exist get their old
-// timing and instructions, and ones since deleted are created again,
-// paused.
-func (s *AgentService) restoreSchedules(ctx context.Context, c *services.Caller, a *Agent, want []services.AgentConfigSchedule) ([]string, error) {
-	jobs, err := models.ListAgentCronJobs(ctx, s.pool, c.TenantID, &a.UserID)
-	if err != nil {
-		return nil, err
-	}
-	have := make([]Schedule, 0, len(jobs))
-	for i := range jobs {
-		have = append(have, *scheduleFromJob(&jobs[i], a.Name))
-	}
-	// Pair each wanted schedule with a current one: by id, else by content.
+// pairSchedules pairs each wanted schedule with a current one: by id,
+// else by content. used marks the current ones that found a partner.
+func pairSchedules(have []Schedule, want []services.AgentConfigSchedule) (map[int]*Schedule, map[uuid.UUID]bool) {
 	pair := map[int]*Schedule{}
 	used := map[uuid.UUID]bool{}
 	for pass := range 2 {
@@ -265,6 +254,23 @@ func (s *AgentService) restoreSchedules(ctx context.Context, c *services.Caller,
 			}
 		}
 	}
+	return pair, used
+}
+
+// restoreSchedules makes the agent's schedules those of an old version:
+// ones it no longer had are removed, ones that still exist get their old
+// timing and instructions, and ones since deleted are created again,
+// paused.
+func (s *AgentService) restoreSchedules(ctx context.Context, c *services.Caller, a *Agent, want []services.AgentConfigSchedule) ([]string, error) {
+	jobs, err := models.ListAgentCronJobs(ctx, s.pool, c.TenantID, &a.UserID)
+	if err != nil {
+		return nil, err
+	}
+	have := make([]Schedule, 0, len(jobs))
+	for i := range jobs {
+		have = append(have, *scheduleFromJob(&jobs[i], a.Name))
+	}
+	pair, used := pairSchedules(have, want)
 	for i := range have {
 		if !used[have[i].ID] {
 			if _, err := s.UpdateSchedule(ctx, c, have[i].ID, ScheduleUpdate{Delete: true}); err != nil {

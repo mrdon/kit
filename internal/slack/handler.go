@@ -70,25 +70,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		switch inner.Type {
-		case "message":
-			if inner.BotID != "" || inner.SubType != "" {
-				return
-			}
-			go h.onMessage(outer.TeamID, outer.Event, "message")
-
-		case "app_mention":
-			if outer.SentByThisApp() {
-				// An agent's persona post that mentions Kit must not
-				// start a conversation between Kit and itself.
-				slog.Info("dropping app_mention", "reason", "posted by Kit itself", "team_id", outer.TeamID)
-				return
-			}
-			go h.onMessage(outer.TeamID, outer.Event, "app_mention")
-
-		default:
-			slog.Debug("ignoring event type", "type", inner.Type)
-		}
+		h.dispatchEvent(&outer, inner)
 
 	default:
 		slog.Warn("unknown outer event type", "type", outer.Type)
@@ -123,4 +105,28 @@ func (h *Handler) verifySignature(header http.Header, body []byte) bool {
 	expected := "v0=" + hex.EncodeToString(mac.Sum(nil))
 
 	return hmac.Equal([]byte(expected), []byte(strings.TrimSpace(signature)))
+}
+
+// dispatchEvent hands an event Kit should act on to the app, and drops
+// the rest.
+func (h *Handler) dispatchEvent(outer *OuterEvent, inner InnerEvent) {
+	switch inner.Type {
+	case "message":
+		if inner.BotID != "" || inner.SubType != "" {
+			return
+		}
+		go h.onMessage(outer.TeamID, outer.Event, "message")
+
+	case "app_mention":
+		if reason := outer.MentionDropReason(); reason != "" {
+			// An agent's persona post that mentions Kit must not start
+			// a conversation between Kit and itself.
+			slog.Info("dropping app_mention", "reason", reason, "team_id", outer.TeamID)
+			return
+		}
+		go h.onMessage(outer.TeamID, outer.Event, "app_mention")
+
+	default:
+		slog.Debug("ignoring event type", "type", inner.Type)
+	}
 }

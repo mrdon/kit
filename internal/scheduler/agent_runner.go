@@ -60,8 +60,8 @@ func (s *Scheduler) executeAgentTask(ctx context.Context, job models.Job) {
 
 	// Session selection: resume an existing session when ResolveDecision
 	// flagged this job (resume_session_id set), otherwise mint fresh.
-	// The resume marker is consumed — a subsequent cron tick gets a fresh
-	// session, not the previous workflow's context.
+	// The claim took the marker off the row as it read it, so a later
+	// cron tick gets a fresh session, not the previous workflow's context.
 	var session *models.Session
 	isResume := false
 	if job.ResumeSessionID != nil {
@@ -71,9 +71,6 @@ func (s *Scheduler) executeAgentTask(ctx context.Context, job models.Job) {
 			isResume = true
 		} else if err != nil {
 			slog.Warn("loading resume session for job, falling back to fresh", "job_id", job.ID, "error", err)
-		}
-		if err := models.ClearTaskResumeSession(ctx, s.pool, tenant.ID, job.ID, *job.ResumeSessionID); err != nil {
-			slog.Warn("clearing resume_session_id", "job_id", job.ID, "error", err)
 		}
 	}
 	if session == nil {
@@ -127,7 +124,7 @@ func (s *Scheduler) executeAgentTask(ctx context.Context, job models.Job) {
 	}
 
 	var lastError *string
-	if err := s.agent.Run(ctx, agent.RunInput{
+	runErr := s.agent.Run(ctx, agent.RunInput{
 		Slack:    slack,
 		Tenant:   tenant,
 		User:     user,
@@ -136,9 +133,14 @@ func (s *Scheduler) executeAgentTask(ctx context.Context, job models.Job) {
 		UserText: userText,
 		Job:      tc,
 		Model:    models.JobModelID(job.Model),
-	}); err != nil {
-		slog.Error("job agent run failed", "job_id", job.ID, "error", err)
-		errStr := err.Error()
+	})
+	if cutShort(ctx, runErr) {
+		leaveForRecovery(job, runErr)
+		return
+	}
+	if runErr != nil {
+		slog.Error("job agent run failed", "job_id", job.ID, "error", runErr)
+		errStr := runErr.Error()
 		lastError = &errStr
 	}
 	s.notifyJobOutcome(ctx, job, lastError)

@@ -85,6 +85,10 @@ func (s *Scheduler) ExecuteBuiltinTask(ctx context.Context, job models.Job) {
 			record(errors.New(retiredUnregistered))
 			notify = false // a deploy dropped it; nothing for the owner to fix
 		} else if err := task.Run(ctx, job); err != nil {
+			if cutShort(ctx, err) {
+				leaveForRecovery(job, err)
+				return
+			}
 			record(err)
 		}
 	}

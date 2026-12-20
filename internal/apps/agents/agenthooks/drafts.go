@@ -2,6 +2,7 @@ package agenthooks
 
 import (
 	"context"
+	"fmt"
 	"sync"
 
 	"github.com/google/uuid"
@@ -22,7 +23,9 @@ type DraftOptionsProvider func(ctx context.Context, tenantID, taskID uuid.UUID) 
 
 // TaskOfJob maps the job carrying an agent's run to the task the run is
 // working. Installed by the agents app.
-type TaskOfJob func(ctx context.Context, tenantID, jobID uuid.UUID) (taskID uuid.UUID, ok bool)
+// An error means the lookup itself failed, which is not the same as the
+// run having no task.
+type TaskOfJob func(ctx context.Context, tenantID, jobID uuid.UUID) (taskID uuid.UUID, ok bool, err error)
 
 var (
 	draftMu   sync.RWMutex
@@ -47,22 +50,30 @@ func SetTaskOfJob(f TaskOfJob) {
 // DraftOptions returns the fixed choices for a decision card being
 // drafted in the run that jobID carries, or nil when no app has fixed
 // them. Called by the cards app when an agent creates a decision.
-func DraftOptions(ctx context.Context, tenantID, jobID uuid.UUID) []Option {
+//
+// It fails closed: when the run's task cannot be looked up the caller
+// gets an error, not "no fixed choices". The choices a model wrote must
+// never stand in for an app's just because a query failed, since the app
+// acts in code on which one is picked.
+func DraftOptions(ctx context.Context, tenantID, jobID uuid.UUID) ([]Option, error) {
 	draftMu.RLock()
 	lookup := taskOfJob
 	ps := append([]DraftOptionsProvider(nil), providers...)
 	draftMu.RUnlock()
 	if lookup == nil || len(ps) == 0 {
-		return nil
+		return nil, nil
 	}
-	taskID, ok := lookup(ctx, tenantID, jobID)
+	taskID, ok, err := lookup(ctx, tenantID, jobID)
+	if err != nil {
+		return nil, fmt.Errorf("finding the task this run is working: %w", err)
+	}
 	if !ok {
-		return nil
+		return nil, nil
 	}
 	for _, p := range ps {
 		if opts := p(ctx, tenantID, taskID); len(opts) > 0 {
-			return opts
+			return opts, nil
 		}
 	}
-	return nil
+	return nil, nil
 }

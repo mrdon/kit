@@ -170,6 +170,14 @@ func (a *AgentsApp) buildCronInput(ctx context.Context, rc *runCtx, cc *cronCtx,
 	if err != nil {
 		return agent.RunInput{}, err
 	}
+	// What this run may not reach is decided again here from the run
+	// itself, not only read back from the policy stored on its job row:
+	// a run about one person, or one with nobody to ask, has no tool
+	// that leaves Kit whatever that row has come to say.
+	if cc.cfg.NoExternal || rc.run.OnBehalfOf != nil || len(roleNames) == 0 {
+		allowed := withoutExternal(*policy.AllowedTools)
+		policy.AllowedTools = &allowed
+	}
 	job := &agent.JobContext{
 		ID: rc.job.ID, Label: rc.agent.Name, SkipTaskPrompt: true, Policy: policy,
 		GateResumeOnSkip: true, SubjectUserID: rc.run.OnBehalfOf,

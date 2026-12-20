@@ -683,6 +683,29 @@ Changed after the P5 review (these replace what the list above says):
   run whose job is gone is failed at the next fire rather than blocking its subject.
 - `read_attachment` is no longer granted to the built-in.
 
+Scheduler, jobs and the rest, from the same review:
+
+- **A job cut short** (its context cancelled under it: the claim looked lost, or Kit
+  is stopping) is left `running` for the recovery sweep. Only a run that returned
+  without that records its outcome on the detached context (`scheduler.cutShort`).
+- **Resume marker**: the claiming UPDATE takes `resume_session_id` off the row and
+  returns the value it took, so a second answer in the same session after the claim
+  is kept. `ClearTaskResumeSession` is gone.
+- **Slack**: an `app_mention` with a `bot_id` and no app id is dropped
+  (`OuterEvent.MentionDropReason`); another app's post is answered only when it says
+  which app it is.
+- **`update_job`** refuses `agent_task` and `agent_cron` rows on both surfaces, for
+  edits and deletes. A scheduled run's external tools are removed again when it
+  starts, from the run itself, whatever the policy stored on its job row says.
+- **Schedules**: a unique index (migration 150) allows one `agent_cron` row per
+  subject set per tenant; `UpdateSchedule` applies its change and a pause in one
+  transaction.
+- **Budget** is checked again when a queued run starts; one that would start over
+  budget ends `skipped_budget` without a model call.
+- **`agenthooks.DraftOptions`** returns an error when the run's task cannot be looked
+  up, and the card is then not created.
+- **Copywriter**: the approving role is stored by id (migration 151).
+
 ## Tests
 
 - Tenant isolation on every new table and column.
