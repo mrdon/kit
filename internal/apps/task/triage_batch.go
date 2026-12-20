@@ -74,10 +74,10 @@ type settledBatch struct {
 // run was shown, failures how many runs in a row had already failed on
 // it.
 func nextBatch(out agenthooks.Outcome, size, count, failures, full int) (moved, passedOver bool, nextSize, nextFailures int) {
-	switch {
-	case out == agenthooks.OutcomeCompleted:
+	switch out { //nolint:exhaustive // every other outcome is a failure of the batch
+	case agenthooks.OutcomeCompleted:
 		return true, false, min(full, size*2), 0
-	case out == agenthooks.OutcomeInfra:
+	case agenthooks.OutcomeInfra:
 		return false, false, size, failures
 	}
 	return nextBatchFailing(out, size, count, failures)
