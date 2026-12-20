@@ -60,6 +60,8 @@ type manager struct {
 	mu       sync.Mutex
 	max      int
 	sessions map[string]*session
+	// onClose is told the id of each session that ends.
+	onClose func(id string)
 }
 
 func newManager(stateDir string, bw *bwrapper, images *imageCache, hostRoot bool, log *slog.Logger) (*manager, error) {
@@ -194,6 +196,9 @@ func (m *manager) close(id string) {
 	s.cancel()
 	s.execMu.Lock()
 	defer s.execMu.Unlock()
+	if m.onClose != nil {
+		m.onClose(id)
+	}
 	if err := wipe(s.dir); err != nil {
 		m.log.Error("wiping session directory", "session", id, "error", err)
 	}

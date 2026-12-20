@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -89,6 +90,47 @@ type kit struct {
 	pool *pgxpool.Pool
 	svc  *Service
 	url  string
+	// presence and handler let a test "redeploy" Kit: a new Service on
+	// the same database, presence and URL (redeploy).
+	presence Presence
+	handler  *atomic.Pointer[http.Handler]
+}
+
+// redeploy replaces the Kit process: the old Service stops the way a
+// killed process does (crash) or shuts down cleanly, and a new one
+// serves the same URL against the same database and presence.
+func (k *kit) redeploy(opts Options, crash bool) *Service {
+	k.t.Helper()
+	old := k.svc
+	if crash {
+		old.Halt()
+	} else {
+		old.Close()
+	}
+	if opts.PingInterval == 0 {
+		opts.PingInterval = 300 * time.Millisecond
+	}
+	opts.BaseURL = k.url
+	k.svc = New(k.pool, k.presence, opts)
+	k.serve(k.svc)
+	k.t.Cleanup(k.svc.Close)
+	return old
+}
+
+func (k *kit) serve(svc *Service) {
+	mux := http.NewServeMux()
+	svc.Routes(mux)
+	var h http.Handler = mux
+	k.handler.Store(&h)
+}
+
+// down makes Kit unreachable: every request is refused.
+func (k *kit) down() {
+	var h http.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "down", http.StatusServiceUnavailable)
+	})
+	k.handler.Store(&h)
+	k.svc.Halt()
 }
 
 func newKit(t *testing.T, opts Options) *kit {
@@ -103,9 +145,11 @@ func newKitWithPresence(t *testing.T, p Presence, opts Options) *kit {
 		opts.PingInterval = 300 * time.Millisecond
 	}
 	svc := New(pool, p, opts)
-	mux := http.NewServeMux()
-	svc.Routes(mux)
-	srv := httptest.NewUnstartedServer(mux)
+	k := &kit{t: t, pool: pool, svc: svc, presence: p, handler: &atomic.Pointer[http.Handler]{}}
+	k.serve(svc)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		(*k.handler.Load()).ServeHTTP(w, r)
+	}))
 	srv.Config.ReadTimeout = time.Second
 	srv.Config.WriteTimeout = time.Second
 	srv.Start()
@@ -114,7 +158,8 @@ func newKitWithPresence(t *testing.T, p Presence, opts Options) *kit {
 		srv.Close()
 	})
 	svc.opts.BaseURL = srv.URL
-	return &kit{t: t, pool: pool, svc: svc, url: srv.URL}
+	k.url = srv.URL
+	return k
 }
 
 // tenant creates a throwaway workspace and returns an admin caller in it.

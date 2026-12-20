@@ -63,18 +63,46 @@ func (r *Runner) handle(ctx context.Context, conn *jsonrpc2.Conn, req *jsonrpc2.
 		r.mgr.close(p.SessionID)
 		return struct{}{}, nil
 	case proto.MethodExec:
-		return r.handleExec(conn, req)
+		return r.handleExec(ctx, conn, req)
+	case proto.MethodReplay:
+		p, e := decode[proto.ReplayParams](req)
+		if e != nil {
+			return nil, e
+		}
+		// A session the runner no longer has is said to be gone, not
+		// "request unknown": Kit must not send the request again.
+		if _, e := r.mgr.get(p.SessionID); e != nil {
+			return nil, e
+		}
+		res, e := r.out.replay(ctx, p)
+		return res, asErr(e)
+	case proto.MethodAck:
+		if p, e := decode[proto.AckParams](req); e == nil {
+			r.out.ack(p)
+		}
+		return nil, nil //nolint:nilnil // a notification has no reply
 	case proto.MethodCancel:
 		if p, e := decode[proto.CancelParams](req); e == nil {
 			r.cancel(p.ID)
 		}
 		return nil, nil //nolint:nilnil // a notification has no reply
 	default:
-		return r.handleFile(req)
+		return r.handleFile(ctx, req)
 	}
 }
 
-func (r *Runner) handleFile(req *jsonrpc2.Request) (any, error) {
+// once runs fn as this request at most once for the life of the session,
+// whatever happens to the connection, and answers a repeat of the same
+// request with the first run's outcome (outbox.go).
+func (r *Runner) once(ctx context.Context, session string, req *jsonrpc2.Request, fn func() (any, *jsonrpc2.Error)) (any, error) {
+	raw, e := r.out.do(ctx, session, reqID(req.ID), proto.ReqHash(req.Method, *req.Params), fn)
+	if e != nil {
+		return nil, e
+	}
+	return raw, nil
+}
+
+func (r *Runner) handleFile(ctx context.Context, req *jsonrpc2.Request) (any, error) {
 	switch req.Method {
 	case proto.MethodRead:
 		p, e := decode[proto.ReadParams](req)
@@ -96,11 +124,13 @@ func (r *Runner) handleFile(req *jsonrpc2.Request) (any, error) {
 		if e != nil {
 			return nil, e
 		}
-		// Base64 is 4 bytes for 3; close enough for a budget.
-		if !r.mgr.roomFor(s, len(p.Data)/4*3) {
-			return nil, rpcErr(proto.CodeTooLarge, "that file does not fit in the workspace's disk budget")
-		}
-		return struct{}{}, asErr(writeFile(s.dir, p.Path, p.Data))
+		return r.once(ctx, s.id, req, func() (any, *jsonrpc2.Error) {
+			// Base64 is 4 bytes for 3; close enough for a budget.
+			if !r.mgr.roomFor(s, len(p.Data)/4*3) {
+				return nil, rpcErr(proto.CodeTooLarge, "that file does not fit in the workspace's disk budget")
+			}
+			return struct{}{}, writeFile(s.dir, p.Path, p.Data)
+		})
 	case proto.MethodChangedFiles:
 		p, e := decode[proto.ChangedFilesParams](req)
 		if e != nil {
@@ -110,12 +140,13 @@ func (r *Runner) handleFile(req *jsonrpc2.Request) (any, error) {
 		if e != nil {
 			return nil, e
 		}
-		// Stops on a cancel from Kit and when the session closes.
-		ctx, done := r.track(reqID(req.ID))
-		defer done()
-		defer context.AfterFunc(s.ctx, done)()
-		res, e := changedFiles(ctx, s.dir, p.Dir, &s.hashes)
-		return res, asErr(e)
+		return r.once(ctx, s.id, req, func() (any, *jsonrpc2.Error) {
+			// Stops on a cancel from Kit and when the session closes.
+			lctx, done := r.track(reqID(req.ID))
+			defer done()
+			defer context.AfterFunc(s.ctx, done)()
+			return changedFiles(lctx, s.dir, p.Dir, &s.hashes)
+		})
 	default:
 		return nil, rpcErr(jsonrpc2.CodeMethodNotFound, "unknown method "+req.Method)
 	}
@@ -123,9 +154,10 @@ func (r *Runner) handleFile(req *jsonrpc2.Request) (any, error) {
 
 // handleExec runs a command. The command's lifetime is tied to the
 // session and to a cancel from Kit, not to this connection: if the socket
-// drops mid-command it runs on to completion (R3 delivers the result from
-// an outbox; today it is lost).
-func (r *Runner) handleExec(conn *jsonrpc2.Conn, req *jsonrpc2.Request) (any, error) {
+// drops mid-command it runs on to completion, and its result waits in
+// the outbox for Kit to ask for it (results.replay). ctx, the
+// connection's, only bounds how long a repeat of the request waits.
+func (r *Runner) handleExec(ctx context.Context, conn *jsonrpc2.Conn, req *jsonrpc2.Request) (any, error) {
 	p, e := decode[proto.ExecParams](req)
 	if e != nil {
 		return nil, e
@@ -135,19 +167,20 @@ func (r *Runner) handleExec(conn *jsonrpc2.Conn, req *jsonrpc2.Request) (any, er
 		return nil, e
 	}
 	id := reqID(req.ID)
-	ctx, done := r.track(id)
-	defer done()
-
-	out := func(stream, data string) {
-		nctx, stop := context.WithTimeout(context.Background(), 5*time.Second)
-		defer stop()
-		_ = conn.Notify(nctx, proto.MethodExecOutput, proto.ExecOutputParams{ID: id, Stream: stream, Data: data})
-	}
-	res, e := r.mgr.exec(ctx, s, p.Cmd, clampTimeout(p.TimeoutSeconds), out)
-	if e != nil {
-		return nil, e
-	}
-	return res, nil
+	return r.once(ctx, s.id, req, func() (any, *jsonrpc2.Error) {
+		rctx, done := r.track(id)
+		defer done()
+		out := func(stream, data string) {
+			nctx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+			defer stop()
+			_ = conn.Notify(nctx, proto.MethodExecOutput, proto.ExecOutputParams{ID: id, Stream: stream, Data: data})
+		}
+		res, e := r.mgr.exec(rctx, s, p.Cmd, clampTimeout(p.TimeoutSeconds), out)
+		if e != nil {
+			return nil, e
+		}
+		return res, nil
+	})
 }
 
 // track registers a running request so a cancel from Kit can stop it. The

@@ -131,6 +131,7 @@ var bareContexts = map[string]string{
 	// internal/sandbox calls the model: it moves commands and files to a
 	// tenant's runner. runner/ is the runner binary's own code, which has
 	// no database and no Anthropic client at all.
+	"internal/sandbox/reattach.go:parkedTimeout":              "destroying a session no run came back for; no model call",
 	"internal/sandbox/runner/bwrap.go:probeSystemd":           "runner binary: probing systemd; no model call",
 	"internal/sandbox/runner/check.go:Check":                  "runner binary: kit-runner check; no model call",
 	"internal/sandbox/runner/handler.go:handleExec":           "runner binary: a command outlives its request; no model call",
@@ -142,8 +143,12 @@ var bareContexts = map[string]string{
 	"internal/sandbox/runner_sandbox.go:markLost":             "recording a lost session; no model call",
 	"internal/sandbox/sandboxtest/sandboxtest.go:StartWith":   "test support: a local runner; no model call",
 	"internal/sandbox/sandboxtest/sandboxtest.go:presenceFor": "test support: presence store; no model call",
+	"internal/sandbox/sandboxtest/sandboxtest.go:startRunner": "test support: a local runner; no model call",
 	"internal/sandbox/sandboxtest/sandboxtest.go:waitReady":   "test support: waits for the runner; no model call",
+	"internal/sandbox/service.go:Close":                       "releasing session leases at shutdown; no model call",
 	"internal/sandbox/session_files.go:listChanged":           "cancelling a listing on the runner; no model call",
+	"internal/sandbox/session_link.go:ack":                    "acknowledging a result to the runner; no model call",
+	"internal/sandbox/session_link.go:keepLease":              "renewing a session's owner lease; no model call",
 	"internal/sandbox/stream.go:disconnect":                   "runner socket teardown; no model call",
 	"internal/sandbox/stream.go:serve":                        "runner socket lifetime; no model call",
 	"internal/sandbox/stream_handler.go:closeOrphans":         "closing sessions a runner no longer has; no model call",

@@ -58,6 +58,9 @@ type Config struct {
 	// BackoffMin and BackoffMax bound the reconnect delay (1 s and 60 s
 	// when zero).
 	BackoffMin, BackoffMax time.Duration
+	// Grace is how long sessions are kept with no connection to Kit
+	// before they are destroyed (proto.GraceSeconds when zero).
+	Grace time.Duration
 }
 
 // Runner is one kit-runner process.
@@ -67,6 +70,7 @@ type Runner struct {
 	key  ed25519.PrivateKey
 	bw   *bwrapper
 	mgr  *manager
+	out  *outbox
 	log  *slog.Logger
 	http *http.Client
 
@@ -74,6 +78,10 @@ type Runner struct {
 	cancels map[string]context.CancelFunc // running requests by id
 	// updateFailed is when self-update last failed; see maybeUpdate.
 	updateFailed time.Time
+	// orphaned fires when Kit has been away for the whole grace period:
+	// nobody is driving the sessions, so they are destroyed. Armed when a
+	// connection ends, stopped by the next hello.
+	orphaned *time.Timer
 }
 
 // New loads the identity and checks the sandbox can be built.
@@ -101,13 +109,17 @@ func New(cfg Config) (*Runner, error) {
 	}
 	r := &Runner{
 		cfg: cfg, id: id, key: key, bw: bw, log: cfg.Logger,
-		http: &http.Client{}, cancels: map[string]context.CancelFunc{},
+		http: &http.Client{}, cancels: map[string]context.CancelFunc{}, out: newOutbox(),
+	}
+	if r.cfg.Grace <= 0 {
+		r.cfg.Grace = proto.GraceSeconds * time.Second
 	}
 	images := &imageCache{dir: filepath.Join(cfg.StateDir, "images"), fetch: r.fetchImage}
 	r.mgr, err = newManager(cfg.StateDir, bw, images, cfg.HostRoot, cfg.Logger)
 	if err != nil {
 		return nil, err
 	}
+	r.mgr.onClose = r.out.drop
 	if bw.systemdRun == "" {
 		r.log.Warn("per-session CPU, memory and process limits are OFF: systemd user scopes are not available")
 	}
@@ -153,8 +165,9 @@ func (r *Runner) token() (string, error) {
 }
 
 // Run connects and serves until ctx ends, reconnecting with backoff from
-// 1 s to 60 s with jitter. Sessions survive a dropped connection; they end
-// on close, at their TTL, or when Run returns.
+// 1 s to 60 s with jitter. Sessions survive a dropped connection for the
+// grace period; they end on close, at their TTL, when Kit stays away
+// longer than the grace period, or when Run returns.
 func (r *Runner) Run(ctx context.Context) error {
 	defer r.mgr.closeAll()
 	lo, hi := r.cfg.BackoffMin, r.cfg.BackoffMax
@@ -170,6 +183,7 @@ func (r *Runner) Run(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return nil
 		}
+		r.armOrphanTimer()
 		if errors.Is(err, ErrRevoked) || errors.Is(err, ErrRestart) {
 			return err
 		}
@@ -187,6 +201,41 @@ func (r *Runner) Run(ctx context.Context) error {
 		delay = min(delay*2, hi)
 	}
 }
+
+// armOrphanTimer starts the grace period after a connection ends. If no
+// hello succeeds before it runs out, every session is destroyed: Kit is
+// not coming back for them in time, and a sandbox nobody drives must not
+// hold a slot, disk or a running process. The first drop arms it; later
+// failed attempts do not push it back.
+func (r *Runner) armOrphanTimer() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.orphaned != nil {
+		return
+	}
+	r.orphaned = time.AfterFunc(r.cfg.Grace, func() {
+		if n := len(r.mgr.ids()); n > 0 {
+			r.log.Warn("Kit has been unreachable for the grace period; destroying sessions", "sessions", n, "grace", r.cfg.Grace)
+		}
+		r.mgr.closeAll()
+	})
+}
+
+func (r *Runner) stopOrphanTimer() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.orphaned != nil {
+		r.orphaned.Stop()
+		r.orphaned = nil
+	}
+}
+
+// DropSessions destroys every session, as the runner restarting does.
+// For tests.
+func (r *Runner) DropSessions() { r.mgr.closeAll() }
+
+// Sessions lists the ids of the sessions the runner holds (tests).
+func (r *Runner) Sessions() []string { return r.mgr.ids() }
 
 // dial opens the socket. nonce is Kit's challenge for this connection,
 // which hello must answer with a signature.
@@ -232,6 +281,7 @@ func (r *Runner) connectOnce(ctx context.Context) (connected bool, err error) {
 	if err != nil {
 		return false, fmt.Errorf("hello: %w", err)
 	}
+	r.stopOrphanTimer()
 	r.mgr.setMax(hello.MaxSessions)
 	r.log.Info("connected to Kit", "name", hello.Name, "max_sessions", hello.MaxSessions,
 		"root", r.rootMode(), "limits", r.limitsLabel())

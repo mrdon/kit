@@ -129,8 +129,19 @@ func Default() agents.Sandbox {
 	return nil
 }
 
-// Shutdown drops runner connections so the process can exit; runners
-// reconnect to the next Kit on their own.
+// Drain stops new sandbox sessions being opened: Kit is shutting down.
+func Drain() {
+	if instance == nil {
+		return
+	}
+	if svc := instance.service(); svc != nil {
+		svc.Drain()
+	}
+}
+
+// Shutdown releases the sessions this process still drives and drops
+// runner connections so the process can exit; runners reconnect to the
+// next Kit on their own, with their sandboxes intact.
 func Shutdown() {
 	if instance == nil {
 		return

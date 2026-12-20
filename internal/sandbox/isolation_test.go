@@ -87,7 +87,7 @@ func TestTenantIsolationOnTables(t *testing.T) {
 		t.Fatal(err)
 	}
 	sessA := SessionRow{ID: uuid.New(), TenantID: a.TenantID, RunnerID: ra, ExpiresAt: time.Now().Add(time.Hour)}
-	if err := insertSession(ctx, k.pool, sessA); err != nil {
+	if err := insertSession(ctx, k.pool, sessA, "owner-a", time.Minute); err != nil {
 		t.Fatal(err)
 	}
 
@@ -121,8 +121,24 @@ func TestTenantIsolationOnTables(t *testing.T) {
 	if err := endSession(ctx, k.pool, b.TenantID, sessA.ID, statusClosed); err != nil {
 		t.Fatal(err)
 	}
-	if err := loseRunnerSessions(ctx, k.pool, b.TenantID, ra); err != nil {
+	if err := loseSessionsExcept(ctx, k.pool, b.TenantID, ra, nil); err != nil {
 		t.Fatal(err)
+	}
+	// The owner lease and the pending request are tenant-scoped too.
+	if ok, err := claimLease(ctx, k.pool, b.TenantID, sessA.ID, "owner-b", time.Minute); err != nil || ok {
+		t.Errorf("claimLease across tenants = %v, %v", ok, err)
+	}
+	if ok, err := renewLease(ctx, k.pool, b.TenantID, sessA.ID, "owner-a", time.Minute); err != nil || ok {
+		t.Errorf("renewLease across tenants = %v, %v", ok, err)
+	}
+	if ok, err := releaseLease(ctx, k.pool, b.TenantID, sessA.ID, "owner-a"); err != nil || ok {
+		t.Errorf("releaseLease across tenants = %v, %v", ok, err)
+	}
+	if err := setPending(ctx, k.pool, b.TenantID, sessA.ID, "owner-a", "req", "hash"); !errors.Is(err, errNotOwner) {
+		t.Errorf("setPending across tenants = %v", err)
+	}
+	if rows, err := openSessionsOn(ctx, k.pool, b.TenantID, ra); err != nil || len(rows) != 0 {
+		t.Errorf("openSessionsOn across tenants = %v, %v", rows, err)
 	}
 	if revoked, err := touchRunner(ctx, k.pool, b.TenantID, ra); err != nil || !revoked {
 		t.Errorf("touchRunner across tenants = %v, %v; an unknown runner must read as revoked", revoked, err)
@@ -192,7 +208,7 @@ func TestPrune(t *testing.T) {
 	overdue := SessionRow{ID: uuid.New(), TenantID: c.TenantID, RunnerID: fresh, ExpiresAt: time.Now().Add(-time.Hour)}
 	live := SessionRow{ID: uuid.New(), TenantID: c.TenantID, RunnerID: fresh, ExpiresAt: time.Now().Add(time.Hour)}
 	for _, s := range []SessionRow{overdue, live} {
-		if err := insertSession(ctx, k.pool, s); err != nil {
+		if err := insertSession(ctx, k.pool, s, "owner", time.Minute); err != nil {
 			t.Fatal(err)
 		}
 	}

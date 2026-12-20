@@ -11,7 +11,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
-	"github.com/sourcegraph/jsonrpc2"
 
 	"github.com/mrdon/kit/internal/apps/agents"
 	"github.com/mrdon/kit/internal/sandbox/proto"
@@ -67,9 +66,7 @@ func (s *session) ReadFile(ctx context.Context, path string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, fileTimeout)
 	defer cancel()
 	var res proto.ReadResult
-	s.lr.bigReplies.Add(1)
-	err = s.call(ctx, proto.MethodRead, proto.ReadParams{SessionID: s.id.String(), Path: rel}, &res)
-	s.lr.bigReplies.Add(-1)
+	err = s.call(ctx, true, proto.MethodRead, proto.ReadParams{SessionID: s.id.String(), Path: rel}, &res)
 	if err != nil {
 		return nil, fmt.Errorf("reading %q: %w", path, err)
 	}
@@ -96,9 +93,9 @@ func (s *session) WriteFile(ctx context.Context, path string, data []byte) error
 	}
 	ctx, cancel := context.WithTimeout(ctx, fileTimeout)
 	defer cancel()
-	err = s.call(ctx, proto.MethodWrite, proto.WriteParams{
+	err = s.callOnce(ctx, false, proto.MethodWrite, proto.WriteParams{
 		SessionID: s.id.String(), Path: rel, Data: base64.StdEncoding.EncodeToString(data),
-	}, nil)
+	}, nil, uuid.NewString())
 	if err != nil {
 		return fmt.Errorf("writing %q: %w", path, err)
 	}
@@ -154,15 +151,12 @@ func (s *session) listChanged(ctx context.Context, dir string) (files []proto.Fi
 	defer cancel()
 	var res proto.ChangedFilesResult
 	id := uuid.NewString()
-	s.lr.bigReplies.Add(1)
-	err = s.call(ctx, proto.MethodChangedFiles, proto.ChangedFilesParams{SessionID: s.id.String(), Dir: rel}, &res,
-		jsonrpc2.PickID(jsonrpc2.ID{Str: id, IsString: true}))
-	s.lr.bigReplies.Add(-1)
+	err = s.callOnce(ctx, true, proto.MethodChangedFiles, proto.ChangedFilesParams{SessionID: s.id.String(), Dir: rel}, &res, id)
 	if err != nil {
-		if ctx.Err() != nil {
+		if _, conn, _ := s.link(); ctx.Err() != nil && conn != nil {
 			// Kit has stopped waiting: tell the runner to stop hashing.
 			nctx, stop := context.WithTimeout(context.Background(), 5*time.Second)
-			_ = s.conn.Notify(nctx, proto.MethodCancel, proto.CancelParams{ID: id})
+			_ = conn.Notify(nctx, proto.MethodCancel, proto.CancelParams{ID: id})
 			stop()
 		}
 		return nil, false, fmt.Errorf("listing %q: %w", dir, err)

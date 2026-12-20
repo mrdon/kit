@@ -70,3 +70,24 @@ func TestCanonicalUUID(t *testing.T) {
 		}
 	}
 }
+
+// The hash that binds a request id to its request must not depend on key
+// order or spacing, which the JSON-RPC library does not preserve, and
+// must change with anything that changes what is asked.
+func TestReqHashIsCanonical(t *testing.T) {
+	a := ReqHash("exec", []byte(`{"session_id":"s","cmd":"a >> b","timeout":3}`))
+	b := ReqHash("exec", []byte(`{ "timeout":3, "cmd":"a \u003e\u003e b", "session_id":"s" }`))
+	if a != b {
+		t.Fatal("the same request hashed differently")
+	}
+	for name, other := range map[string]string{
+		"another command": ReqHash("exec", []byte(`{"session_id":"s","cmd":"a >> c","timeout":3}`)),
+		"another session": ReqHash("exec", []byte(`{"session_id":"t","cmd":"a >> b","timeout":3}`)),
+		"another method":  ReqHash("write", []byte(`{"session_id":"s","cmd":"a >> b","timeout":3}`)),
+		"another number":  ReqHash("exec", []byte(`{"session_id":"s","cmd":"a >> b","timeout":30}`)),
+	} {
+		if other == a {
+			t.Errorf("%s hashed the same", name)
+		}
+	}
+}

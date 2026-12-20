@@ -239,9 +239,9 @@ func TestFullRunnerIsBusyNotQueued(t *testing.T) {
 	}
 }
 
-// The socket drops (a Kit deploy); the runner reconnects with backoff. In
-// R1 the old session is lost, its directory is wiped, and new sessions
-// work. (R3 turns "lost" into "resumed".)
+// The socket drops; the runner reconnects with backoff. The session is
+// held through the drop (phase R3): the same sandbox, the same files, and
+// its row still open. New sessions work too.
 func TestRunnerReconnects(t *testing.T) {
 	k := newKit(t, Options{})
 	c := k.tenant()
@@ -251,6 +251,9 @@ func TestRunnerReconnects(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := sess.WriteFile(ctx, "kept.txt", []byte("before the drop")); err != nil {
+		t.Fatal(err)
+	}
 	dir := r.SessionDir(sess.ID())
 	old := k.svc.hub.get(r.id)
 	k.svc.cut(r.id)
@@ -258,27 +261,33 @@ func TestRunnerReconnects(t *testing.T) {
 		cur := k.svc.hub.get(r.id)
 		return cur != nil && cur != old && k.isOnline(c, r.id)
 	})
-	if _, err := sess.Exec(ctx, "true", time.Second); !errors.Is(err, ErrSessionLost) {
-		t.Fatalf("Exec on a session whose socket dropped = %v, want ErrSessionLost", err)
+	res, err := sess.Exec(ctx, "cat /workspace/kept.txt", 5*time.Second)
+	if err != nil || res.Stdout != "before the drop" {
+		t.Fatalf("Exec on a session whose socket dropped and came back = %+v, %v", res, err)
 	}
-	eventually(t, "the orphaned session to be wiped on the runner", func() bool {
-		_, err := os.Stat(dir)
-		return os.IsNotExist(err)
-	})
-	if row, _ := getSession(ctx, k.pool, c.TenantID, uuid.MustParse(sess.ID())); row.Status != statusLost {
-		t.Fatalf("row status = %q, want lost", row.Status)
+	if _, err := os.Stat(dir); err != nil {
+		t.Fatalf("the session's directory did not survive the drop: %v", err)
 	}
-	if err := sess.Close(ctx); err != nil {
-		t.Fatalf("Close on a lost session: %v", err)
+	if row, _ := getSession(ctx, k.pool, c.TenantID, uuid.MustParse(sess.ID())); row.Status != statusOpen {
+		t.Fatalf("row status = %q, want open", row.Status)
 	}
 	fresh, err := k.svc.Sandbox().Open(ctx, agents.SandboxOpenRequest{TenantID: c.TenantID})
 	if err != nil {
 		t.Fatalf("Open after reconnect: %v", err)
 	}
-	defer fresh.Close(ctx)
 	if res, err := fresh.Exec(ctx, "echo back", 10*time.Second); err != nil || res.Stdout != "back\n" {
 		t.Fatalf("Exec after reconnect: %+v, %v", res, err)
 	}
+	if err := fresh.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := sess.Close(ctx); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	eventually(t, "the closed session to be wiped on the runner", func() bool {
+		_, err := os.Stat(dir)
+		return os.IsNotExist(err)
+	})
 }
 
 func TestPerSessionLimitsReachTheSandbox(t *testing.T) {

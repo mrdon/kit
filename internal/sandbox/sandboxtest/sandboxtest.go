@@ -18,6 +18,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -53,6 +54,56 @@ type Stack struct {
 	Runner *runner.Runner
 	// Redis reports whether runner presence went through a real Redis.
 	Redis bool
+
+	tb       testing.TB
+	pool     *pgxpool.Pool
+	presence sandbox.Presence
+	opts     sandbox.Options
+	svc      *sandbox.Service
+	handler  *atomic.Pointer[http.Handler]
+	halted   []*sandbox.Service
+	stop     func() // stops the runner
+}
+
+// Cut drops the runner's connection, as a network blip or a proxy
+// restart does. The runner reconnects on its own within a moment.
+func (st *Stack) Cut() { st.svc.CutAll() }
+
+// StopRunner stops the runner for good: its sessions are gone, and Kit
+// finds out when the grace period ends.
+func (st *Stack) StopRunner() { st.stop() }
+
+// Redeploy replaces the Kit process: the service stops the way a killed
+// process does (crash: nothing saved or released, its calls never
+// return) or shuts down cleanly, and a new one serves the same URL
+// against the same database, presence and runner. It returns the new
+// process's Sandbox.
+func (st *Stack) Redeploy(crash bool) agents.Sandbox {
+	st.tb.Helper()
+	if crash {
+		st.svc.Halt()
+		st.halted = append(st.halted, st.svc)
+	} else {
+		st.svc.Close()
+	}
+	st.svc = sandbox.New(st.pool, st.presence, st.opts)
+	st.serve()
+	st.Sandbox = st.svc.Sandbox()
+	return st.Sandbox
+}
+
+// ReleaseHalted lets the calls left blocked in "killed" processes return.
+func (st *Stack) ReleaseHalted() {
+	for _, svc := range st.halted {
+		svc.ReleaseHalted()
+	}
+}
+
+func (st *Stack) serve() {
+	mux := http.NewServeMux()
+	st.svc.Routes(mux)
+	var h http.Handler = mux
+	st.handler.Store(&h)
 }
 
 // Options vary the stack.
@@ -64,6 +115,9 @@ type Options struct {
 	Limits bool
 	// MaxSessions is the runner's slot count; zero means the default.
 	MaxSessions int
+	// Grace, LeaseTTL and ReattachWait shorten the R3 timings (see
+	// sandbox.Options); zero means the production values.
+	Grace, LeaseTTL, ReattachWait time.Duration
 }
 
 // Start brings up the stack for one tenant and waits until a session can
@@ -82,14 +136,22 @@ func StartWith(tb testing.TB, pool *pgxpool.Pool, admin *services.Caller, o Opti
 	limits := limitsMode(tb, o)
 	presence, viaRedis := presenceFor(tb)
 
-	mux := http.NewServeMux()
-	srv := httptest.NewUnstartedServer(mux)
+	st := &Stack{tb: tb, pool: pool, presence: presence, Redis: viaRedis, handler: &atomic.Pointer[http.Handler]{}}
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		(*st.handler.Load()).ServeHTTP(w, r)
+	}))
 	url := "http://" + srv.Listener.Addr().String()
-	svc := sandbox.New(pool, presence, sandbox.Options{BaseURL: url, PingInterval: 300 * time.Millisecond})
-	svc.Routes(mux)
+	st.opts = sandbox.Options{
+		BaseURL: url, PingInterval: 300 * time.Millisecond,
+		Grace: o.Grace, LeaseTTL: o.LeaseTTL, ReattachWait: o.ReattachWait,
+	}
+	svc := sandbox.New(pool, presence, st.opts)
+	st.svc = svc
+	st.serve()
 	srv.Start()
 	tb.Cleanup(func() {
-		svc.Close()
+		st.ReleaseHalted()
+		st.svc.Close()
 		srv.Close()
 	})
 
@@ -98,9 +160,20 @@ func StartWith(tb testing.TB, pool *pgxpool.Pool, admin *services.Caller, o Opti
 	if err != nil {
 		tb.Fatalf("creating registration token: %v", err)
 	}
+	st.Sandbox = svc.Sandbox()
+	st.Runner, st.stop = startRunner(tb, url, reg.Token, limits)
+	st.waitReady(tb, admin)
+	return st
+}
+
+// startRunner registers and runs an in-process runner, and returns it
+// with the function that stops it.
+func startRunner(tb testing.TB, url, token string, limits runner.LimitsMode) (*runner.Runner, func()) {
+	tb.Helper()
+	ctx := context.Background()
 	state := tb.TempDir()
 	if _, err := runner.Register(ctx, runner.RegisterOptions{
-		StateDir: state, URL: url, Token: reg.Token, Version: "v0.0.0-test",
+		StateDir: state, URL: url, Token: token, Version: "v0.0.0-test",
 	}); err != nil {
 		tb.Fatalf("registering runner: %v", err)
 	}
@@ -118,17 +191,15 @@ func StartWith(tb testing.TB, pool *pgxpool.Pool, admin *services.Caller, o Opti
 		_ = r.Run(rctx)
 		close(done)
 	}()
-	tb.Cleanup(func() {
+	stop := func() {
 		cancel()
 		select {
 		case <-done:
 		case <-time.After(10 * time.Second):
 		}
-	})
-
-	st := &Stack{Sandbox: svc.Sandbox(), Runner: r, Redis: viaRedis}
-	st.waitReady(tb, admin)
-	return st
+	}
+	tb.Cleanup(stop)
+	return r, stop
 }
 
 // limitsMode is the runner's limits setting for the options, skipping

@@ -133,7 +133,6 @@ func (s *Service) serve(runner *Runner, ws *websocket.Conn, nonce string) {
 	var once sync.Once
 	lr := &liveRunner{
 		id: runner.ID, tenantID: runner.TenantID, name: runner.Name, max: runner.MaxSessions,
-		sessions:  map[uuid.UUID]*session{},
 		closeConn: func() { once.Do(func() { _ = ws.Close() }) },
 	}
 	h := &kitHandler{svc: s, lr: lr, key: ed25519.PublicKey(runner.PublicKey), nonce: nonce, calls: newBucket(10, time.Second)}
@@ -187,6 +186,7 @@ func (s *Service) heartbeat(ctx context.Context, lr *liveRunner, conn *jsonrpc2.
 	}
 	if revoked {
 		slog.Info("cutting off revoked sandbox runner", "runner", lr.name)
+		s.loseRunner(lr.id)
 		return false
 	}
 	if err := s.presence.Beat(ctx, lr.tenantID, lr.id); err != nil {
@@ -195,35 +195,71 @@ func (s *Service) heartbeat(ctx context.Context, lr *liveRunner, conn *jsonrpc2.
 	return true
 }
 
-// disconnect cleans up after a connection: its sessions are lost (R3 will
-// hold them through a grace period instead).
+// disconnect cleans up after a connection. Its sessions are not lost:
+// they are held for the grace period, for the runner to come back and
+// say it still has them (kitHandler.hello). Calls on them wait meanwhile.
 func (s *Service) disconnect(lr *liveRunner, conn *jsonrpc2.Conn) {
 	_ = conn.Close()
 	lr.closeConn()
-	sessions, current := s.hub.detach(lr)
-	for _, sess := range sessions {
-		sess.lost.Store(true)
+	if !s.hub.detach(lr) {
+		// Never attached (no valid hello), or a newer connection took
+		// over and owns the sessions and presence now.
+		return
+	}
+	held := 0
+	since := time.Now()
+	for _, sess := range s.hub.sessionsOf(lr.id) {
+		if sess.away(conn, since) {
+			held++
+		}
+	}
+	if held > 0 {
+		time.AfterFunc(s.opts.Grace, func() { s.graceOver(lr.id, since) })
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if !current {
-		// Never attached (no valid hello), or a newer connection took
-		// over and owns presence now.
-		return
-	}
-	if err := loseRunnerSessions(ctx, s.pool, lr.tenantID, lr.id); err != nil {
-		slog.Error("sandbox runner disconnect", "error", err)
-	}
 	if err := s.presence.Drop(ctx, lr.tenantID, lr.id); err != nil {
 		slog.Warn("runner presence", "error", err)
 	}
-	slog.Info("sandbox runner disconnected", "runner", lr.name, "tenant_id", lr.tenantID, "sessions_lost", len(sessions))
+	slog.Info("sandbox runner disconnected", "runner", lr.name, "tenant_id", lr.tenantID, "sessions_held", held)
+}
+
+// graceOver loses the sessions of a runner that have been without a
+// connection since the disconnect at since: the grace period ran out.
+func (s *Service) graceOver(runnerID uuid.UUID, since time.Time) {
+	for _, sess := range s.hub.sessionsOf(runnerID) {
+		if sess.stillAway(since) {
+			slog.Warn("sandbox session lost: its runner did not come back in time", "session", sess.id, "tenant_id", sess.tenantID)
+			sess.markLost()
+		}
+	}
 }
 
 // cut drops a runner's socket if it is connected to this process.
 func (s *Service) cut(runnerID uuid.UUID) {
 	if lr := s.hub.get(runnerID); lr != nil {
 		lr.closeConn()
+	}
+}
+
+// CutAll drops every runner's socket, as a network failure would. The
+// runners reconnect on their own; their sessions are held meanwhile.
+func (s *Service) CutAll() {
+	for _, lr := range s.hub.all() {
+		lr.closeConn()
+	}
+}
+
+// cutRevoked cuts off a runner that was revoked. Its sessions are lost
+// at once: a revoked runner gets no grace period to come back in.
+func (s *Service) cutRevoked(runnerID uuid.UUID) {
+	s.loseRunner(runnerID)
+	s.cut(runnerID)
+}
+
+func (s *Service) loseRunner(runnerID uuid.UUID) {
+	for _, sess := range s.hub.sessionsOf(runnerID) {
+		sess.markLost()
 	}
 }
 

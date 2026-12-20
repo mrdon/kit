@@ -123,20 +123,24 @@ func (h *kitHandler) hello(ctx context.Context, conn *jsonrpc2.Conn, req *jsonrp
 		slog.Error("sandbox runner hello", "error", err)
 		return nil, &jsonrpc2.Error{Code: jsonrpc2.CodeInternalError, Message: "hello failed"}, true
 	}
-	// Sessions recorded as open on this runner belong to a connection
-	// that is gone (this process restarted, or the socket dropped).
-	if err := loseRunnerSessions(ctx, s.pool, lr.tenantID, lr.id); err != nil {
-		slog.Error("sandbox runner hello", "error", err)
-		return nil, &jsonrpc2.Error{Code: jsonrpc2.CodeInternalError, Message: "hello failed"}, true
-	}
 	if err := s.presence.Beat(ctx, lr.tenantID, lr.id); err != nil {
 		slog.Warn("runner presence", "error", err)
+	}
+	orphans, err := s.reconcile(ctx, lr, orphanIDs(p.Sessions, lr.max))
+	if err != nil {
+		slog.Error("sandbox runner hello", "error", err)
+		return nil, &jsonrpc2.Error{Code: jsonrpc2.CodeInternalError, Message: "hello failed"}, true
 	}
 	if old := s.hub.attachReady(lr, conn, knownOr(p.RootMode, "image", "host"), knownOr(p.Limits, "none", "systemd")); old != nil {
 		old.closeConn()
 	}
+	// Only now, with the connection the runner's, do held sessions move
+	// to it.
+	for _, sess := range s.hub.sessionsOf(lr.id) {
+		sess.attach(lr, conn)
+	}
 	slog.Info("sandbox runner connected", "runner", lr.name, "tenant_id", lr.tenantID)
-	go closeOrphans(conn, orphanIDs(p.Sessions, lr.max))
+	go closeOrphans(conn, orphans)
 	return proto.HelloResult{
 		Name: lr.name, MaxSessions: lr.max, LatestVersion: s.dist.version(),
 	}, nil, false

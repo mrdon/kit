@@ -30,7 +30,7 @@ func TestPrune_ClosesSessionsWhoseRunEnded(t *testing.T) {
 	}
 	session := func(runID *uuid.UUID, age time.Duration) uuid.UUID {
 		s := SessionRow{ID: uuid.New(), TenantID: c.TenantID, RunID: runID, RunnerID: runnerID, ExpiresAt: time.Now().Add(time.Hour)}
-		if err := insertSession(ctx, k.pool, s); err != nil {
+		if err := insertSession(ctx, k.pool, s, "owner", time.Minute); err != nil {
 			t.Fatalf("inserting session: %v", err)
 		}
 		if _, err := k.pool.Exec(ctx,

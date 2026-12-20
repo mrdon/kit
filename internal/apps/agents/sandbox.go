@@ -103,3 +103,38 @@ type SandboxFile struct {
 	// same part.
 	More bool
 }
+
+// Surviving deploys and runner drops (docs/agent-sandbox.md, section 2).
+// Additions for phase R3; the interfaces are optional, discovered by type
+// assertion, so a Sandbox that implements none of them still works.
+
+// ErrSandboxOwned is returned by Reattach when another Kit process holds
+// a live lease on the run's session.
+var ErrSandboxOwned = errors.New("the run's sandbox is in use by another Kit process")
+
+// SandboxResumer is a Sandbox that can give a resuming run the session it
+// had before the Kit process that was driving it went away.
+type SandboxResumer interface {
+	// Reattach returns the run's open session if it still exists, with
+	// the outcome of a command that was in flight, if one was. A nil
+	// session with a nil error means there is nothing to come back to.
+	Reattach(ctx context.Context, req SandboxOpenRequest) (SandboxSession, *SandboxInterrupted, error)
+}
+
+// SandboxDetacher is a session that can be let go of without being
+// destroyed, for the run's next owner to re-attach.
+type SandboxDetacher interface {
+	Detach(ctx context.Context) error
+}
+
+// SandboxInterrupted is what became of the command that was running when
+// a session's owner went away. Exactly one field is set. The command is
+// never run again, whichever it is.
+type SandboxInterrupted struct {
+	// Result is the command's outcome: it ran to its end.
+	Result *SandboxExecResult
+	// NotRun: the command never reached the sandbox.
+	NotRun bool
+	// ResultLost: the command ran, and its outcome can no longer be had.
+	ResultLost bool
+}

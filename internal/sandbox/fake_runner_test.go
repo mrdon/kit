@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -28,11 +29,31 @@ type fakeRunner struct {
 	t       *testing.T
 	id      uuid.UUID
 	key     ed25519.PrivateKey
-	conn    *jsonrpc2.Conn
-	closes  atomic.Int32 // session.close calls received
-	cancels atomic.Int32 // cancel notifications received
+	connMu  sync.Mutex
+	conn    *jsonrpc2.Conn // use link() off the test goroutine
+	closes  atomic.Int32   // session.close calls received
+	cancels atomic.Int32   // cancel notifications received
 	// answer scripts exec, read and changed_files.
 	answer func(method string) (any, *jsonrpc2.Error)
+	// raw, when set, sees every request first; handled false passes it on.
+	raw    func(req *jsonrpc2.Request) (res any, rerr *jsonrpc2.Error, handled bool)
+	tenant *services.Caller
+}
+
+// reconnect dials again as the same runner and says hello.
+func (k *kit) reconnect(f *fakeRunner, hello proto.HelloParams) error {
+	k.t.Helper()
+	ws, nonce := k.dialRunner(f.tenant, f.id, f.key)
+	conn := jsonrpc2.NewConn(context.Background(), proto.NewStream(ws),
+		jsonrpc2.AsyncHandler(jsonrpc2.HandlerWithError(f.handle).SuppressErrClosed()), jsonrpc2.SetLogger(quietLogger{}))
+	f.connMu.Lock()
+	f.conn = conn
+	f.connMu.Unlock()
+	if hello.Proof == "" {
+		hello.Proof = proof(f.key, f.id, nonce)
+	}
+	hello.Limits, hello.RootMode = "systemd", "image"
+	return f.call(proto.MethodHello, hello, nil)
 }
 
 // dialRunner opens the stream with a valid connect token and returns the
@@ -54,6 +75,14 @@ func (k *kit) dialRunner(c *services.Caller, id uuid.UUID, key ed25519.PrivateKe
 }
 
 func (f *fakeRunner) handle(_ context.Context, _ *jsonrpc2.Conn, req *jsonrpc2.Request) (any, error) {
+	if f.raw != nil {
+		if res, rerr, handled := f.raw(req); handled {
+			if rerr != nil {
+				return nil, rerr
+			}
+			return res, nil
+		}
+	}
 	switch req.Method {
 	case proto.MethodPing, proto.MethodWrite:
 		return struct{}{}, nil
@@ -65,6 +94,12 @@ func (f *fakeRunner) handle(_ context.Context, _ *jsonrpc2.Conn, req *jsonrpc2.R
 	case proto.MethodCancel:
 		f.cancels.Add(1)
 		return nil, nil //nolint:nilnil // a notification
+	}
+	if req.Method == proto.MethodAck {
+		return nil, nil //nolint:nilnil // a notification
+	}
+	if f.answer == nil {
+		return nil, &jsonrpc2.Error{Code: jsonrpc2.CodeMethodNotFound, Message: "unscripted: " + req.Method}
 	}
 	res, rerr := f.answer(req.Method)
 	if rerr != nil {
@@ -85,7 +120,7 @@ func (k *kit) connectFake(c *services.Caller, in NewRunner, hello proto.HelloPar
 	state, id := k.register(c, in)
 	ident, _ := runner.LoadIdentity(state)
 	key, _ := ident.Key()
-	f := &fakeRunner{t: k.t, id: id, key: key}
+	f := &fakeRunner{t: k.t, id: id, key: key, tenant: c}
 	ws, nonce := k.dialRunner(c, id, key)
 	f.conn = jsonrpc2.NewConn(context.Background(), proto.NewStream(ws),
 		jsonrpc2.AsyncHandler(jsonrpc2.HandlerWithError(f.handle).SuppressErrClosed()), jsonrpc2.SetLogger(quietLogger{}))
@@ -106,7 +141,13 @@ func (k *kit) connectFake(c *services.Caller, in NewRunner, hello proto.HelloPar
 func (f *fakeRunner) call(method string, params, result any) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	return f.conn.Call(ctx, method, params, result)
+	return f.link().Call(ctx, method, params, result)
+}
+
+func (f *fakeRunner) link() *jsonrpc2.Conn {
+	f.connMu.Lock()
+	defer f.connMu.Unlock()
+	return f.conn
 }
 
 // gone reports whether Kit dropped the fake's connection within a few seconds.

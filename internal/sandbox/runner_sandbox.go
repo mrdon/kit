@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -49,6 +50,9 @@ func (rs *runnerSandbox) Open(ctx context.Context, req agents.SandboxOpenRequest
 		return nil, errors.New("opening sandbox: tenant is required")
 	}
 	s := rs.svc
+	if s.draining.Load() {
+		return nil, fmt.Errorf("opening sandbox: Kit is restarting: %w", agents.ErrNoRunner)
+	}
 	tried := map[uuid.UUID]bool{}
 	var lastErr error
 	busy := false
@@ -96,7 +100,7 @@ func (s *Service) openOn(ctx context.Context, lr *liveRunner, conn *jsonrpc2.Con
 		s.hub.release(lr, nil)
 		return nil, err
 	}
-	sess := &session{svc: s, lr: lr, conn: conn, id: uuid.New(), tenantID: req.TenantID}
+	sess := s.newSession(uuid.New(), req.TenantID, lr, conn)
 	row := SessionRow{
 		ID: sess.id, TenantID: req.TenantID, RunnerID: lr.id,
 		ImageVersion: image, ExpiresAt: time.Now().Add(ttl),
@@ -104,7 +108,7 @@ func (s *Service) openOn(ctx context.Context, lr *liveRunner, conn *jsonrpc2.Con
 	if req.RunID != uuid.Nil {
 		row.RunID = &req.RunID
 	}
-	if err := insertSession(ctx, s.pool, row); err != nil {
+	if err := insertSession(ctx, s.pool, row, s.owner, s.opts.LeaseTTL); err != nil {
 		s.hub.release(lr, nil)
 		return nil, err
 	}
@@ -122,10 +126,8 @@ func (s *Service) openOn(ctx context.Context, lr *liveRunner, conn *jsonrpc2.Con
 		s.abandon(sess, conn)
 		return nil, err
 	}
-	// Kit keeps its own clock on the session. The runner drops it at its
-	// TTL too, but Kit does not learn of that, and a caller that died
-	// never calls Close: without this the slot would be held for good.
-	sess.expiry = time.AfterFunc(ttl, sess.expire)
+	sess.expireIn(ttl)
+	sess.keepLease()
 	return sess, nil
 }
 
@@ -149,33 +151,57 @@ func newReqID() jsonrpc2.CallOption {
 // session is one live workspace on a runner: agents.SandboxSession.
 type session struct {
 	svc      *Service
-	lr       *liveRunner
-	conn     *jsonrpc2.Conn
 	id       uuid.UUID
 	tenantID uuid.UUID
+	runnerID uuid.UUID
 
-	lost      atomic.Bool
+	// mu guards the session's link to its runner (session_link.go).
+	mu      sync.Mutex
+	lr      *liveRunner
+	conn    *jsonrpc2.Conn // nil while the runner is away
+	changed chan struct{}  // closed when the link changes
+	// awaySince is when the connection last dropped (stillAway).
+	awaySince time.Time
+
+	lost atomic.Bool
+	// disowned: another owner has the session now, or this process let
+	// it go; frozen: this process was halted (session_link.go).
+	disowned  atomic.Bool
+	frozen    atomic.Bool
 	closeOnce sync.Once
 	closed    atomic.Bool
-	expiry    *time.Timer // fires expire at expires_at
+	expiry    *time.Timer   // fires expire at expires_at
+	done      chan struct{} // closed when the session ends here
+	endOnce   sync.Once
+}
+
+func (s *Service) newSession(id, tenantID uuid.UUID, lr *liveRunner, conn *jsonrpc2.Conn) *session {
+	return &session{
+		svc: s, id: id, tenantID: tenantID, runnerID: lr.id, lr: lr, conn: conn,
+		changed: make(chan struct{}), done: make(chan struct{}),
+	}
 }
 
 // expire ends a session that reached expires_at without being closed: it
 // is marked lost to its holder, its slot on the runner is freed, and its
 // row is closed as expired.
 func (s *session) expire() {
-	if s.closed.Load() || s.lost.Swap(true) {
+	if s.closed.Load() || s.gone() || s.lost.Swap(true) {
 		return
 	}
+	s.end()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	if err := endSession(ctx, s.svc.pool, s.tenantID, s.id, statusExpired); err != nil {
 		slog.Error("expiring sandbox session", "error", err)
 	}
-	s.svc.hub.forget(s.lr, s.id)
-	slog.Info("sandbox session expired", "session", s.id, "runner", s.lr.name, "tenant_id", s.tenantID)
+	lr, conn, _ := s.link()
+	s.svc.hub.forgetSession(s)
+	slog.Info("sandbox session expired", "session", s.id, "runner", lr.name, "tenant_id", s.tenantID)
 	// The runner has its own timer; this covers one whose clock is slow.
-	_ = s.conn.Call(ctx, proto.MethodSessionClose, proto.SessionParams{SessionID: s.id.String()}, nil, newReqID())
+	if conn != nil {
+		_ = conn.Call(ctx, proto.MethodSessionClose, proto.SessionParams{SessionID: s.id.String()}, nil, newReqID())
+	}
 }
 
 func (s *session) ID() string { return s.id.String() }
@@ -190,25 +216,13 @@ func (s *session) usable() error {
 	return nil
 }
 
-// call makes one request to the runner and translates its errors.
-func (s *session) call(ctx context.Context, method string, params, result any, opts ...jsonrpc2.CallOption) error {
-	if err := s.usable(); err != nil {
-		return err
-	}
-	if len(opts) == 0 {
-		opts = []jsonrpc2.CallOption{newReqID()}
-	}
-	return s.translate(s.conn.Call(ctx, method, params, result, opts...))
-}
-
 func (s *session) translate(err error) error {
 	var re *jsonrpc2.Error
 	switch {
 	case err == nil:
 		return nil
 	case errors.Is(err, jsonrpc2.ErrClosed):
-		s.markLost()
-		return ErrSessionLost
+		return errDropped
 	case !errors.As(err, &re):
 		return err
 	}
@@ -232,13 +246,11 @@ func (s *session) translate(err error) error {
 // slot on the runner back at once. A holder that never calls Close (it
 // crashed, or it gave up on the session) must not keep the slot.
 func (s *session) markLost() {
-	if s.lost.Swap(true) {
+	if s.gone() || s.lost.Swap(true) {
 		return
 	}
-	if s.expiry != nil {
-		s.expiry.Stop()
-	}
-	s.svc.hub.forget(s.lr, s.id)
+	s.end()
+	s.svc.hub.forgetSession(s)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
@@ -248,8 +260,10 @@ func (s *session) markLost() {
 	}()
 }
 
-// Exec runs cmd in the sandbox. If ctx ends first the runner is told to
-// kill the command. The command runs in the sandbox or not at all.
+// Exec runs cmd in the sandbox, at most once: a dropped connection does
+// not run it again, and its result is fetched from the runner's outbox
+// when the runner is back. If ctx ends first the runner is told to kill
+// the command. The command runs in the sandbox or not at all.
 func (s *session) Exec(ctx context.Context, cmd string, timeout time.Duration) (agents.SandboxExecResult, error) {
 	if timeout <= 0 {
 		timeout = defaultExec
@@ -258,50 +272,113 @@ func (s *session) Exec(ctx context.Context, cmd string, timeout time.Duration) (
 	id := uuid.NewString()
 	cctx, cancel := context.WithTimeout(ctx, timeout+execGrace)
 	defer cancel()
+	params := proto.ExecParams{SessionID: s.id.String(), Cmd: cmd, TimeoutSeconds: int(timeout.Seconds())}
 	var res proto.ExecResult
-	err := s.call(cctx, proto.MethodExec, proto.ExecParams{
-		SessionID: s.id.String(), Cmd: cmd, TimeoutSeconds: int(timeout.Seconds()),
-	}, &res, jsonrpc2.PickID(jsonrpc2.ID{Str: id, IsString: true}))
+	err := s.execOnce(cctx, id, params, &res)
 	if err != nil {
-		if cctx.Err() != nil {
+		if _, conn, _ := s.link(); cctx.Err() != nil && conn != nil {
 			nctx, stop := context.WithTimeout(context.Background(), 5*time.Second)
-			_ = s.conn.Notify(nctx, proto.MethodCancel, proto.CancelParams{ID: id})
+			_ = conn.Notify(nctx, proto.MethodCancel, proto.CancelParams{ID: id})
 			stop()
 		}
 		return agents.SandboxExecResult{}, fmt.Errorf("running command in sandbox: %w", err)
 	}
+	return execResult(res), nil
+}
+
+// execOnce records the command as the session's one request in flight,
+// so that a Kit process that dies while it runs leaves its successor the
+// means to fetch the result (Reattach), then runs it.
+func (s *session) execOnce(ctx context.Context, id string, params proto.ExecParams, res *proto.ExecResult) error {
+	if err := s.usable(); err != nil {
+		return err
+	}
+	raw, err := json.Marshal(params)
+	if err != nil {
+		return fmt.Errorf("encoding request: %w", err)
+	}
+	if err := setPending(ctx, s.svc.pool, s.tenantID, s.id, s.svc.owner, id, proto.ReqHash(proto.MethodExec, raw)); err != nil {
+		if errors.Is(err, errNotOwner) {
+			s.disown()
+			return ErrSessionLost
+		}
+		return err
+	}
+	err = s.callOnce(ctx, false, proto.MethodExec, json.RawMessage(raw), res, id)
+	// The record stays when the outcome is unknown here (this process
+	// lost the session, or stopped waiting): whoever owns the session
+	// next settles it with the runner (settlePending).
+	if ctx.Err() == nil && !errors.Is(err, ErrSessionLost) {
+		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		if cerr := clearPending(dctx, s.svc.pool, s.tenantID, s.id, id); cerr != nil {
+			slog.Error("sandbox session", "error", cerr)
+		}
+	}
+	return err
+}
+
+// handedOn reports whether the session has passed out of this handle's
+// hands: let go of, frozen, or taken over by another Kit process. The
+// lease is read once more here, because a process that has just lost it
+// may not have noticed yet, and its Close must not destroy a sandbox its
+// successor is using.
+func (s *session) handedOn(ctx context.Context) bool {
+	if s.gone() {
+		return true
+	}
+	if s.lost.Load() {
+		return false
+	}
+	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	other, err := ownedByAnother(cctx, s.svc.pool, s.tenantID, s.id, s.svc.owner)
+	if err != nil || !other {
+		return false
+	}
+	s.disown()
+	return true
+}
+
+func execResult(res proto.ExecResult) agents.SandboxExecResult {
 	out := agents.SandboxExecResult{
 		ExitCode: res.ExitCode, Stdout: clipOutput(res.Stdout), Stderr: clipOutput(res.Stderr), TimedOut: res.TimedOut,
 	}
 	if res.OverDisk {
 		out.Killed = agents.SandboxKilledDisk
 	}
-	return out, nil
+	return out
 }
 
 // Close destroys the session on the runner and records it closed. Safe to
-// call twice, and on a lost session.
+// call twice, and on a lost session. If the runner is away the row is
+// closed all the same, and the runner's copy is destroyed as an orphan
+// when it next says hello.
 func (s *session) Close(ctx context.Context) error {
 	var err error
 	s.closeOnce.Do(func() {
-		if s.expiry != nil {
-			s.expiry.Stop()
-		}
 		// Detached from ctx: a run that ended by cancellation must still
 		// have its sandbox destroyed and its row closed.
 		ctx := context.WithoutCancel(ctx)
+		if s.handedOn(ctx) {
+			// Not this handle's session any more: the sandbox and its
+			// row belong to whoever owns it now.
+			s.closed.Store(true)
+			return
+		}
 		wasLost := s.lost.Load()
-		if !wasLost {
+		if _, conn, _ := s.link(); !wasLost && conn != nil {
 			cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-			err = s.translate(s.conn.Call(cctx, proto.MethodSessionClose,
+			err = s.translate(conn.Call(cctx, proto.MethodSessionClose,
 				proto.SessionParams{SessionID: s.id.String()}, nil, newReqID()))
 			cancel()
-			if errors.Is(err, ErrSessionLost) {
+			if errors.Is(err, ErrSessionLost) || errors.Is(err, errDropped) {
 				err = nil
 			}
 		}
 		s.closed.Store(true)
-		s.svc.hub.forget(s.lr, s.id)
+		s.end()
+		s.svc.hub.forgetSession(s)
 		dctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		status := statusClosed

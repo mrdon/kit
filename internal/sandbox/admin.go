@@ -216,7 +216,7 @@ func (s *Service) Revoke(ctx context.Context, c *services.Caller, ref string) (*
 	if _, err := revokeRunner(ctx, s.pool, c.TenantID, r.ID); err != nil {
 		return nil, err
 	}
-	s.cut(r.ID)
+	s.cutRevoked(r.ID)
 	return r, nil
 }
 
@@ -243,7 +243,7 @@ func (s *Service) RevokeScope(ctx context.Context, c *services.Caller, scope str
 			return 0, err
 		}
 		for _, id := range ids {
-			s.cut(id)
+			s.cutRevoked(id)
 		}
 		return len(ids), nil
 	default:

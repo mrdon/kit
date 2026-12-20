@@ -20,11 +20,14 @@ type SessionRow struct {
 	Status       string
 }
 
-func insertSession(ctx context.Context, pool *pgxpool.Pool, s SessionRow) error {
+// insertSession records a new session, owned by the process that opened
+// it for leaseTTL (models_lease.go).
+func insertSession(ctx context.Context, pool *pgxpool.Pool, s SessionRow, owner string, leaseTTL time.Duration) error {
 	_, err := pool.Exec(ctx, `
-		INSERT INTO sandbox_sessions (id, tenant_id, run_id, runner_id, image_version, expires_at, status)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
-	`, s.ID, s.TenantID, s.RunID, s.RunnerID, s.ImageVersion, s.ExpiresAt, statusOpen)
+		INSERT INTO sandbox_sessions (id, tenant_id, run_id, runner_id, image_version, expires_at, status,
+			owner_id, owner_expires_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now() + $9::interval)
+	`, s.ID, s.TenantID, s.RunID, s.RunnerID, s.ImageVersion, s.ExpiresAt, statusOpen, owner, leaseTTL.String())
 	if err != nil {
 		return fmt.Errorf("recording sandbox session: %w", err)
 	}
@@ -59,19 +62,6 @@ func endSession(ctx context.Context, pool *pgxpool.Pool, tenantID, id uuid.UUID,
 	`, tenantID, id, status)
 	if err != nil {
 		return fmt.Errorf("ending sandbox session: %w", err)
-	}
-	return nil
-}
-
-// loseRunnerSessions marks every open session on a runner lost: its
-// socket dropped, and until R3 nothing resumes them.
-func loseRunnerSessions(ctx context.Context, pool *pgxpool.Pool, tenantID, runnerID uuid.UUID) error {
-	_, err := pool.Exec(ctx, `
-		UPDATE sandbox_sessions SET status = 'lost', closed_at = now(), updated_at = now()
-		WHERE tenant_id = $1 AND runner_id = $2 AND status = 'open'
-	`, tenantID, runnerID)
-	if err != nil {
-		return fmt.Errorf("marking sessions lost: %w", err)
 	}
 	return nil
 }
