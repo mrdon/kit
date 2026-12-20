@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/mrdon/kit/internal/scripts"
 	"github.com/mrdon/kit/internal/tools"
 )
 
@@ -77,7 +78,7 @@ func handleDownload(a *App) tools.HandlerFunc {
 		if err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("%s (%s, %s). %s", d.Name, d.Mime, d.Note, summary), nil
+		return fmt.Sprintf("%s (%s, %s). %s", quote(d.Name), scripts.OneLine(d.Mime, 80), d.Note, summary), nil
 	}
 }
 

@@ -163,6 +163,7 @@ func (c *api) list(ctx context.Context, folderID, nameContains string, limit int
 		"fields":                    {"nextPageToken,files(" + fileFields + ")"},
 		"supportsAllDrives":         {"true"},
 		"includeItemsFromAllDrives": {"true"},
+		"corpora":                   {"allDrives"},
 	}
 	if pageToken != "" {
 		q.Set("pageToken", pageToken)
@@ -184,7 +185,7 @@ func (c *api) child(ctx context.Context, parent, name string) (*fileInfo, error)
 		escapeQ(parent), folderMime, escapeQ(name))
 	q := url.Values{
 		"q": {query}, "pageSize": {"5"}, "fields": {"files(" + fileFields + ")"},
-		"supportsAllDrives": {"true"}, "includeItemsFromAllDrives": {"true"},
+		"supportsAllDrives": {"true"}, "includeItemsFromAllDrives": {"true"}, "corpora": {"allDrives"},
 	}
 	var page struct {
 		Files []fileInfo `json:"files"`

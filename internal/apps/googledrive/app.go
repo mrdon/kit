@@ -43,7 +43,10 @@ type App struct {
 func Instance() *App { return instance }
 
 // Init caches the pool. Called by apps.Init().
-func (a *App) Init(pool *pgxpool.Pool) { a.pool = pool }
+func (a *App) Init(pool *pgxpool.Pool) {
+	a.pool = pool
+	a.registerSchedule()
+}
 
 func (a *App) Name() string { return "google_drive" }
 

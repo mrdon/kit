@@ -44,6 +44,7 @@ type dfile struct {
 	ID, Name, Mime, Parent, Modified string
 	Data                             []byte
 	SizeOverride                     int64 // reported size, for a file too big to build
+	Shared                           bool  // lives in a shared drive: only visible with the all-drives flags
 	Exports                          map[string][]byte
 }
 
@@ -62,6 +63,8 @@ type fakeDrive struct {
 	auths   []string // Authorization header of every Drive call
 	uploads []upload
 	pageSz  []int
+	// onUpload runs inside an upload request, before it is answered.
+	onUpload func()
 }
 
 func newFakeDrive(t *testing.T) *fakeDrive {
@@ -143,7 +146,12 @@ func (f *fakeDrive) list(w http.ResponseWriter, r *http.Request) {
 	size, _ := strconv.Atoi(r.URL.Query().Get("pageSize"))
 	f.pageSz = append(f.pageSz, size)
 	var match []*dfile
+	allDrives := r.URL.Query().Get("supportsAllDrives") == "true" &&
+		r.URL.Query().Get("includeItemsFromAllDrives") == "true" && r.URL.Query().Get("corpora") == "allDrives"
 	for _, d := range f.files {
+		if d.Shared && !allDrives {
+			continue
+		}
 		if m := reParent.FindStringSubmatch(q); m == nil || d.Parent != m[1] {
 			continue
 		}
@@ -175,6 +183,9 @@ func (f *fakeDrive) list(w http.ResponseWriter, r *http.Request) {
 
 func (f *fakeDrive) get(w http.ResponseWriter, r *http.Request, id string) {
 	d := f.files[id]
+	if d != nil && d.Shared && r.URL.Query().Get("supportsAllDrives") != "true" {
+		d = nil
+	}
 	if d == nil {
 		http.Error(w, `{"error":{"code":404}}`, http.StatusNotFound)
 		return
@@ -205,6 +216,9 @@ func (f *fakeDrive) patch(w http.ResponseWriter, r *http.Request, id string) {
 	if d == nil {
 		http.Error(w, "{}", http.StatusNotFound)
 		return
+	}
+	if f.onUpload != nil {
+		f.onUpload()
 	}
 	body, _ := io.ReadAll(r.Body)
 	f.uploads = append(f.uploads, upload{ID: id, ContentType: r.Header.Get("Content-Type"), Auth: r.Header.Get("Authorization"), Body: body})

@@ -5,13 +5,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"path"
+	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
 
 	"github.com/mrdon/kit/internal/apps/googlecalendar"
 	"github.com/mrdon/kit/internal/filestore"
+	"github.com/mrdon/kit/internal/models"
+	"github.com/mrdon/kit/internal/scripts"
 	"github.com/mrdon/kit/internal/services"
 	"github.com/mrdon/kit/internal/tools"
 	"github.com/mrdon/kit/internal/tools/approval"
@@ -22,6 +27,22 @@ import (
 // approved card's replay. What gets uploaded is not read from the
 // arguments or the workspace but from the stage made when the card was
 // filed, found by the approved card's id.
+
+// Native Google files that an uploaded file can replace: Drive converts the
+// upload in place and the file keeps its id.
+var nativeUploads = map[string]struct{ kind, ext, mime string }{
+	mimeNativeSheet: {"Google Sheet", ".xlsx", exportMimes[exportXLSX]},
+	mimeNativeDoc:   {"Google Doc", ".docx", exportMimes[exportDOCX]},
+}
+
+const (
+	mimeNativeSheet = "application/vnd.google-apps.spreadsheet"
+	mimeNativeDoc   = "application/vnd.google-apps.document"
+)
+
+// quote makes another person's text safe to put in a line: one line, no
+// control characters, in quotes, so a name cannot pose as a row or a label.
+func quote(s string) string { return strconv.Quote(scripts.OneLine(s, 120)) }
 
 type replaceInput struct {
 	FileID     string `json:"file_id"`
@@ -34,19 +55,46 @@ var extMimes = map[string]string{
 	".xlsx": exportMimes[exportXLSX], ".docx": exportMimes[exportDOCX],
 }
 
-// checkKind refuses an upload whose type plainly differs from the file it
-// replaces: a PDF over a spreadsheet would corrupt it.
-func checkKind(target *fileInfo, source string) error {
-	want, ok := extMimes[strings.ToLower(path.Ext(source))]
-	if !ok || target.MimeType == "" || target.MimeType == want {
-		return nil
+// uploadKind decides what the upload is and refuses a mismatch. It returns
+// the content type to upload and, when the target is a Google file that
+// Drive converts in place, its kind ("Google Sheet"), else "".
+func uploadKind(target *fileInfo, source string) (mime, converts string, err error) {
+	ext := strings.ToLower(path.Ext(source))
+	want, ok := extMimes[ext]
+	if !ok {
+		return "", "", fmt.Errorf("%s has no file extension Kit knows (%s): name it like out/report.pdf", quote(source), knownExts())
 	}
-	for _, known := range extMimes {
-		if known == target.MimeType {
-			return fmt.Errorf("%q is %s and %s looks like %s: replace a file with the same kind of file", target.Name, target.MimeType, source, want)
+	if target.isNative() {
+		n, ok := nativeUploads[target.MimeType]
+		if !ok {
+			return "", "", fmt.Errorf("%s is a Google file of a kind that can't be replaced by an upload (only Sheets from .xlsx and Docs from .docx)", quote(target.Name))
 		}
+		if want != n.mime {
+			return "", "", fmt.Errorf("a %s is replaced from an %s file, and %s is %s", n.kind, n.ext, quote(source), ext)
+		}
+		return want, n.kind, nil
 	}
-	return nil
+	known := false
+	for _, m := range extMimes {
+		known = known || m == target.MimeType
+	}
+	if !known {
+		return "", "", fmt.Errorf("%s is %s, a type Kit can't match to an upload: nothing was staged", quote(target.Name), scripts.OneLine(target.MimeType, 80))
+	}
+	if target.MimeType != want {
+		return "", "", fmt.Errorf("%s is %s and %s looks like %s: replace a file with the same kind of file",
+			quote(target.Name), scripts.OneLine(target.MimeType, 80), quote(source), want)
+	}
+	return want, "", nil
+}
+
+func knownExts() string {
+	var out []string
+	for e := range extMimes {
+		out = append(out, e)
+	}
+	sort.Strings(out)
+	return strings.Join(out, " ")
 }
 
 // prepareReplace is the GatePrepare of drive_replace: it checks the call,
@@ -68,9 +116,11 @@ func (a *App) prepareReplace(ec *tools.ExecContext, input json.RawMessage) (tool
 		return tools.GatePlan{}, fmt.Errorf("drive_replace: %w", err)
 	}
 	if len(data) == 0 {
-		return tools.GatePlan{}, fmt.Errorf("%s is empty: nothing to upload", in.SourcePath)
+		return tools.GatePlan{}, fmt.Errorf("%s is empty: nothing to upload", quote(in.SourcePath))
 	}
-	s, err := a.open(ec.Ctx, ec.Tenant.ID, googlecalendar.ScopeDrive)
+	// Looking at the target needs read access only; the write scope is
+	// asked for when an approved card uploads.
+	s, err := a.open(ec.Ctx, ec.Tenant.ID, googlecalendar.ScopeDriveReadonly)
 	if err != nil {
 		return tools.GatePlan{}, err
 	}
@@ -78,11 +128,12 @@ func (a *App) prepareReplace(ec *tools.ExecContext, input json.RawMessage) (tool
 	if err != nil {
 		return tools.GatePlan{}, err
 	}
-	if err := checkKind(target, in.SourcePath); err != nil {
+	mime, converts, err := uploadKind(target, in.SourcePath)
+	if err != nil {
 		return tools.GatePlan{}, err
 	}
 	st := &stage{
-		FileID: target.ID, FileName: target.Name, MimeType: target.MimeType, ModifiedTime: target.ModifiedTime,
+		FileID: target.ID, FileName: target.Name, MimeType: mime, ModifiedTime: target.ModifiedTime,
 		Size: int64(len(data)), SHA256: filestore.Hash(data), Data: data,
 	}
 	if err := insertStage(ec.Ctx, a.pool, ec.Tenant.ID, st); err != nil {
@@ -91,10 +142,13 @@ func (a *App) prepareReplace(ec *tools.ExecContext, input json.RawMessage) (tool
 	tenantID := ec.Tenant.ID
 	return tools.GatePlan{
 		Preview: tools.GateCardPreview{
-			Title:        fmt.Sprintf("Replace %q in Google Drive?", target.Name),
-			Body:         replaceBody(target, folder, in.SourcePath, st.Size),
+			Title:        "Replace " + quote(target.Name) + " in Google Drive?",
+			Body:         replaceBody(target, folder, in.SourcePath, converts, st.Size),
 			ApproveLabel: "Replace file",
 			SkipLabel:    "Don't replace",
+			// Only an admin can approve: the replay runs as the approver
+			// and the tool is admin-only, so only admins see the card.
+			GateScopes: tools.GateScopes{RoleScopes: []string{models.RoleAdmin}},
 		},
 		Bind: func(ctx context.Context, cardID uuid.UUID) error {
 			return bindStage(ctx, a.pool, tenantID, st.ID, cardID)
@@ -111,12 +165,9 @@ func (s *session) target(ctx context.Context, id string) (*fileInfo, string, err
 	}
 	switch {
 	case info.Trashed:
-		return nil, "", fmt.Errorf("%q is in the Drive trash", info.Name)
+		return nil, "", fmt.Errorf("%s is in the Drive trash", quote(info.Name))
 	case info.isFolder():
-		return nil, "", fmt.Errorf("%q is a folder", info.Name)
-	case info.isNative():
-		return nil, "", fmt.Errorf("%q is a Google Doc, Sheet or Slides file: its content can't be replaced with an uploaded file. "+
-			"Replace the uploaded .xlsx or .pdf copy instead", info.Name)
+		return nil, "", fmt.Errorf("%s is a folder", quote(info.Name))
 	}
 	folder := "(unknown)"
 	if len(info.Parents) > 0 {
@@ -127,10 +178,18 @@ func (s *session) target(ctx context.Context, id string) (*fileInfo, string, err
 	return info, folder, nil
 }
 
-func replaceBody(target *fileInfo, folder, source string, newSize int64) string {
-	return fmt.Sprintf("**File:** %s\n**Folder:** %s\n**Last modified in Drive:** %s\n**Now:** %s\n**New file:** %s (%s)\n\n"+
-		"The file keeps its id, name and sharing; Drive keeps the old content as a previous version.",
-		target.Name, folder, target.ModifiedTime, services.FormatBytes(target.bytes()), source, services.FormatBytes(newSize))
+func replaceBody(target *fileInfo, folder, source, converts string, newSize int64) string {
+	now := services.FormatBytes(target.bytes())
+	what := "replaces the content of the file"
+	if converts != "" {
+		now = "a " + converts
+		what = fmt.Sprintf("converts the %s in place from %s", converts, quote(source))
+	}
+	return fmt.Sprintf("**File:** %s\n**Id:** %s\n**Link:** https://drive.google.com/file/d/%s\n**Folder:** %s\n"+
+		"**Last modified in Drive:** %s\n**Now:** %s\n**New file:** %s (%s)\n\n"+
+		"Approving %s. The file keeps its id, name and sharing; Drive keeps the old content as a previous version.",
+		quote(target.Name), quote(target.ID), url.PathEscape(target.ID), quote(folder), scripts.OneLine(target.ModifiedTime, 40),
+		now, quote(source), services.FormatBytes(newSize), what)
 }
 
 // handleReplace is the tool's handler, run on an approved card's replay. It
@@ -150,23 +209,29 @@ func handleReplace(a *App) tools.HandlerFunc {
 
 // uploadStaged puts a stage's bytes in Drive. It is idempotent on the
 // approval's resolve token: a retried approval answers with the first
-// result and uploads nothing. Errors leave the card to go back to pending.
+// result and uploads nothing. The stage is claimed in a short transaction;
+// the upload itself holds no lock. Errors release the claim and leave the
+// card to go back to pending.
 func (a *App) uploadStaged(ctx context.Context, tenantID, cardID, token uuid.UUID) (string, error) {
-	tx, err := a.pool.Begin(ctx)
-	if err != nil {
-		return "", fmt.Errorf("starting upload: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	st, err := lockStage(ctx, tx, tenantID, cardID)
+	st, done, err := claimStage(ctx, a.pool, tenantID, cardID, token)
 	if err != nil {
 		return "", err
 	}
-	if st.AppliedToken != nil {
-		if *st.AppliedToken == token {
-			return st.Result, nil
-		}
-		return "", errors.New("this upload was already done by another approval")
+	if done {
+		return st.Result, nil
 	}
+	result, err := a.sendStaged(ctx, tenantID, st)
+	if err != nil {
+		releaseStage(ctx, a.pool, tenantID, st.ID)
+		return "", err
+	}
+	if err := finishStage(ctx, a.pool, tenantID, st.ID, token, result); err != nil {
+		return "", err
+	}
+	return result, nil
+}
+
+func (a *App) sendStaged(ctx context.Context, tenantID uuid.UUID, st *stage) (string, error) {
 	s, err := a.open(ctx, tenantID, googlecalendar.ScopeDrive)
 	if err != nil {
 		return "", err
@@ -176,8 +241,8 @@ func (a *App) uploadStaged(ctx context.Context, tenantID, cardID, token uuid.UUI
 		return "", s.explain(err)
 	}
 	if cur.ModifiedTime != st.ModifiedTime {
-		return "", fmt.Errorf("%q changed in Drive after this card was made (it was modified %s, now %s): nothing was uploaded. "+
-			"Skip this card and have the agent look at the file again", cur.Name, st.ModifiedTime, cur.ModifiedTime)
+		return "", fmt.Errorf("%s changed in Drive after this card was made (it was modified %s, now %s): nothing was uploaded. "+
+			"Skip this card and have the agent look at the file again", quote(cur.Name), st.ModifiedTime, cur.ModifiedTime)
 	}
 	if filestore.Hash(st.Data) != st.SHA256 {
 		return "", errors.New("the staged file does not match what the card showed: nothing was uploaded")
@@ -186,13 +251,6 @@ func (a *App) uploadStaged(ctx context.Context, tenantID, cardID, token uuid.UUI
 	if err != nil {
 		return "", s.explain(err)
 	}
-	result := fmt.Sprintf("Replaced %q (id %s) in Google Drive with %s; modified %s. Same id and sharing; the old content is in its version history.",
-		up.Name, up.ID, services.FormatBytes(st.Size), up.ModifiedTime)
-	if err := markApplied(ctx, tx, tenantID, st.ID, token, result); err != nil {
-		return "", err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return "", fmt.Errorf("recording upload: %w", err)
-	}
-	return result, nil
+	return fmt.Sprintf("Replaced %s (id %s) in Google Drive with %s; modified %s. Same id and sharing; the old content is in its version history.",
+		quote(up.Name), up.ID, services.FormatBytes(st.Size), up.ModifiedTime), nil
 }

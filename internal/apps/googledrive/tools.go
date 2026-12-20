@@ -58,8 +58,8 @@ var driveTools = []services.ToolMeta{
 			"the file keeps its id, name, folder and sharing, and Drive keeps the old content in its version history. " +
 			"Every call files an approval card showing the file's name, folder, current modified time and the new file's size; " +
 			"nothing is uploaded until a person approves, and what is uploaded is the file as it was when you called. " +
-			"The workspace file is at most 25 MB and should be the same kind of file as the one it replaces (a PDF over a PDF); " +
-			"Google Docs and Sheets themselves cannot be replaced this way. Needs the file shared with Kit's Google service account as Editor. " +
+			"The workspace file is at most 25 MB and must be the same kind of file as the one it replaces (a PDF over a PDF); " +
+			"a Google Sheet is replaced from an .xlsx and a Google Doc from a .docx, which Drive converts in place. Needs the file shared with Kit's Google service account as Editor. " +
 			"Only works inside an agent run with a sandbox, not over MCP.",
 		AdminOnly:    true,
 		AgentByGrant: true,

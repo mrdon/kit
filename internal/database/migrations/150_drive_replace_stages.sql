@@ -15,6 +15,8 @@ CREATE TABLE app_drive_replace_stages (
     sha256        TEXT NOT NULL,
     data          BYTEA,
     card_id       UUID,
+    uploading_token UUID,
+    uploading_at  TIMESTAMPTZ,
     applied_token UUID,
     result        TEXT NOT NULL DEFAULT '',
     created_at    TIMESTAMPTZ NOT NULL DEFAULT now()

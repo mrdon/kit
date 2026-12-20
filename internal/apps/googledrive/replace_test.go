@@ -80,7 +80,7 @@ func TestReplace_FilesACardAndUploadsOnlyAfterApproval(t *testing.T) {
 	if card.tool != toolReplace || card.preview.Title != `Replace "report.pdf" in Google Drive?` {
 		t.Errorf("card = %s %q", card.tool, card.preview.Title)
 	}
-	for _, s := range []string{"report.pdf", "**Folder:** 2027", "modified in Drive:** " + oldTime, "8 B", "out/report.pdf (19 B)"} {
+	for _, s := range []string{"report.pdf", `**Folder:** "2027"`, "modified in Drive:** " + oldTime, "8 B", `"out/report.pdf" (19 B)`} {
 		if !strings.Contains(card.preview.Body, s) {
 			t.Errorf("card body lacks %q:\n%s", s, card.preview.Body)
 		}
@@ -140,11 +140,17 @@ func TestReplace_RefusalsFileNoCard(t *testing.T) {
 	sb.files["out/empty.pdf"] = []byte{}
 	sb.files["out/book.xlsx"] = []byte("xlsx")
 	sb.files["out/huge.pdf"] = make([]byte, maxFileBytes+1)
+	sb.files["out/report.bin"] = []byte("x")
+	sb.files["out/report"] = []byte("x")
+	w.fake.add(&dfile{ID: "ODD", Name: "odd.bin", Mime: "application/octet-stream", Parent: "Y27", Data: []byte("x")})
 	for _, c := range []struct{ name, input, want string }{
 		{"missing workspace file", `{"file_id":"REP","source_path":"out/nope.pdf"}`, "could not read out/nope.pdf"},
 		{"over the cap", `{"file_id":"REP","source_path":"out/huge.pdf"}`, "over the cap"},
 		{"empty file", `{"file_id":"REP","source_path":"out/empty.pdf"}`, "is empty"},
-		{"a native sheet", `{"file_id":"SHEET","source_path":"out/book.xlsx"}`, "Google Doc, Sheet or Slides"},
+		{"a pdf over a sheet", `{"file_id":"SHEET","source_path":"out/report.pdf"}`, "replaced from an .xlsx file"},
+		{"unknown extension", `{"file_id":"REP","source_path":"out/report.bin"}`, "no file extension Kit knows"},
+		{"no extension", `{"file_id":"REP","source_path":"out/report"}`, "no file extension Kit knows"},
+		{"unknown target type", `{"file_id":"ODD","source_path":"out/report.pdf"}`, "can't match to an upload"},
 		{"a folder", `{"file_id":"Y27","source_path":"out/report.pdf"}`, "is a folder"},
 		{"wrong kind", `{"file_id":"REP","source_path":"out/book.xlsx"}`, "same kind of file"},
 		{"unknown file", `{"file_id":"NOPE","source_path":"out/report.pdf"}`, "share the file or its folder with"},

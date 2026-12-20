@@ -34,7 +34,7 @@ func TestList_ByIDByPathNameAndPaging(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, s := range []string{"distribution.xlsx | id=DIST", mimeXLSX, "report.pdf", "Brew plan", "modified " + oldTime, "10 B"} {
+	for _, s := range []string{`"distribution.xlsx" | id=DIST`, mimeXLSX, "report.pdf", "Brew plan", "modified " + oldTime, "10 B"} {
 		if !strings.Contains(out, s) {
 			t.Errorf("listing lacks %q:\n%s", s, out)
 		}
@@ -45,7 +45,7 @@ func TestList_ByIDByPathNameAndPaging(t *testing.T) {
 		t.Errorf("by path: %v\n%s", err, byPath)
 	}
 	root, err := w.app.ListFolder(ctx, admin, ListInput{})
-	if err != nil || !strings.Contains(root, "Finance | id=FIN | folder") {
+	if err != nil || !strings.Contains(root, `"Finance" | id=FIN | folder`) {
 		t.Errorf("root: %v\n%s", err, root)
 	}
 	if _, err := w.app.ListFolder(ctx, admin, ListInput{Path: "Finance/Nope"}); err == nil || !strings.Contains(err.Error(), `no folder named "Nope"`) {

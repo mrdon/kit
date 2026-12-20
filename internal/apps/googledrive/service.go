@@ -9,6 +9,7 @@ import (
 
 	"github.com/mrdon/kit/internal/apps/googlecalendar"
 	"github.com/mrdon/kit/internal/filestore"
+	"github.com/mrdon/kit/internal/scripts"
 	"github.com/mrdon/kit/internal/services"
 )
 
@@ -68,7 +69,7 @@ func (a *App) ListFolder(ctx context.Context, caller *services.Caller, in ListIn
 		return "", s.explain(err)
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "Folder %s: %d item(s) shown.\n", folderID, len(files))
+	fmt.Fprintf(&b, "Folder %s: %d item(s) shown.\n", quote(folderID), len(files))
 	for _, f := range files {
 		b.WriteString(formatFile(f) + "\n")
 	}
@@ -90,7 +91,7 @@ func formatFile(f fileInfo) string {
 	case f.Size != "":
 		size = services.FormatBytes(f.bytes())
 	}
-	return fmt.Sprintf("%s | id=%s | %s | modified %s | %s", f.Name, f.ID, kind, f.ModifiedTime, size)
+	return fmt.Sprintf("%s | id=%s | %s | modified %s | %s", quote(f.Name), f.ID, scripts.OneLine(kind, 80), scripts.OneLine(f.ModifiedTime, 40), size)
 }
 
 // resolveFolder turns folder_id or a path under the configured root into a
@@ -155,7 +156,7 @@ func (a *App) FetchFile(ctx context.Context, caller *services.Caller, fileID, ex
 		return nil, s.explain(err)
 	}
 	if info.isFolder() {
-		return nil, fmt.Errorf("%q is a folder: use drive_list to see what is in it", info.Name)
+		return nil, fmt.Errorf("%s is a folder: use drive_list to see what is in it", quote(info.Name))
 	}
 	d, err := s.fetch(ctx, info, exportAs)
 	if err != nil {
@@ -177,7 +178,7 @@ func (s *session) fetch(ctx context.Context, info *fileInfo, exportAs string) (*
 		return &Download{Name: info.Name, Mime: mime, Data: data, Note: "exported as " + format}, nil
 	}
 	if exportAs != "" {
-		return nil, fmt.Errorf("%q is a regular file (%s), not a Google Doc or Sheet, so export_as doesn't apply: leave it out", info.Name, info.MimeType)
+		return nil, fmt.Errorf("%q is a regular file (%s), not a Google Doc or Sheet, so export_as doesn't apply: leave it out", info.Name, scripts.OneLine(info.MimeType, 80))
 	}
 	if info.bytes() > maxFileBytes {
 		return nil, tooBig(info.Name, info.bytes())

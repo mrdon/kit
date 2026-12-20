@@ -382,7 +382,7 @@ push. Prompts go in `prompts/*.tmpl`.
   agent with `grant_agent_tool`. `drive_download` needs `save_to` (Sheets
   export to xlsx or csv, Docs to pdf or docx, 25 MB cap) and, like
   `drive_replace`, is refused on MCP; `drive_list` works there. `drive_replace`
-  is gated and `external`: its card shows the file's name, folder, current
+  is gated and `external`, and its card goes to admins only (the replay runs as the approver and the tool is admin-only). A Google Sheet or Doc is replaced from an xlsx or docx that Drive converts in place. Its card shows the file's name, folder, current
   modified time and the new size, the approved bytes are staged when the card
   is filed (`app_drive_replace_stages`), and the upload refuses a file that
   changed in Drive since. Still open: saving a new file into a folder (only
