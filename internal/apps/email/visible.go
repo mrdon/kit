@@ -30,9 +30,34 @@ func visibleText(raw []byte) string {
 		return tidyVisible(fallbackBody(raw))
 	}
 	if strings.TrimSpace(htmlBody) != "" {
-		return tidyVisible(htmlVisibleText(htmlBody))
+		return htmlOrFallback(htmlBody, plain)
 	}
 	return tidyVisible(plain)
+}
+
+// hiddenTextNote tells the model that a message was not filtered, so it
+// reads what follows with the care it owes unfiltered mail.
+// fallbackMin is the least unstripped text for which the 80% rule applies;
+// a few words of mail with most of it hidden is hidden text, not a misread.
+const fallbackMin = 120
+
+const hiddenTextNote = "[Note: hidden-text removal was not applied to this message, because it would have removed most of its text. It may contain text a reader does not see.]\n"
+
+// htmlOrFallback strips hidden text from the HTML part. If that takes
+// away more than 80% of what the part holds, the reading is more likely
+// wrong than the mail (a stylesheet this reader misjudged), so the
+// text/plain part is used if there is one, else the unstripped text,
+// and a note says so.
+func htmlOrFallback(htmlBody, plain string) string {
+	stripped := tidyVisible(htmlVisibleText(htmlBody))
+	all := tidyVisible(walkHTML(htmlBody, true))
+	if len(all) < fallbackMin || len(stripped)*5 >= len(all) {
+		return stripped
+	}
+	if p := tidyVisible(plain); p != "" {
+		return hiddenTextNote + p
+	}
+	return hiddenTextNote + all
 }
 
 // textParts returns the inline text/plain and text/html bodies.

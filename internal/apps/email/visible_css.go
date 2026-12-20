@@ -14,7 +14,7 @@ import (
 )
 
 var (
-	cssRule     = regexp.MustCompile(`(?s)([^{}]+)\{([^{}]*)\}`)
+	atStatement = regexp.MustCompile(`^\s*@[^{};]*;`)
 	styleBlock  = regexp.MustCompile(`(?is)<style[^>]*>(.*?)</style>`)
 	cssComments = regexp.MustCompile(`(?s)/\*.*?\*/`)
 	cssEscape   = regexp.MustCompile(`\\([0-9a-fA-F]{1,6})[ \t\n\f]?|\\(.)`)
@@ -71,7 +71,8 @@ func declHides(decl map[string]string) bool {
 		return true
 	case tinyFont(decl["font-size"]), faint(decl["opacity"]), isZero(decl["line-height"]):
 		return true
-	case tinyBox(decl["height"]), tinyBox(decl["width"]), tinyBox(decl["max-height"]), tinyBox(decl["max-width"]):
+	case clipsOverflow(decl) && (tinyBox(decl["height"]) || tinyBox(decl["width"]) ||
+		tinyBox(decl["max-height"]) || tinyBox(decl["max-width"])):
 		return true
 	case clipped(decl["clip"]), clipped(decl["clip-path"]), scaledAway(decl["transform"]), scaledAway(decl["scale"]),
 		scaledAway(decl["zoom"]):
@@ -82,6 +83,17 @@ func declHides(decl map[string]string) bool {
 	}
 	for _, k := range []string{"text-indent", "left", "top", "right", "bottom", "margin-left", "margin-top", "margin-right"} {
 		if n, ok := cssPixels(decl[k]); ok && (n <= -100 || n >= 1000) {
+			return true
+		}
+	}
+	return false
+}
+
+// clipsOverflow: a tiny box hides its content only if the content is
+// cut off at the box; height:0 alone lets it spill out and show.
+func clipsOverflow(decl map[string]string) bool {
+	for _, k := range []string{"overflow", "overflow-x", "overflow-y"} {
+		if v := decl[k]; v != "" && v != "visible" && v != "auto" && v != "scroll" {
 			return true
 		}
 	}
@@ -218,11 +230,11 @@ type attrTest struct{ name, op, value string }
 func hiddenRules(doc string) []hiddenRule {
 	var out []hiddenRule
 	for _, block := range styleBlock.FindAllStringSubmatch(doc, -1) {
-		for _, rule := range cssRule.FindAllStringSubmatch(cleanCSS(block[1]), -1) {
-			if !declHides(declarations(rule[2])) {
+		for _, rule := range topLevelRules(cleanCSS(block[1])) {
+			if !declHides(declarations(rule[1])) {
 				continue
 			}
-			for sel := range strings.SplitSeq(rule[1], ",") {
+			for sel := range strings.SplitSeq(rule[0], ",") {
 				if r, ok := parseCompound(lastCompound(sel)); ok {
 					out = append(out, r)
 				}
@@ -230,6 +242,46 @@ func hiddenRules(doc string) []hiddenRule {
 		}
 	}
 	return out
+}
+
+// topLevelRules splits a stylesheet into its plain rules as
+// (selector, declarations) pairs. Everything inside an at-rule block
+// (@media, @supports, @container, @font-face...) is skipped: its rules
+// apply only under a condition this reader cannot evaluate, and print or
+// narrow-screen rules would otherwise hide a mail from everyone.
+func topLevelRules(css string) [][2]string {
+	var out [][2]string
+	for {
+		for loc := atStatement.FindStringIndex(css); loc != nil; loc = atStatement.FindStringIndex(css) {
+			css = css[loc[1]:]
+		}
+		open := strings.IndexByte(css, '{')
+		if open < 0 {
+			return out
+		}
+		prelude := strings.TrimSpace(css[:open])
+		depth, end := 1, -1
+		for i := open + 1; i < len(css) && end < 0; i++ {
+			switch css[i] {
+			case '{':
+				depth++
+			case '}':
+				if depth--; depth == 0 {
+					end = i
+				}
+			}
+		}
+		if end < 0 {
+			end = len(css)
+		}
+		if !strings.HasPrefix(prelude, "@") && !strings.Contains(css[open+1:end], "{") {
+			out = append(out, [2]string{prelude, css[open+1 : end]})
+		}
+		if end >= len(css) {
+			return out
+		}
+		css = css[end+1:]
+	}
 }
 
 // lastCompound is the part of a selector that names the element itself:

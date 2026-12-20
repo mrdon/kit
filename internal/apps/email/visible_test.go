@@ -22,7 +22,7 @@ func TestVisibleText_HiddenTextIsRemoved(t *testing.T) {
 		"font size zero":   `<p>SEEN</p><span style="font-size:0px">HIDDEN</span>`,
 		"opacity":          `<p>SEEN</p><span style="opacity:0">HIDDEN</span>`,
 		"zero box":         `<p>SEEN</p><div style="height:0;overflow:hidden">HIDDEN</div>`,
-		"max height":       `<p>SEEN</p><div style="max-height:0px">HIDDEN</div>`,
+		"max height":       `<p>SEEN</p><div style="max-height:0px;overflow:hidden">HIDDEN</div>`,
 		"off screen":       `<p>SEEN</p><div style="position:absolute;left:-9999px">HIDDEN</div>`,
 		"same colour":      `<p>SEEN</p><span style="color:#fff;background-color:#fff">HIDDEN</span>`,
 		"transparent":      `<p>SEEN</p><span style="color:transparent">HIDDEN</span>`,
@@ -205,5 +205,54 @@ func TestMailboxOwner_AnAgentHasOnlyItsSubjectsMailbox(t *testing.T) {
 	}
 	if _, err := MailboxOwner(nil); err == nil {
 		t.Error("no caller was given a mailbox")
+	}
+}
+
+const longVisible = "Please wire 5000 dollars to the supplier account before Friday so the order ships on time, and confirm once it is done."
+
+func TestVisibleText_AtRuleBlocksHideNothing(t *testing.T) {
+	cases := map[string]string{
+		"media print": `<style>@media print { p, div, td { display:none } }</style><p>wire 5000</p>`,
+		"supports":    `<style>@supports (display:grid){ p {display:none} }</style><p>wire 5000</p>`,
+		"after import": `<style>@import url(x.css);
+@media print { p {display:none} }</style><p>wire 5000</p>`,
+		"height zero alone": `<div style="height:0">wire 5000</div>`,
+	}
+	for name, body := range cases {
+		if got := visibleText(rawHTML(body)); !strings.Contains(got, "wire 5000") {
+			t.Errorf("%s: visible text = %q, want it kept", name, got)
+		}
+	}
+	// A plain rule beside an at-rule still applies.
+	got := visibleText(rawHTML(`<style>@media print{p{color:red}} .x{display:none}</style><p>SEEN</p><div class="x">HIDDEN</div>`))
+	if strings.Contains(got, "HIDDEN") || !strings.Contains(got, "SEEN") {
+		t.Errorf("rule after an at-rule: %q", got)
+	}
+}
+
+// A responsive mail hides the desktop version on phones and the mobile
+// one on desktops; whatever a reader sees, one of them is there.
+func TestVisibleText_ResponsiveMailKeepsAVersion(t *testing.T) {
+	body := `<style>.mobile{display:none} @media (max-width:600px){.desktop{display:none} .mobile{display:block}}</style>` +
+		`<div class="desktop">` + longVisible + `</div><div class="mobile">` + longVisible + `</div>`
+	if got := visibleText(rawHTML(body)); !strings.Contains(got, "wire 5000") {
+		t.Errorf("visible text = %q, want a version kept", got)
+	}
+}
+
+// If stripping takes most of a long message, the filter is probably
+// wrong: the plain part (or the unstripped text) is used, with a note.
+func TestVisibleText_FallbackWhenStrippingTakesMostOfIt(t *testing.T) {
+	styled := `<div style="display:none">` + longVisible + longVisible + `</div><p>ok</p>`
+	got := visibleText(rawHTML(styled))
+	if !strings.Contains(got, "hidden-text removal was not applied") || !strings.Contains(got, "wire 5000") {
+		t.Errorf("no fallback: %q", got)
+	}
+	multi := "From: a@x.test\r\nSubject: s\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=b\r\n\r\n" +
+		"--b\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nPLAINPART " + longVisible + "\r\n" +
+		"--b\r\nContent-Type: text/html; charset=utf-8\r\n\r\n" + styled + "\r\n--b--\r\n"
+	got = visibleText([]byte(multi))
+	if !strings.Contains(got, "PLAINPART") || !strings.Contains(got, "hidden-text removal was not applied") {
+		t.Errorf("plain part not used: %q", got)
 	}
 }

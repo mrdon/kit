@@ -38,6 +38,7 @@ type frame struct {
 // walker keeps the text of the elements a mail client would display.
 type walker struct {
 	hidden   []hiddenRule
+	keepAll  bool // keep elements the mail hides; set for the fallback reading
 	out      strings.Builder
 	skipping []string // open elements inside a hidden one, outermost first
 	open     []frame
@@ -45,8 +46,12 @@ type walker struct {
 
 // htmlVisibleText walks the HTML and keeps the text of elements a mail
 // client would display.
-func htmlVisibleText(doc string) string {
-	w := &walker{hidden: hiddenRules(doc)}
+func htmlVisibleText(doc string) string { return walkHTML(doc, false) }
+
+// walkHTML is htmlVisibleText; keepAll leaves hidden elements in, for
+// telling whether stripping took most of a message.
+func walkHTML(doc string, keepAll bool) string {
+	w := &walker{hidden: hiddenRules(doc), keepAll: keepAll}
 	z := html.NewTokenizer(strings.NewReader(doc))
 	for {
 		switch z.Next() {
@@ -125,6 +130,9 @@ func (w *walker) onLight() bool {
 
 // hides reports whether an element is one its reader does not see.
 func (w *walker) hides(tok html.Token) bool {
+	if w.keepAll {
+		return false
+	}
 	if tok.Data == "dialog" && !hasAttr(tok, "open") {
 		return true
 	}
