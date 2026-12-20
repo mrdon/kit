@@ -270,6 +270,7 @@ func TestAdminOnly_NonAdminsAndAgentsRefused(t *testing.T) {
 		toolScheduleAgent:   {"agent": a.Name, "cron_expr": "0 9 * * *", "instructions": "x"},
 		toolUpdateSchedule:  {"schedule_id": uuid.NewString(), "paused": true},
 		toolListSchedules:   {},
+		toolAddBuiltin:      {"kind": "copywriter", "roles": []any{"kitchen"}},
 	}
 	// The two run-reading tools are not admin-only (a person may read a
 	// run that was about them), but this run is about nobody: a member

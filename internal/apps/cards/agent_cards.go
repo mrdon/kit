@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/mrdon/kit/internal/apps/agents/agenthooks"
 	"github.com/mrdon/kit/internal/models"
 	"github.com/mrdon/kit/internal/services"
 	"github.com/mrdon/kit/internal/tools"
@@ -114,6 +115,26 @@ func agentCardInput(ec *tools.ExecContext, options []DecisionOption) (roles []st
 		}
 	}
 	return roles, users, nil
+}
+
+// fixedDraftOptions replaces the choices a model wrote on a decision card
+// with the ones fixed by the app whose code opened the run's task, when
+// there is such an app. That app acts on the answer in code (approving a
+// promo draft marks the promo item done), so which choice means what must
+// not depend on a label the model made up.
+func fixedDraftOptions(ec *tools.ExecContext, inp *createDecisionInput) {
+	if ec.TaskID == nil || ec.Tenant == nil {
+		return
+	}
+	fixed := agenthooks.DraftOptions(ec.Ctx, ec.Tenant.ID, *ec.TaskID)
+	if len(fixed) == 0 {
+		return
+	}
+	inp.Options = make([]DecisionOption, 0, len(fixed))
+	for i, o := range fixed {
+		inp.Options = append(inp.Options, DecisionOption{OptionID: o.ID, Label: o.Label, SortOrder: i})
+	}
+	inp.RecommendedOptionID = ""
 }
 
 // refuseUnscopedAgentCard stops an agent creating a card with no scope,

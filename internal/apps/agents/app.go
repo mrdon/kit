@@ -17,6 +17,7 @@ import (
 
 	"github.com/mrdon/kit/internal/agent"
 	"github.com/mrdon/kit/internal/apps"
+	"github.com/mrdon/kit/internal/apps/agents/agenthooks"
 	"github.com/mrdon/kit/internal/apps/cards"
 	"github.com/mrdon/kit/internal/apps/task"
 	"github.com/mrdon/kit/internal/crypto"
@@ -96,6 +97,7 @@ func (a *AgentsApp) Init(pool *pgxpool.Pool) {
 		CodeWake:    a.svc.codeWake,
 	}
 	cards.SetAgentAnswerHook(a.svc.onCardAnswered)
+	agenthooks.SetTaskOfJob(a.svc.taskOfJob)
 	scheduler.RegisterJobRunner(&runner{app: a})
 	scheduler.RegisterJobRunner(&cronRunner{app: a})
 	a.registerSchedule()

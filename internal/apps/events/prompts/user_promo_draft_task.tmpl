@@ -1,0 +1,24 @@
+Draft the copy for this promotion and file it on a decision card for approval.
+
+Event: {{ .EventTitle }}
+Event id (for get_event): {{ .EventID }}
+When: {{ .When }}
+{{- if .Location }}
+Where: {{ .Location }}
+{{- end }}
+{{- if .Summary }}
+Summary: {{ .Summary }}
+{{- end }}
+{{- if .EventURL }}
+Event page: {{ .EventURL }}
+{{- end }}
+
+Going to: {{ .Channel }}
+{{- if .SubmitURL }}
+Submit at: {{ .SubmitURL }}
+{{- end }}
+Campaign step: {{ .Step }}
+Due: {{ .Due }}
+{{- if .LastDone }}
+Last promoted here: {{ .LastDone }}{{ if .LastURL }} ({{ .LastURL }}){{ end }}. Do not repeat that post.
+{{- end }}

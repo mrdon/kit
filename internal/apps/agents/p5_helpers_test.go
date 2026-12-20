@@ -6,6 +6,7 @@ package agents
 import (
 	"context"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -153,4 +154,33 @@ func toolsOffered(req anthropic.Request) []string {
 		out = append(out, tl.Name)
 	}
 	return out
+}
+
+// scriptFor is a scripted conversation for the run whose requests mention
+// needle.
+type scriptFor struct {
+	needle string
+	steps  []anthropic.Response
+}
+
+// routeScripts answers each model request from the script whose needle
+// the request mentions, in order within that script. Runs of different
+// tasks can then be served in whatever order the scheduler takes them.
+func (w *world) routeScripts(scripts ...scriptFor) {
+	w.t.Helper()
+	var mu sync.Mutex
+	next := make([]int, len(scripts))
+	w.llm.route = func(req anthropic.Request) (anthropic.Response, bool) {
+		text := requestText(w.t, req)
+		mu.Lock()
+		defer mu.Unlock()
+		for i, sc := range scripts {
+			if !strings.Contains(text, sc.needle) || next[i] >= len(sc.steps) {
+				continue
+			}
+			next[i]++
+			return sc.steps[next[i]-1], true
+		}
+		return anthropic.Response{}, false
+	}
 }

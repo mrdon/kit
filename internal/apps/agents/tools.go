@@ -119,6 +119,8 @@ func (s *AgentService) callTool(ctx context.Context, c *services.Caller, name st
 		return s.toolGetRun(ctx, c, args)
 	case toolScheduleAgent, toolUpdateSchedule, toolListSchedules:
 		return s.scheduleTool(ctx, c, name, args)
+	case toolAddBuiltin:
+		return s.toolAddBuiltin(ctx, c, args)
 	case toolHandoff:
 		return s.toolHandoffCall(ctx, c, args)
 	case toolFinishTaskRun:

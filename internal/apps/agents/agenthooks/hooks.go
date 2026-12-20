@@ -1,7 +1,9 @@
 // Package agenthooks is how other apps plug into named agents without
-// importing the agents app, which imports them. It holds two registries
-// and nothing else: the groups of people a schedule can fan out over, and
-// the handlers told when a person answers a card an agent drafted.
+// importing the agents app, which imports them. It holds registries and
+// nothing else: the groups of people a schedule can fan out over, the
+// handlers told when a person answers a card an agent drafted (and the
+// fixed choices such a card carries, drafts.go), and the kinds of agent
+// Kit can set up in one step (builtins.go).
 //
 // It imports no app, so any app may register here from its Init.
 package agenthooks

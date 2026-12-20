@@ -77,6 +77,19 @@ func (a *App) registerScheduledTasks() {
 		Run:         a.publishSiteNightly,
 	})
 
+	// One task for the copywriter per promo item that has come due. Only
+	// for a workspace that has named a copywriter (events_promo_copywriter):
+	// without one this row does not exist and the promo list is worked by
+	// hand as before. Not LLMBound: the pass only opens tasks, and each
+	// task's run is queued in the agent lane by the agents app.
+	scheduler.RegisterScheduledTask(scheduler.ScheduledTask{
+		Key:         "events.promo_drafts",
+		Description: "Ask the copywriter for drafts of promotions that are due",
+		DefaultCron: "9,39 * * * *",
+		AppliesTo:   a.hasCopywriter,
+		Run:         a.runPromoDrafts,
+	})
+
 	// Morning-of, in the venue's own zone. The notice has to land before the
 	// first person starts setting up -- told at 4pm that the room needs
 	// reserving for 30 at 7, they have already lost the afternoon -- and the

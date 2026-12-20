@@ -1,0 +1,176 @@
+package events
+
+// The promo copywriter: an agent that drafts the copy for a due promo
+// item. Off unless an admin names the agent for the workspace; with no
+// setting the promo list is worked by hand exactly as before.
+//
+// The events app never imports the agents app. It opens tasks through the
+// task app's code trigger and hears the answer to a draft through
+// agenthooks, so everything here still works (as a no-op) with no agents
+// app at all.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/mrdon/kit/internal/apps"
+	"github.com/mrdon/kit/internal/apps/agents/agenthooks"
+	"github.com/mrdon/kit/internal/services"
+)
+
+// BuiltinCopywriter is the kind add_builtin_agent knows the Copywriter by.
+const BuiltinCopywriter = "copywriter"
+
+const toolPromoCopywriter = "events_promo_copywriter"
+
+func init() {
+	eventsTools = append(eventsTools, services.ToolMeta{
+		Name: toolPromoCopywriter,
+		Description: "Show, set or clear the agent that drafts promotion copy. When one is set, Kit opens a task for it for each promo item " +
+			"that comes due; it drafts the post onto a decision card for the role's people, and approving the card marks the item done " +
+			"(declining leaves it due). With none set the promotion list is worked by hand. Call with no arguments to see the current setting.",
+		Schema: services.Props(map[string]any{
+			"agent": services.Field("string", "Name of the agent to draft promo copy (add_builtin_agent kind=copywriter makes one)."),
+			"role":  services.Field("string", "Role whose people approve the drafts. The agent must work in it. Required with agent."),
+			"off":   services.Field("boolean", "True to stop: no new drafts are asked for. Drafts already filed can still be answered."),
+		}),
+		AdminOnly: true,
+	})
+	agenthooks.RegisterBuiltin(agenthooks.Builtin{
+		Kind:    BuiltinCopywriter,
+		Name:    "Copywriter",
+		Summary: "Drafts the copy for each promotion that comes due, onto a card for approval.",
+		Charter: strings.TrimSpace(mustRender("system_charter_copywriter.tmpl", nil)),
+		Model:   "anthropic:sonnet",
+		Tools:   []string{"get_event", "list_events", "list_posters", "get_poster", "create_decision"},
+		// It is handed tasks, and a task lives in a role.
+		NeedsRole: true,
+		NextStep: "to have {agent} draft promo copy, call events_promo_copywriter with agent=\"{agent}\" and role set to one of its roles. " +
+			"To stop, call events_promo_copywriter with off=true.",
+	})
+}
+
+// copywriterSetting is a workspace's promo copywriter.
+type copywriterSetting struct {
+	AgentUserID uuid.UUID
+	AgentName   string
+	RoleName    string
+}
+
+// getCopywriter returns the workspace's setting; ok is false when there
+// is none.
+func getCopywriter(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID) (s copywriterSetting, ok bool, err error) {
+	err = pool.QueryRow(ctx, `
+		SELECT c.agent_user_id, COALESCE(u.display_name, ''), c.role_name
+		FROM app_event_promo_copywriter c
+		JOIN users u ON u.id = c.agent_user_id AND u.tenant_id = c.tenant_id
+		WHERE c.tenant_id = $1`, tenantID).Scan(&s.AgentUserID, &s.AgentName, &s.RoleName)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return s, false, nil
+	}
+	if err != nil {
+		return s, false, fmt.Errorf("loading promo copywriter: %w", err)
+	}
+	return s, true, nil
+}
+
+// hasCopywriter is the scheduled task's AppliesTo.
+func (a *App) hasCopywriter(ctx context.Context, tenantID uuid.UUID) bool {
+	if a.pool == nil || !apps.IsEnabled(ctx, tenantID, AppName) {
+		return false
+	}
+	_, ok, err := getCopywriter(ctx, a.pool, tenantID)
+	return err == nil && ok
+}
+
+// findAgentInRole resolves an agent by name and checks it works in the
+// role. Read straight from the tables: the agents app is not imported.
+func findAgentInRole(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID, name, role string) (uuid.UUID, string, error) {
+	var (
+		id      uuid.UUID
+		display string
+		inRole  bool
+	)
+	err := pool.QueryRow(ctx, `
+		SELECT u.id, COALESCE(u.display_name, ''),
+		       EXISTS (SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id AND r.tenant_id = ur.tenant_id
+		               WHERE ur.tenant_id = u.tenant_id AND ur.user_id = u.id AND lower(r.name) = lower($3))
+		FROM users u
+		JOIN agent_profiles p ON p.user_id = u.id AND p.tenant_id = u.tenant_id
+		WHERE u.tenant_id = $1 AND u.is_agent AND p.deleted_at IS NULL AND lower(u.display_name) = lower($2)`,
+		tenantID, strings.TrimSpace(name), strings.TrimSpace(role)).Scan(&id, &display, &inRole)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return uuid.Nil, "", invalid("there is no agent named %q", name)
+	}
+	if err != nil {
+		return uuid.Nil, "", fmt.Errorf("looking up agent: %w", err)
+	}
+	if !inRole {
+		return uuid.Nil, "", invalid("%s does not work in the %q role; give it that role with set_agent_roles first", display, role)
+	}
+	return id, display, nil
+}
+
+// corePromoCopywriter backs events_promo_copywriter on both surfaces.
+func corePromoCopywriter(ctx context.Context, caller *services.Caller, svc *Service, raw json.RawMessage) (string, error) {
+	if !caller.IsAdmin {
+		return "Only admins can change who drafts promo copy.", nil
+	}
+	var in struct {
+		Agent string `json:"agent"`
+		Role  string `json:"role"`
+		Off   bool   `json:"off"`
+	}
+	if err := json.Unmarshal(raw, &in); err != nil {
+		return "", fmt.Errorf("parsing input: %w", err)
+	}
+	switch {
+	case in.Off:
+		if _, err := svc.pool.Exec(ctx, `DELETE FROM app_event_promo_copywriter WHERE tenant_id = $1`, caller.TenantID); err != nil {
+			return "", fmt.Errorf("clearing promo copywriter: %w", err)
+		}
+		return "Promo copy drafting is off. No new drafts will be asked for; the promotion list is worked by hand.", nil
+	case strings.TrimSpace(in.Agent) == "":
+		cur, ok, err := getCopywriter(ctx, svc.pool, caller.TenantID)
+		if err != nil {
+			return "", err
+		}
+		if !ok {
+			return "Promo copy drafting is off: no agent is set. The promotion list is worked by hand.", nil
+		}
+		return fmt.Sprintf("Promo copy is drafted by %s, for approval by the %s role.", cur.AgentName, cur.RoleName), nil
+	case strings.TrimSpace(in.Role) == "":
+		return "Say which role approves the drafts (role).", nil
+	}
+	id, name, err := findAgentInRole(ctx, svc.pool, caller.TenantID, in.Agent, in.Role)
+	if err != nil {
+		return userError(err)
+	}
+	if _, err := svc.pool.Exec(ctx, `
+		INSERT INTO app_event_promo_copywriter (tenant_id, agent_user_id, role_name, set_by)
+		VALUES ($1, $2, $3, $4)
+		ON CONFLICT (tenant_id) DO UPDATE SET agent_user_id = EXCLUDED.agent_user_id,
+			role_name = EXCLUDED.role_name, set_by = EXCLUDED.set_by, created_at = now()`,
+		caller.TenantID, id, strings.ToLower(strings.TrimSpace(in.Role)), caller.UserID); err != nil {
+		return "", fmt.Errorf("saving promo copywriter: %w", err)
+	}
+	return fmt.Sprintf("%s now drafts promo copy, for approval by the %s role. A task is opened for each item as it comes due, "+
+		"starting with what is due now. Turn it off with off=true.", name, strings.ToLower(strings.TrimSpace(in.Role))), nil
+}
+
+// dispatchExtras handles the tools declared outside tools.go; ok is false
+// for any other name.
+func dispatchExtras(ctx context.Context, caller *services.Caller, svc *Service, name string, raw json.RawMessage) (string, bool, error) {
+	if name == toolPromoCopywriter {
+		out, err := corePromoCopywriter(ctx, caller, svc, raw)
+		return out, true, err
+	}
+	return dispatchTopperLibrary(ctx, caller, name, raw)
+}

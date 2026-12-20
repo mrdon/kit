@@ -459,7 +459,12 @@ func dropTenant(t *testing.T, pool *pgxpool.Pool, tenantID uuid.UUID) {
 			t.Errorf("cleaning %s: %v", table, err)
 		}
 	}
-	if _, err := pool.Exec(ctx, "DELETE FROM tenants WHERE id = $1", tenantID); err != nil {
+	_, err := pool.Exec(ctx, "DELETE FROM tenants WHERE id = $1", tenantID)
+	// A tenant whose test wrote audit events (the events app does on every
+	// publish) cannot be deleted: audit_events refuses DELETE by trigger,
+	// by design. Such a tenant is left behind, as the events app's own
+	// tests leave theirs.
+	if err != nil && !strings.Contains(err.Error(), "audit_events is append-only") {
 		t.Errorf("deleting test tenant: %v", err)
 	}
 }
