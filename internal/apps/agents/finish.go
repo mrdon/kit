@@ -110,6 +110,11 @@ func (s *AgentService) FinishRun(ctx context.Context, c *services.Caller, in Fin
 	// working and it may never have seen it: run again if the task is
 	// still open on an agent's desk.
 	s.followUp(ctx, run)
+	// An agent's own call is inside its run, which reflects the outcome
+	// in Slack when the stretch ends. An admin ending a run is not.
+	if !c.AgentUser {
+		s.reflectOutcomeDetached(ctx, run.TenantID, t.ID)
+	}
 	return res, nil
 }
 
@@ -171,11 +176,8 @@ func (s *AgentService) prepareFinish(ctx context.Context, run *Run, in FinishInp
 	if *nextID == run.AgentUserID {
 		return nil, nil, nil, errors.New("you can't reassign the task to yourself; use outcome blocked or done")
 	}
-	roleID, err := task.ScopeRoleID(ctx, run.TenantID, t.ScopeID)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	if _, err := s.checkAssign(ctx, agentCaller, roleID, *nextID); err != nil {
+	taskRole := func() (uuid.UUID, error) { return task.ScopeRoleID(ctx, run.TenantID, t.ScopeID) }
+	if _, err := s.checkAssign(ctx, agentCaller, taskRole, *nextID); err != nil {
 		return nil, nil, nil, err
 	}
 	if u, _ := models.GetUserByID(ctx, s.pool, run.TenantID, *nextID); u != nil && u.DisplayName != nil {

@@ -268,6 +268,7 @@ func handleUpdateTask(ec *ExecContext, input json.RawMessage, reg *Registry) (st
 		Description string          `json:"description"`
 		SkillName   *string         `json:"skill_name"`
 		Policy      json.RawMessage `json:"policy"`
+		CronExpr    string          `json:"cron_expr"`
 		Delete      bool            `json:"delete"`
 	}
 	if err := json.Unmarshal(input, &inp); err != nil {
@@ -304,14 +305,18 @@ func handleUpdateTask(ec *ExecContext, input json.RawMessage, reg *Registry) (st
 	if inp.SkillName != nil {
 		update.SkillName = inp.SkillName
 	}
-	if policy != nil {
-		update.Policy = policy
+	update.Policy = policy
+	if inp.CronExpr != "" {
+		update.CronExpr = &inp.CronExpr
 	}
-	if update.Description == nil && update.SkillName == nil && update.Policy == nil {
-		return "Provide description, skill_name, policy, or delete=true.", nil
+	if update.Empty() {
+		return services.JobUpdateNothing, nil
 	}
 
 	err = ec.Svc.Jobs.Update(ec.Ctx, ec.Caller(), jobID, update)
+	if msg, refused := services.JobScheduleRefusal(err); refused {
+		return msg, nil
+	}
 	if errors.Is(err, services.ErrNotFound) {
 		if inp.SkillName != nil && *inp.SkillName != "" {
 			return fmt.Sprintf("Job not found, or skill %q not found, or you don't have permission to update it.", *inp.SkillName), nil

@@ -11,6 +11,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/mrdon/kit/internal/anthropic"
 )
 
 // Run statuses. A run is live while queued, running or waiting on a card.
@@ -62,6 +64,8 @@ type Run struct {
 	// WakeRequestedAt is set when a wake arrived while this run was live.
 	WakeRequestedAt *time.Time
 	WakeRequestedBy *uuid.UUID
+	// ScheduleJobID is the schedule a cron run came from.
+	ScheduleJobID *uuid.UUID
 }
 
 // IsLive reports whether the run still holds its task's one live slot.
@@ -69,11 +73,14 @@ func (r *Run) IsLive() bool {
 	return r.Status == StatusQueued || r.Status == StatusRunning || r.Status == StatusWaitingDecision
 }
 
+// liveStatuses are the statuses IsLive is true for, for queries.
+var liveStatuses = []string{StatusQueued, StatusRunning, StatusWaitingDecision}
+
 const runColumns = `id, tenant_id, agent_user_id, task_id, job_id, session_id, trigger,
 	requested_by, on_behalf_of, model, status, input_tokens, output_tokens,
 	cache_read_tokens, cache_write_tokens, cost_usd::float8, key_source, key_suffix,
 	summary, error, created_at, started_at, waiting_since, finished_at,
-	wake_requested_at, wake_requested_by`
+	wake_requested_at, wake_requested_by, schedule_job_id`
 
 func scanRun(row pgx.Row) (*Run, error) {
 	r := &Run{}
@@ -81,7 +88,7 @@ func scanRun(row pgx.Row) (*Run, error) {
 		&r.Trigger, &r.RequestedBy, &r.OnBehalfOf, &r.Model, &r.Status, &r.InputTokens,
 		&r.OutputTokens, &r.CacheReadTokens, &r.CacheWriteTokens, &r.CostUSD, &r.KeySource,
 		&r.KeySuffix, &r.Summary, &r.Error, &r.CreatedAt, &r.StartedAt, &r.WaitingSince,
-		&r.FinishedAt, &r.WakeRequestedAt, &r.WakeRequestedBy)
+		&r.FinishedAt, &r.WakeRequestedAt, &r.WakeRequestedBy, &r.ScheduleJobID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil //nolint:nilnil // not found is not an error
 	}
@@ -144,10 +151,10 @@ func collectRuns(rows pgx.Rows) ([]Run, error) {
 func insertRun(ctx context.Context, q querier, r *Run) error {
 	_, err := q.Exec(ctx, `
 		INSERT INTO agent_runs (id, tenant_id, agent_user_id, task_id, job_id, trigger,
-			requested_by, on_behalf_of, model, status, summary, finished_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+			requested_by, on_behalf_of, model, status, summary, finished_at, schedule_job_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
 		r.ID, r.TenantID, r.AgentUserID, r.TaskID, r.JobID, r.Trigger,
-		r.RequestedBy, r.OnBehalfOf, r.Model, r.Status, r.Summary, r.FinishedAt)
+		r.RequestedBy, r.OnBehalfOf, r.Model, r.Status, r.Summary, r.FinishedAt, r.ScheduleJobID)
 	if err != nil {
 		return fmt.Errorf("inserting agent run: %w", err)
 	}
@@ -182,18 +189,31 @@ func spendSince(ctx context.Context, q querier, tenantID, agentID uuid.UUID, sin
 	return usd, nil
 }
 
-// markRunStarted flips a run to running and records its session and model.
+// keySourceMixed is agent_runs.key_source for a run whose stretches did
+// not all run on the same key.
+const keySourceMixed = "mixed"
+
+// markRunStarted flips a run to running and records its session, its model
+// and which Anthropic key it runs on (the tenant's own or Kit's global
+// one, with the key's last four characters; never the key).
+// A run that resumes on a different key than an earlier stretch ran on
+// (the tenant added, changed or removed its key while the run waited on a
+// card) is recorded as 'mixed', with the latest suffix: its cost sums
+// every stretch, so naming one key would misattribute the rest.
 // It clears any pending wake: the stretch that starts now reads the task
 // as it stands, so it sees whatever the wake was about.
 // Only from the two states a run can start from, so a second scheduler
 // that claimed the same job loses the race instead of running it twice.
-func markRunStarted(ctx context.Context, q querier, tenantID, runID, sessionID uuid.UUID, model string) (bool, error) {
+func markRunStarted(ctx context.Context, q querier, tenantID, runID, sessionID uuid.UUID, model string, key anthropic.KeyInfo) (bool, error) {
 	tag, err := q.Exec(ctx, `
 		UPDATE agent_runs SET status = 'running', session_id = $3, model = $4,
+			key_source = CASE WHEN started_at IS NOT NULL AND (key_source <> $5 OR key_suffix <> $6)
+				THEN $7 ELSE $5 END,
+			key_suffix = $6,
 			started_at = COALESCE(started_at, now()), waiting_since = NULL,
 			wake_requested_at = NULL, wake_requested_by = NULL
 		WHERE tenant_id = $1 AND id = $2 AND status IN ('queued', 'waiting_decision')`,
-		tenantID, runID, sessionID, model)
+		tenantID, runID, sessionID, model, string(key.Source), key.Suffix, keySourceMixed)
 	if err != nil {
 		return false, fmt.Errorf("starting agent run: %w", err)
 	}
@@ -320,15 +340,17 @@ func agentJobIDs(ctx context.Context, q querier, tenantID, agentID uuid.UUID) ([
 	return ids, rows.Err()
 }
 
-// stuckRuns returns runs that have been 'running' since before the cutoff,
-// measured from when their job was last claimed.
-func stuckRuns(ctx context.Context, q querier, tenantID uuid.UUID, claimedBefore time.Time) ([]Run, error) {
+// stuckRuns returns runs that have been 'running' for longer than
+// olderThan, measured from when their job's claim was last refreshed and
+// against the database's own clock (every time compared here was stamped
+// by now() in SQL).
+func stuckRuns(ctx context.Context, q querier, tenantID uuid.UUID, olderThan time.Duration) ([]Run, error) {
 	rows, err := q.Query(ctx,
 		`SELECT `+runColumns+` FROM agent_runs
 		 WHERE tenant_id = $1 AND status = 'running'
 		   AND COALESCE((SELECT j.claimed_at FROM jobs j
 		                 WHERE j.tenant_id = agent_runs.tenant_id AND j.id = agent_runs.job_id),
-		                started_at, created_at) < $2`, tenantID, claimedBefore)
+		                started_at, created_at) < now() - $2::interval`, tenantID, olderThan.String())
 	if err != nil {
 		return nil, fmt.Errorf("listing stuck runs: %w", err)
 	}

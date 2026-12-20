@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/mrdon/kit/internal/anthropic"
 	"github.com/mrdon/kit/internal/apps/task"
 	"github.com/mrdon/kit/internal/models"
@@ -143,10 +145,10 @@ func TestEffectiveToolsAndCompiledPolicy(t *testing.T) {
 		t.Fatalf("EffectiveTools: %v", err)
 	}
 	want := []string{"list_tasks", "add_task_comment", "post_to_channel", "send_email",
-		toolFinishTaskRun, "load_skill", "load_skill_file"}
+		toolFinishTaskRun, "load_skill", "load_skill_file", "get_memory"}
 	slices.Sort(want)
 	if !slices.Equal(eff, want) {
-		t.Errorf("EffectiveTools = %v\nwant grants + load_skill + load_skill_file + finish_task_run = %v", eff, want)
+		t.Errorf("EffectiveTools = %v\nwant grants + load_skill + load_skill_file + get_memory + finish_task_run = %v", eff, want)
 	}
 
 	p := compilePolicy(a.Granted, false)
@@ -172,8 +174,8 @@ func TestEffectiveToolsAndCompiledPolicy(t *testing.T) {
 
 	// No grants at all still compiles to a restriction, never to "anything".
 	none := compilePolicy(nil, false)
-	if none.AllowedTools == nil || !slices.Equal(*none.AllowedTools, []string{toolFinishTaskRun, "load_skill", "load_skill_file"}) {
-		t.Errorf("an agent with no grants gets only load_skill, load_skill_file and finish_task_run: %v", none.AllowedTools)
+	if none.AllowedTools == nil || !slices.Equal(*none.AllowedTools, []string{toolFinishTaskRun, "get_memory", "load_skill", "load_skill_file"}) {
+		t.Errorf("an agent with no grants gets only finish_task_run, get_memory, load_skill and load_skill_file: %v", none.AllowedTools)
 	}
 }
 
@@ -210,7 +212,7 @@ func TestGrantTool_OnlyClassifiedTools(t *testing.T) {
 
 	// Unclassified (real tools with no declared effect), never-grantable,
 	// infrastructure, and made-up names are all refused.
-	for _, tool := range []string{"create_job", "assign_role", "forget_memory",
+	for _, tool := range []string{"create_job", "assign_role",
 		toolReplyInThread, toolFinishTaskRun, "load_skill", "no_such_tool", ""} {
 		if _, err := w.svc.GrantTool(w.ctx, w.admin, a.Name, tool); !errors.Is(err, ErrToolUnknown) {
 			t.Errorf("granting %q: err = %v, want ErrToolUnknown", tool, err)
@@ -258,7 +260,6 @@ func TestAdminOnly_NonAdminsAndAgentsRefused(t *testing.T) {
 	agentCaller := w.callerFor(a.UserID)
 
 	calls := map[string]map[string]any{
-		"list_agents":       {},
 		"get_agent":         {"agent": a.Name},
 		"create_agent":      {"name": "Sneaky", "description": "x"},
 		"update_agent":      {"agent": a.Name, "description": "pwned"},
@@ -266,8 +267,27 @@ func TestAdminOnly_NonAdminsAndAgentsRefused(t *testing.T) {
 		"grant_agent_tool":  {"agent": a.Name, "tool": "post_to_channel"},
 		"revoke_agent_tool": {"agent": a.Name, "tool": "list_tasks"},
 		"set_agent_roles":   {"agent": a.Name, "roles": []any{"kitchen"}},
-		"list_agent_runs":   {},
-		"get_agent_run":     {"run_id": run.ID.String()},
+		toolScheduleAgent:   {"agent": a.Name, "cron_expr": "0 9 * * *", "instructions": "x"},
+		toolUpdateSchedule:  {"schedule_id": uuid.NewString(), "paused": true},
+		toolListSchedules:   {},
+		toolAddBuiltin:      {"kind": "copywriter", "roles": []any{"kitchen"}},
+	}
+	// The two run-reading tools are not admin-only (a person may read a
+	// run that was about them), but this run is about nobody: a member
+	// can't open it and an agent can't use either tool at all.
+	if out, isErr := w.mcp(w.maya, "get_agent_run", map[string]any{"run_id": run.ID.String()}); !isErr {
+		t.Errorf("get_agent_run as a member on someone else's run: %s", out)
+	}
+	if out := w.mustMCP(w.maya, "list_agent_runs", map[string]any{}); !strings.Contains(out, "No agent runs") {
+		t.Errorf("list_agent_runs as a member should be empty: %s", out)
+	}
+	for _, name := range []string{"list_agent_runs", "get_agent_run"} {
+		if out, isErr := w.mcp(agentCaller, name, map[string]any{"run_id": run.ID.String()}); !isErr {
+			t.Errorf("%s as an agent should be refused: %s", name, out)
+		}
+		if _, ok := tools.NewRegistry(w.ctx, agentCaller, true).Policies()[name]; ok {
+			t.Errorf("agent registry offers %s", name)
+		}
 	}
 	admin := 0
 	for _, meta := range agentTools {
@@ -433,7 +453,7 @@ func TestTenantIsolation(t *testing.T) {
 		t.Errorf("tenant B reading tenant A's task: err = %v", err)
 	}
 	// A tenant A agent is not an agent in tenant B: no check, no run.
-	isAgent, err := b.svc.checkAssign(b.ctx, b.admin, b.admin.RoleIDs[0], promo.UserID)
+	isAgent, err := b.svc.checkAssign(b.ctx, b.admin, func() (role uuid.UUID, err error) { return b.admin.RoleIDs[0], nil }, promo.UserID)
 	if isAgent || err != nil {
 		t.Errorf("tenant B treating tenant A's agent as an agent: isAgent=%v err=%v", isAgent, err)
 	}

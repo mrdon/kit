@@ -242,12 +242,12 @@ func TestSweep_FailsRunsLeftRunningByAKilledProcess(t *testing.T) {
 	if err := task.Service().AddComment(w.ctx, w.maya, stuck.ID, "hello? any progress?"); err != nil {
 		t.Fatalf("comment: %v", err)
 	}
-	n, err := w.svc.FailStuckRuns(w.ctx, w.tenant.ID, time.Now().Add(-StuckRunAfter))
+	n, err := w.svc.FailStuckRuns(w.ctx, w.tenant.ID, StuckRunAfter)
 	if err != nil || n != 1 {
 		t.Fatalf("FailStuckRuns = %d, %v; want exactly the stuck one", n, err)
 	}
-	if StuckRunAfter != time.Hour {
-		t.Errorf("StuckRunAfter = %s, want an hour", StuckRunAfter)
+	if StuckRunAfter != 15*time.Minute {
+		t.Errorf("StuckRunAfter = %s, want 15 minutes", StuckRunAfter)
 	}
 
 	after, _ := getRun(w.ctx, w.pool, w.tenant.ID, byTask[stuck.ID.String()].ID)
@@ -278,7 +278,7 @@ func TestSweep_FailsRunsLeftRunningByAKilledProcess(t *testing.T) {
 	}
 	// Another tenant's sweep doesn't reach in.
 	other := newWorld(t)
-	if n, err := other.svc.FailStuckRuns(other.ctx, other.tenant.ID, time.Now().Add(time.Hour)); err != nil || n != 0 {
+	if n, err := other.svc.FailStuckRuns(other.ctx, other.tenant.ID, -time.Hour); err != nil || n != 0 {
 		t.Errorf("another tenant's sweep failed %d runs (err %v)", n, err)
 	}
 }
@@ -422,7 +422,7 @@ func TestRun_GateFiledAfterTheTaskWasClosedIsCancelled(t *testing.T) {
 	)
 	w.llm.onCall = func(n int) {
 		if n == 2 { // a person cancels the task while the run is working
-			if _, err := task.Service().Cancel(w.ctx, w.maya, tk.ID); err != nil {
+			if _, err := task.Service().Cancel(w.ctx, w.maya, tk.ID, ""); err != nil {
 				t.Errorf("cancel: %v", err)
 			}
 		}

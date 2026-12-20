@@ -25,9 +25,11 @@ const (
 // agent registry (internal/tools), which have no ToolMeta to carry an
 // effect.
 //
-// reply_in_thread is internal because in an agent run it can only post to
-// the thread the task was asked in; the run path enables it only when the
-// task has one. It is never granted: see EffectiveTools.
+// reply_in_thread is internal because in an agent run it can only post
+// where the run path points it: the thread the task was asked in, or
+// failing that the home channel an admin set on the agent
+// (replyTargetFor). The run path enables it only when there is such a
+// place. It is never granted: see EffectiveTools.
 var registryOnlyEffects = map[string]services.ToolEffect{
 	toolReplyInThread: services.EffectInternal,
 	"post_to_channel": services.EffectExternal,
@@ -116,11 +118,13 @@ func isGrantable(name string) bool {
 }
 
 // alwaysTools are what every agent run can call without a grant: reading
-// a skill, and ending the run. Deliberately not models.InfrastructureTools,
+// a skill, opening a memory its prompt index lists (the index is in every
+// run, and is only names; the SQL behind get_memory keeps it to the run's
+// own scopes), and ending the run. Deliberately not models.InfrastructureTools,
 // which also holds resolve_decision and revise_decision_option: those are
 // how a person signs off, and an agent holding them could rewrite or
 // answer someone else's approval card.
-var alwaysTools = []string{"load_skill", "load_skill_file", toolFinishTaskRun}
+var alwaysTools = []string{"load_skill", "load_skill_file", "get_memory", toolFinishTaskRun}
 
 // effectiveTools is what an agent with these grants may call in a run:
 // the grants plus alwaysTools.
@@ -134,8 +138,8 @@ func effectiveTools(granted []string) []string {
 // compilePolicy turns an agent's grants into the job policy that the tool
 // registry already enforces: nothing outside the effective set, and an
 // approval card in front of every granted tool that leaves Kit.
-// withThreadReply adds reply_in_thread for a task that was asked in a
-// Slack thread.
+// withThreadReply adds reply_in_thread for a run that has somewhere in
+// Slack to reply.
 func compilePolicy(granted []string, withThreadReply bool) *models.Policy {
 	allowed := effectiveTools(granted)
 	if withThreadReply {

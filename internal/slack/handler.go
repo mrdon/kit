@@ -78,6 +78,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			go h.onMessage(outer.TeamID, outer.Event, "message")
 
 		case "app_mention":
+			if outer.SentByThisApp() {
+				// An agent's persona post that mentions Kit must not
+				// start a conversation between Kit and itself.
+				slog.Info("dropping app_mention", "reason", "posted by Kit itself", "team_id", outer.TeamID)
+				return
+			}
 			go h.onMessage(outer.TeamID, outer.Event, "app_mention")
 
 		default:

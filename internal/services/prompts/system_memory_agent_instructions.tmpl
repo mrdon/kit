@@ -1,0 +1,7 @@
+## Standing Instructions
+
+People wrote these for you, for a role you hold, or for everyone here. They are given in full, so you don't need to open them. They still apply: follow them on this task without being asked again, and where one conflicts with your own habits, the instruction wins. If one seems wrong for the task in front of you, say so in your summary rather than quietly ignoring it.
+{{ range .Instructions }}- {{ . }}
+{{ end }}
+{{- if .More }}(Only the {{ .Limit }} most recently changed are shown; there are more. The rest are in the Memory index below, marked [feedback].)
+{{ end }}

@@ -12,10 +12,29 @@ import (
 )
 
 // BuildKnowledgeContext assembles the knowledge-relevant parts of the system context:
-// business info, user roles, rules, skill catalog, and recent memories.
+// business info, user roles, rules, skill catalog, and memories.
 // This is shared between the Slack agent prompt and MCP resource.
 // It does NOT include Slack-specific instructions or formatting rules.
 func BuildKnowledgeContext(ctx context.Context, pool *pgxpool.Pool, c *Caller, tenant *models.Tenant) string {
+	return BuildKnowledgeContextFor(ctx, pool, c, tenant, "")
+}
+
+// BuildKnowledgeContextFor is BuildKnowledgeContext with the remembered
+// facts picked for a message: query is what the person just said. A named
+// agent's run gets its memory index and no facts block; see memoryContext.
+func BuildKnowledgeContextFor(ctx context.Context, pool *pgxpool.Pool, c *Caller, tenant *models.Tenant, query string) string {
+	out := BuildStableKnowledgeContext(ctx, pool, c, tenant)
+	if facts := relevantFacts(ctx, pool, c, query); facts != "" {
+		out += "\n\n" + facts
+	}
+	return out
+}
+
+// BuildStableKnowledgeContext is the knowledge context without the
+// per-message facts: everything in it changes only when the tenant's
+// knowledge does, so it belongs in the cached part of a prompt. Pair it
+// with RelevantFactsContext.
+func BuildStableKnowledgeContext(ctx context.Context, pool *pgxpool.Pool, c *Caller, tenant *models.Tenant) string {
 	var parts []string
 
 	// Business context
@@ -52,13 +71,9 @@ func BuildKnowledgeContext(ctx context.Context, pool *pgxpool.Pool, c *Caller, t
 		parts = append(parts, buildSkillCatalog(dbSkills, builtinSkills))
 	}
 
-	// Recent memories (scope-filtered)
-	memories, _ := models.GetRecentMemories(ctx, pool, c.TenantID, c.UserID, c.RoleIDs, 5)
-	if len(memories) > 0 {
-		parts = append(parts, "\n## Remembered Facts")
-		for _, m := range memories {
-			parts = append(parts, "- "+m.Content)
-		}
+	// Memory (scope-filtered in SQL)
+	if mem := memoryContext(ctx, pool, c); mem != "" {
+		parts = append(parts, mem)
 	}
 
 	return strings.Join(parts, "\n\n")

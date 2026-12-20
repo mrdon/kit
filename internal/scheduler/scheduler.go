@@ -24,6 +24,14 @@ type Scheduler struct {
 	// gate, when set, says whether this process may claim and reconcile.
 	// It is false while a newer build is running (see internal/fence).
 	gate interface{ Active() bool }
+	// startedAt is when Start ran; zero for a scheduler that was never
+	// started (tests driving it by hand). See staleCutoff.
+	startedAt time.Time
+	// now is the clock staleCutoff reads; nil means time.Now.
+	now func() time.Time
+	// recoverTenants narrows recoverStuck to some tenants. Tests only:
+	// production recovers across the fleet.
+	recoverTenants []uuid.UUID
 }
 
 // SetGate makes every claim and reconcile pass ask gate first. Without one
@@ -69,6 +77,7 @@ func (s *Scheduler) Kick() {
 // Start launches the job runner. Builtin jobs (like profile sync) are ensured
 // on startup and run via the same job loop as user-created jobs.
 func (s *Scheduler) Start(ctx context.Context) {
+	s.startedAt = s.clock()
 	s.reconcileRegistry(ctx)
 	s.recoverStuck(ctx)
 	for _, lane := range s.lanes {
@@ -79,18 +88,51 @@ func (s *Scheduler) Start(ctx context.Context) {
 	go s.runRegistryReconcileLoop(ctx)
 }
 
-// recoverStuck reclaims jobs left in 'running' by a previous crash. Use a
-// generous cutoff so we don't race a sibling scheduler that is still running
-// the job in a rolling-deploy window.
+// recoverStuck hands back jobs left in 'running' by a process that is
+// gone: a crash, or any deploy, which kills whatever was in flight. It
+// runs at startup and then every recoverInterval, because a job orphaned
+// by this process's predecessor only goes stale after startup has passed.
+//
+// A job that is really running is never taken: its scheduler refreshes
+// claimed_at every heartbeatInterval, so only a claim nobody has renewed
+// for models.JobStaleAfter is recovered. That holds for a sibling
+// scheduler in a rolling deploy too.
 func (s *Scheduler) recoverStuck(ctx context.Context) {
 	if !s.active() {
 		return
 	}
-	if n, err := models.RecoverStuckTasks(ctx, s.pool, 15*time.Minute); err != nil {
+	if n, err := models.RecoverStuckTasksForTenants(ctx, s.pool, s.recoverTenants, s.staleCutoff()); err != nil {
 		slog.Warn("recovering stuck jobs", "error", err)
 	} else if n > 0 {
 		slog.Info("recovered stuck jobs", "count", n)
 	}
+}
+
+// A process that predates job heartbeats never refreshes claimed_at, so
+// the heartbeat-era cutoff (models.JobStaleAfter) would take a job such a
+// process has been running for a few minutes as abandoned and run it a
+// second time alongside it. That process can only be the one this one is
+// replacing in a deploy, and it is gone within legacyGrace of this one
+// starting; until then the pre-heartbeat cutoff applies.
+const (
+	legacyStaleAfter = 15 * time.Minute
+	legacyGrace      = 15 * time.Minute
+)
+
+// staleCutoff is how old a 'running' claim must be before recoverStuck
+// hands the row back.
+func (s *Scheduler) staleCutoff() time.Duration {
+	if !s.startedAt.IsZero() && s.clock().Sub(s.startedAt) < legacyGrace {
+		return max(legacyStaleAfter, models.JobStaleAfter)
+	}
+	return models.JobStaleAfter
+}
+
+func (s *Scheduler) clock() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
 }
 
 // registryReconcileInterval is how often the code registry is re-converged
@@ -100,7 +142,13 @@ func (s *Scheduler) recoverStuck(ctx context.Context) {
 // a pass is idempotent, so repeating it costs a handful of queries.
 const registryReconcileInterval = 15 * time.Minute
 
-// runRegistryReconcileLoop re-converges the registry on a ticker.
+// recoverInterval is how often abandoned 'running' jobs are handed back.
+// One cheap UPDATE; with models.JobStaleAfter it bounds how long work
+// orphaned by a restart waits to be picked up again.
+const recoverInterval = time.Minute
+
+// runRegistryReconcileLoop re-converges the registry on a ticker, and on
+// a faster one hands back jobs a dead process left running.
 //
 // This is deliberately a plain ticker rather than a jobs row: a per-tenant
 // row can only exist for a tenant the reconciler has already visited, so a
@@ -112,12 +160,16 @@ const registryReconcileInterval = 15 * time.Minute
 func (s *Scheduler) runRegistryReconcileLoop(ctx context.Context) {
 	ticker := time.NewTicker(registryReconcileInterval)
 	defer ticker.Stop()
+	recoverTicker := time.NewTicker(recoverInterval)
+	defer recoverTicker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
 			s.reconcileRegistry(ctx)
+		case <-recoverTicker.C:
+			s.recoverStuck(ctx)
 		}
 	}
 }
@@ -143,7 +195,7 @@ func (s *Scheduler) ProcessDueTasksForTest(ctx context.Context) {
 // Not part of the package's external API — do not call from non-test code.
 func (s *Scheduler) ProcessDueTasksForTenantForTest(ctx context.Context, tenantID uuid.UUID) {
 	for _, lane := range s.lanes {
-		lane.claimAndDispatch(ctx, &tenantID)
+		lane.claimAndDispatch(ctx, []uuid.UUID{tenantID})
 	}
 	for _, lane := range s.lanes {
 		lane.drain()

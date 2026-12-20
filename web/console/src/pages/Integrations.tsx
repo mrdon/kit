@@ -8,6 +8,7 @@ export default function Integrations() {
   const [catalog, setCatalog] = useState<IntegrationType[] | null>(null);
   const [cards, setCards] = useState<Integration[]>([]);
   const [err, setErr] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const load = () => {
@@ -41,9 +42,11 @@ export default function Integrations() {
   const remove = async (t: IntegrationType) => {
     if (!window.confirm(`Disconnect ${t.display_name}?`)) return;
     setErr(null);
+    setNotice(null);
     setBusy(true);
     try {
-      await api.integrationDelete(t.integration_id);
+      const res = await api.integrationDelete(t.integration_id);
+      if (res?.message) setNotice(res.message);
       load();
     } catch (e) {
       setErr((e as Error).message);
@@ -68,6 +71,7 @@ export default function Integrations() {
       </div>
 
       {err && <p className="banner banner-error">{err}</p>}
+      {notice && <p className="banner banner-ok">{notice}</p>}
       {!catalog && !err && <p className="muted">Loading…</p>}
 
       <section className="card-list">

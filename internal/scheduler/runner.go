@@ -17,6 +17,7 @@ import (
 	"log/slog"
 	"sync"
 
+	"github.com/mrdon/kit/internal/llmkeys"
 	"github.com/mrdon/kit/internal/models"
 )
 
@@ -81,7 +82,11 @@ func RunJobNow(ctx context.Context, job *models.Job) error {
 	if r == nil {
 		return fmt.Errorf("no runner registered for job type %q", job.JobType)
 	}
-	return r.Run(ctx, job)
+	// A manual run claims nothing, whatever claim the loaded row carries:
+	// its bookkeeping must not be taken for the claim holder's.
+	manual := *job
+	manual.ClaimToken = nil
+	return r.Run(llmkeys.StampTenant(ctx, job.TenantID), &manual)
 }
 
 // dispatchTask resolves the runner and invokes Run. Returns an error only
@@ -97,6 +102,9 @@ func (s *Scheduler) dispatchTask(ctx context.Context, job *models.Job) {
 		s.returnClaimedTaskToActive(ctx, *job)
 		return
 	}
+	// A job is one tenant's work, whichever runner takes it: any model
+	// call it makes goes out on that tenant's Anthropic key if it has one.
+	ctx = llmkeys.Stamp(ctx, s.pool, s.enc, job.TenantID)
 	if err := r.Run(ctx, job); err != nil {
 		slog.Error("job runner failed", "job_id", job.ID, "job_type", job.JobType, "error", err)
 	}
@@ -105,13 +113,12 @@ func (s *Scheduler) dispatchTask(ctx context.Context, job *models.Job) {
 // returnClaimedTaskToActive un-claims a job (status=running → active)
 // without advancing next_run_at. Used when dispatch can't find a runner —
 // we want the job re-tried on the next tick once the runner is wired,
-// not wedged in 'running' until RecoverStuckTasks's 15-minute sweep.
+// not wedged in 'running' until the stuck-row sweep finds it
+// (models.JobStaleAfter).
 func (s *Scheduler) returnClaimedTaskToActive(ctx context.Context, job models.Job) {
-	_, err := s.pool.Exec(ctx, `
-		UPDATE jobs SET status = $3
-		WHERE tenant_id = $1 AND id = $2
-	`, job.TenantID, job.ID, models.JobStatusActive)
-	if err != nil {
+	ctx, cancel := releaseCtx(ctx)
+	defer cancel()
+	if err := models.UnclaimJob(ctx, s.pool, job.TenantID, job.ID, job.ClaimToken); err != nil {
 		slog.Error("returning unclaimed job to active", "job_id", job.ID, "error", err)
 	}
 }

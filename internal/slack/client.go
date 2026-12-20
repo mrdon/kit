@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -18,26 +19,55 @@ type CapturedMessage struct {
 	Channel  string `json:"channel"`
 	ThreadTS string `json:"thread_ts,omitempty"`
 	Text     string `json:"text"`
+	// Username and IconEmoji are the persona the message was posted
+	// under, if any (see WithPersona).
+	Username  string `json:"username,omitempty"`
+	IconEmoji string `json:"icon_emoji,omitempty"`
 }
+
+// defaultAPIBase is where the Slack Web API lives.
+const defaultAPIBase = "https://slack.com/api"
 
 // Client wraps the Slack Web API for posting messages and managing reactions.
 type Client struct {
 	token      string
+	apiBase    string
 	httpClient *http.Client
 	dryRun     bool
 	Captured   []CapturedMessage
+	// Reactions records the reactions a dry-run client was asked to add
+	// or remove, in order.
+	Reactions []CapturedReaction
+
+	// persona and root are set on the copy WithPersona returns; see
+	// persona.go.
+	persona *persona
+	root    *Client
+	// mu guards Captured and Reactions on the root client, which several
+	// persona copies may write to at once.
+	mu sync.Mutex
 }
 
 // NewClient creates a new Slack API client with the given bot token.
 func NewClient(botToken string) *Client {
 	return &Client{
 		token:      botToken,
+		apiBase:    defaultAPIBase,
 		httpClient: &http.Client{Timeout: 10 * time.Second},
 	}
 }
 
-// NewDryRunClient creates a client that captures messages instead of sending them.
-// Read-only API calls (GetUserInfo, OpenConversation, etc.) still hit Slack.
+// NewClientAt is NewClient against another base URL: a local stand-in for
+// the Slack Web API in tests.
+func NewClientAt(botToken, apiBase string) *Client {
+	c := NewClient(botToken)
+	c.apiBase = strings.TrimRight(apiBase, "/")
+	return c
+}
+
+// NewDryRunClient creates a client that captures messages and reactions
+// instead of sending them. Read-only API calls (GetUserInfo,
+// OpenConversation, etc.) still hit Slack.
 func NewDryRunClient(botToken string) *Client {
 	c := NewClient(botToken)
 	c.dryRun = true
@@ -53,7 +83,7 @@ func NewDryRunClient(botToken string) *Client {
 // never see). Slack docs: https://api.slack.com/methods/chat.postEphemeral
 func (c *Client) PostEphemeral(ctx context.Context, channel, userID, threadTS, text string) error {
 	if c.dryRun {
-		c.Captured = append(c.Captured, CapturedMessage{Channel: channel, ThreadTS: threadTS, Text: text})
+		c.capture(CapturedMessage{Channel: channel, ThreadTS: threadTS, Text: text})
 		return nil
 	}
 	payload := map[string]string{
@@ -70,23 +100,18 @@ func (c *Client) PostEphemeral(ctx context.Context, channel, userID, threadTS, t
 
 // PostMessage sends a message to a Slack channel, optionally in a thread.
 func (c *Client) PostMessage(ctx context.Context, channel, threadTS, text string) error {
-	if c.dryRun {
-		c.Captured = append(c.Captured, CapturedMessage{Channel: channel, ThreadTS: threadTS, Text: text})
-		return nil
-	}
-	payload := map[string]string{
-		"channel":   channel,
-		"thread_ts": threadTS,
-		"text":      text,
-	}
-	_, err := c.apiCall(ctx, "chat.postMessage", payload)
+	_, err := c.PostMessageReturningTS(ctx, channel, threadTS, text)
 	return err
 }
 
 // PostMessageReturningTS sends a message and returns its timestamp (for later update/delete).
 func (c *Client) PostMessageReturningTS(ctx context.Context, channel, threadTS, text string) (string, error) {
 	if c.dryRun {
-		c.Captured = append(c.Captured, CapturedMessage{Channel: channel, ThreadTS: threadTS, Text: text})
+		msg := CapturedMessage{Channel: channel, ThreadTS: threadTS, Text: text}
+		if c.persona != nil {
+			msg.Username, msg.IconEmoji = c.persona.username, c.persona.iconEmoji
+		}
+		c.capture(msg)
 		return "dry-run-ts", nil
 	}
 	payload := map[string]string{
@@ -94,7 +119,7 @@ func (c *Client) PostMessageReturningTS(ctx context.Context, channel, threadTS, 
 		"thread_ts": threadTS,
 		"text":      text,
 	}
-	resp, err := c.apiCall(ctx, "chat.postMessage", payload)
+	resp, err := c.postAsPersona(ctx, payload)
 	if err != nil {
 		return "", err
 	}
@@ -129,26 +154,16 @@ func (c *Client) DeleteMessage(ctx context.Context, channel, messageTS string) e
 	return err
 }
 
-// AddReaction adds an emoji reaction to a message.
+// AddReaction adds an emoji reaction to a message. Adding one that is
+// already there is not an error.
 func (c *Client) AddReaction(ctx context.Context, channel, timestamp, emoji string) error {
-	payload := map[string]string{
-		"channel":   channel,
-		"timestamp": timestamp,
-		"name":      emoji,
-	}
-	_, err := c.apiCall(ctx, "reactions.add", payload)
-	return err
+	return c.react(ctx, "reactions.add", "already_reacted", channel, timestamp, emoji)
 }
 
-// RemoveReaction removes an emoji reaction from a message.
+// RemoveReaction removes an emoji reaction from a message. Removing one
+// that isn't there is not an error.
 func (c *Client) RemoveReaction(ctx context.Context, channel, timestamp, emoji string) error {
-	payload := map[string]string{
-		"channel":   channel,
-		"timestamp": timestamp,
-		"name":      emoji,
-	}
-	_, err := c.apiCall(ctx, "reactions.remove", payload)
-	return err
+	return c.react(ctx, "reactions.remove", "no_reaction", channel, timestamp, emoji)
 }
 
 // OpenConversation opens a DM channel with a user. Returns the channel ID.
@@ -175,6 +190,18 @@ type UserInfo struct {
 	SlackUserID string
 	DisplayName string
 	Timezone    string
+	// Guest is true for a single- or multi-channel guest; External for
+	// someone from another workspace seen through Slack Connect; Bot for
+	// a bot user. None of them is a full member of this workspace.
+	Guest    bool
+	External bool
+	Bot      bool
+}
+
+// FullMember reports whether the user is a regular member of the
+// workspace: not a guest, not external, not a bot.
+func (u *UserInfo) FullMember() bool {
+	return u != nil && !u.Guest && !u.External && !u.Bot
 }
 
 // GetUserInfo fetches a single user's display name and timezone from Slack.
@@ -236,6 +263,11 @@ func parseUserInfo(user map[string]any) *UserInfo {
 	info := &UserInfo{}
 	info.SlackUserID, _ = user["id"].(string)
 	info.Timezone, _ = user["tz"].(string)
+	restricted, _ := user["is_restricted"].(bool)
+	ultra, _ := user["is_ultra_restricted"].(bool)
+	info.Guest = restricted || ultra
+	info.External, _ = user["is_stranger"].(bool)
+	info.Bot, _ = user["is_bot"].(bool)
 	if profile, ok := user["profile"].(map[string]any); ok {
 		info.DisplayName, _ = profile["display_name"].(string)
 		if info.DisplayName == "" {
@@ -442,7 +474,7 @@ func (c *Client) apiFormCall(ctx context.Context, method string, params map[stri
 		form.Set(k, v)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://slack.com/api/"+method, strings.NewReader(form.Encode()))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.apiBase+"/"+method, strings.NewReader(form.Encode()))
 	if err != nil {
 		return nil, fmt.Errorf("creating request: %w", err)
 	}
@@ -462,7 +494,7 @@ func (c *Client) apiFormCall(ctx context.Context, method string, params map[stri
 
 	if ok, _ := result["ok"].(bool); !ok {
 		errMsg, _ := result["error"].(string)
-		return nil, fmt.Errorf("slack api %s: %s", method, errMsg)
+		return nil, &APIError{Method: method, Code: errMsg}
 	}
 
 	return result, nil
@@ -474,7 +506,7 @@ func (c *Client) apiCall(ctx context.Context, method string, payload any) (map[s
 		return nil, fmt.Errorf("marshaling payload: %w", err)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://slack.com/api/"+method, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.apiBase+"/"+method, bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("creating request: %w", err)
 	}
@@ -494,7 +526,7 @@ func (c *Client) apiCall(ctx context.Context, method string, payload any) (map[s
 
 	if ok, _ := result["ok"].(bool); !ok {
 		errMsg, _ := result["error"].(string)
-		return nil, fmt.Errorf("slack api %s: %s", method, errMsg)
+		return nil, &APIError{Method: method, Code: errMsg}
 	}
 
 	return result, nil

@@ -104,10 +104,38 @@ func CatalogFor(ctx context.Context, caller *services.Caller) ([]TypeStatus, err
 
 // DeleteIntegrationForCaller removes an integration the caller is allowed to
 // delete (their own, or any in-tenant row for admins). Wraps
-// models.DeleteIntegration's ownership check.
+// models.DeleteIntegration's ownership check. For a type whose removal
+// needs approval it deletes nothing and returns a *DeleteQueuedError.
 func DeleteIntegrationForCaller(ctx context.Context, caller *services.Caller, id uuid.UUID) error {
 	if instance == nil || instance.pool == nil {
 		return errors.New("integrations app not initialized")
 	}
-	return models.DeleteIntegration(ctx, instance.pool, caller.TenantID, id, caller.UserID, caller.IsAdmin)
+	// Loaded first only to find the type's hooks; the delete does its own
+	// ownership check.
+	integ, err := models.GetIntegrationByID(ctx, instance.pool, caller.TenantID, id)
+	if err != nil {
+		return err
+	}
+	var spec TypeSpec
+	if integ != nil {
+		spec, _ = LookupTypeSpec(integ.Provider, integ.AuthType)
+	}
+	if spec.RequestDelete != nil {
+		// Removing this type needs approval: ask for it instead.
+		if !caller.IsAdmin {
+			return models.ErrIntegrationForbidden
+		}
+		msg, err := spec.RequestDelete(ctx, caller)
+		if err != nil {
+			return err
+		}
+		return &DeleteQueuedError{Message: msg}
+	}
+	if err := models.DeleteIntegration(ctx, instance.pool, caller.TenantID, id, caller.UserID, caller.IsAdmin); err != nil {
+		return err
+	}
+	if spec.OnChange != nil {
+		spec.OnChange(caller.TenantID)
+	}
+	return nil
 }

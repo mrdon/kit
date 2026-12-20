@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/mrdon/kit/internal/apps/agents/agenthooks"
 	"github.com/mrdon/kit/internal/apps/cards"
 	"github.com/mrdon/kit/internal/apps/task"
 	"github.com/mrdon/kit/internal/models"
@@ -34,10 +35,20 @@ func detached(ctx context.Context) (context.Context, context.CancelFunc) {
 }
 
 // endWithNote ends a live run, leaves a comment on its task saying what
-// happened and blocks the task, then queues any follow-up. It reports
-// false, and writes nothing, when something else had already ended the
-// run.
+// happened and blocks the task, then queues any follow-up and brings the
+// Slack status reactions into line. It reports false, and writes nothing,
+// when something else had already ended the run.
 func (s *AgentService) endWithNote(ctx context.Context, r *Run, status, summary, errText, note, reason string) (bool, error) {
+	ended, err := s.endWithNoteQuiet(ctx, r, status, summary, errText, note, reason)
+	if ended && r.TaskID != nil {
+		s.reflectOutcome(ctx, r.TenantID, *r.TaskID)
+	}
+	return ended, err
+}
+
+// endWithNoteQuiet is endWithNote without the Slack reactions, for the
+// runner, which reflects the outcome itself once the stretch is over.
+func (s *AgentService) endWithNoteQuiet(ctx context.Context, r *Run, status, summary, errText, note, reason string) (bool, error) {
 	ended, err := endRun(ctx, s.pool, r.TenantID, r.ID, status, summary, errText)
 	if err != nil || !ended {
 		return false, err
@@ -89,8 +100,11 @@ func (s *AgentService) followUp(ctx context.Context, r *Run) {
 // that old was cut off: Kit was killed mid-run and nothing came back for
 // it. Without this it would hold its task's live slot forever and swallow
 // every later wake.
-func (s *AgentService) FailStuckRuns(ctx context.Context, tenantID uuid.UUID, claimedBefore time.Time) (int, error) {
-	runs, err := stuckRuns(ctx, s.pool, tenantID, claimedBefore)
+//
+// olderThan is measured on the database's clock, which is the one that
+// stamped the claim: this process's clock can disagree with it.
+func (s *AgentService) FailStuckRuns(ctx context.Context, tenantID uuid.UUID, olderThan time.Duration) (int, error) {
+	runs, err := stuckRuns(ctx, s.pool, tenantID, olderThan)
 	if err != nil {
 		return 0, err
 	}
@@ -108,7 +122,7 @@ func (s *AgentService) FailStuckRuns(ctx context.Context, tenantID uuid.UUID, cl
 		}
 		failed++
 		if r.JobID != nil {
-			if err := models.ReleaseAgentTaskJob(ctx, s.pool, tenantID, *r.JobID, &why); err != nil {
+			if _, err := models.ReleaseAgentTaskJob(ctx, s.pool, tenantID, *r.JobID, nil, &why); err != nil {
 				slog.Error("releasing stuck run's job", "run_id", r.ID, "error", err)
 			}
 		}
@@ -187,8 +201,7 @@ func (s *AgentService) refreshLivePolicies(ctx context.Context, a *Agent) error 
 		if err := json.Unmarshal(job.Config, &cfg); err != nil {
 			return fmt.Errorf("parsing run config: %w", err)
 		}
-		hasThread := cfg.OriginChannel != "" && cfg.OriginThread != ""
-		config, err := models.SetConfigPolicy(job.Config, compilePolicy(granted, hasThread))
+		config, err := models.SetConfigPolicy(job.Config, cfg.policy(granted))
 		if err != nil {
 			return fmt.Errorf("encoding run policy: %w", err)
 		}
@@ -219,4 +232,10 @@ func (s *AgentService) onCardAnswered(ctx context.Context, c *services.Caller, a
 	if err := task.Service().AddCommentAnswering(ctx, c, *run.TaskID, text); err != nil {
 		slog.Error("agent card answered: commenting", "task_id", *run.TaskID, "error", err)
 	}
+	// The app whose code opened this task, if one did, acts on the answer
+	// itself: a decision the agent drafted never carries an internal tool.
+	agenthooks.DraftAnswered(ctx, agenthooks.DraftAnswer{
+		TenantID: c.TenantID, TaskID: *run.TaskID,
+		OptionID: a.OptionID, OptionLabel: a.OptionLabel, AnsweredBy: c.UserID,
+	})
 }

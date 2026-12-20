@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/mrdon/kit/internal/anthropic"
+	"github.com/mrdon/kit/internal/llmkeys"
 	"github.com/mrdon/kit/internal/models"
 	"github.com/mrdon/kit/internal/services"
 	"github.com/mrdon/kit/internal/tools"
@@ -195,6 +196,7 @@ func (a *Agent) buildExecContext(ctx context.Context, in RunInput) *tools.ExecCo
 		Session:     in.Session,
 		Channel:     in.Channel,
 		ThreadTS:    in.ThreadTS,
+		MessageTS:   in.MessageTS,
 		Svc:         a.svc,
 		LLM:         a.llm,
 		Responder:   in.Responder,
@@ -219,6 +221,7 @@ func (a *Agent) buildExecContext(ctx context.Context, in RunInput) *tools.ExecCo
 	}
 	ec.GateRoleScopes = in.Job.GateRoleScopes
 	ec.GateResumeOnSkip = in.Job.GateResumeOnSkip
+	ec.SubjectUserID = in.Job.SubjectUserID
 	return ec
 }
 
@@ -235,23 +238,30 @@ func (a *Agent) buildInitialMessages(ctx context.Context, in RunInput) []anthrop
 }
 
 func (a *Agent) buildSystemPrompt(ctx context.Context, in RunInput) []anthropic.SystemBlock {
-	var systemText string
+	var p SystemPrompt
 	switch {
 	case in.WidgetMode:
-		systemText = BuildWidgetSystemPrompt(ctx, a.pool, in.Tenant)
+		p = buildWidgetSystemPrompt(ctx, a.pool, in.Tenant, in.UserText)
 	case in.Device != nil:
-		systemText = BuildDeviceSystemPrompt(ctx, a.pool, in.Tenant, in.Device)
+		p = buildDeviceSystemPrompt(ctx, a.pool, in.Tenant, in.Device, in.UserText)
 	default:
-		systemText = BuildSystemPrompt(ctx, a.pool, a.baseURL, in.Tenant, in.User, in.Job)
+		p = buildSystemPrompt(ctx, a.pool, a.baseURL, in.Tenant, in.User, in.Job, in.UserText, hasMemoryTools(in))
 	}
 	if in.SystemSuffix != "" {
-		systemText += "\n\n" + in.SystemSuffix
+		p.Stable += "\n\n" + in.SystemSuffix
 	}
-	return []anthropic.SystemBlock{{
+	blocks := []anthropic.SystemBlock{{
 		Type:         "text",
-		Text:         systemText,
+		Text:         p.Stable,
 		CacheControl: anthropic.Ephemeral(),
 	}}
+	if p.Facts != "" {
+		// After the cache breakpoint on purpose: these are picked for
+		// this message, and must not be part of what the next message
+		// has to match to reuse the cache.
+		blocks = append(blocks, anthropic.SystemBlock{Type: "text", Text: p.Facts})
+	}
+	return blocks
 }
 
 // buildToolDefs assembles the per-request tool list: registry tools
@@ -337,17 +347,31 @@ func (a *Agent) handleEndTurn(ctx context.Context, ec *tools.ExecContext, in Run
 }
 
 // skipReason says why a tool call in a batch must not run, or "" when it
-// should: an earlier call halted the turn at a gate, or a TerminalOnly
+// should: an earlier call halted the turn at a gate; a TerminalOnly
 // run already ended on an earlier call (an agent's finish_task_run) and
-// nothing after that may act under it.
-func skipReason(halted, terminal bool, in RunInput) string {
+// nothing after that may act under it; or the call is the one that ends a
+// TerminalOnly run and an earlier call in the batch failed. The model
+// wrote its closing summary before it saw that failure, so ending the run
+// on it would record something that did not happen (a card that was never
+// created): it gets the error and another turn instead.
+func skipReason(b batchState, name string, in RunInput) string {
 	switch {
-	case halted:
+	case b.halted:
 		return "skipped — prior tool halted this turn"
-	case terminal && len(in.TerminalOnly) > 0:
+	case b.terminal && len(in.TerminalOnly) > 0:
 		return "skipped — the run had already finished"
+	case b.failed != "" && slices.Contains(in.TerminalOnly, name):
+		return fmt.Sprintf("not run: %s failed above; fix it, then call %s in its own turn", b.failed, name)
 	}
 	return ""
+}
+
+// batchState is what the calls already made in one assistant turn mean
+// for the ones after them.
+type batchState struct {
+	terminal, halted bool
+	// failed names the first tool in the batch that returned an error.
+	failed string
 }
 
 // executeTools runs each tool_use block in resp.Content, collects tool_result
@@ -364,11 +388,12 @@ func skipReason(halted, terminal bool, in RunInput) string {
 func (a *Agent) executeTools(st *runState, resp *anthropic.Response, in RunInput) (results []anthropic.Content, terminal, halted bool) {
 	ec, registry, status := st.ec, st.registry, st.status
 	sessionID := ec.Session.ID
+	var failed string
 
 	for _, toolUse := range resp.ToolUses() {
 		inputJSON, _ := json.Marshal(toolUse.Input)
 
-		if why := skipReason(halted, terminal, in); why != "" {
+		if why := skipReason(batchState{terminal: terminal, halted: halted, failed: failed}, toolUse.Name, in); why != "" {
 			// Emit a synthetic tool_result so the API accepts the
 			// message pairing, but don't invoke the tool.
 			results = append(results, anthropic.Content{Type: "tool_result", ToolUseID: toolUse.ID, Content: why})
@@ -389,6 +414,9 @@ func (a *Agent) executeTools(st *runState, resp *anthropic.Response, in RunInput
 		if err != nil {
 			slog.Error("tool execution failed", "tool", toolUse.Name, "error", err, "session_id", sessionID)
 			result = "Error: " + err.Error()
+			if failed == "" {
+				failed = toolUse.Name
+			}
 		} else {
 			slog.Info("tool result", "tool", toolUse.Name, "result", result, "halted", res.Halted, "session_id", sessionID)
 		}
@@ -434,16 +462,25 @@ func (a *Agent) sendFallback(ctx context.Context, ec *tools.ExecContext, in RunI
 	_ = in.Slack.PostMessage(ctx, in.Channel, in.ThreadTS, fallback)
 }
 
-// sendRateLimitNotice replies with a friendly "start a new thread"
-// message when we get a 429 from the Claude API. The common cause is a
-// long-running thread whose session history has pushed the per-minute
-// input-token budget over the limit — retrying in-thread won't help
-// because every subsequent call replays the same bloated history.
-func (a *Agent) sendRateLimitNotice(ctx context.Context, ec *tools.ExecContext, in RunInput) {
-	notice := "The conversation is getting too long for me to keep up. Please start a new thread (or DM) to continue — I'll have a fresh slate there."
-	if ec.Responder != nil {
+// sendKeyRejectedNotice tells the person who wrote that Kit can't answer
+// because Anthropic rejected the workspace's own API key. It is a fixed
+// message: no model call can be made to write one. Without it the person
+// gets silence, and an admin trying to fix the key by asking Kit gets
+// nowhere, so it says where the fix is.
+func (a *Agent) sendKeyRejectedNotice(ctx context.Context, ec *tools.ExecContext, in RunInput, rejected *anthropic.KeyRejectedError) {
+	notice := fmt.Sprintf("I can't answer right now: Anthropic rejected this workspace's own API key (ending %s). "+
+		"An admin can replace or remove it on the Integrations page in Kit's web console", rejected.Key.Suffix)
+	if u := llmkeys.IntegrationsURL(a.baseURL, in.Tenant.Slug); u != "" {
+		notice += ": " + u
+	} else {
+		notice += "."
+	}
+	notice += " I can't help with that in chat until the key works."
+	if ec != nil && ec.Responder != nil {
 		_ = ec.Responder.Send(ctx, notice)
 		return
 	}
-	_ = in.Slack.PostMessage(ctx, in.Channel, in.ThreadTS, notice)
+	if in.Slack != nil {
+		_ = in.Slack.PostMessage(ctx, in.Channel, in.ThreadTS, notice)
+	}
 }

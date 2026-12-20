@@ -78,19 +78,22 @@ func handleCreateDecision(svc *CardService) tools.HandlerFunc {
 			originSessionID = &sid
 		}
 		caller := ec.Caller()
+		var userScopes []uuid.UUID
 		if caller.AgentUser {
-			scopes, err := agentCardInput(ec, inp.Options)
+			fixedDraftOptions(ec, &inp)
+			roles, users, err := agentCardInput(ec, inp.Options)
 			if err != nil {
 				return "", err
 			}
 			// No session: only a gate card resumes an agent's run. The
 			// answer to this one comes back as a comment on the task.
-			inp.RoleScopes, originSessionID = scopes, nil
+			inp.RoleScopes, userScopes, originSessionID = roles, users, nil
 		}
 		card, err := svc.CreateDecision(ec.Ctx, caller, CardCreateInput{
 			Title:      inp.Title,
 			Body:       inp.Context,
 			RoleScopes: inp.RoleScopes,
+			UserScopes: userScopes,
 			ExpiresAt:  ttlExpiry(inp.TTLDays),
 			Decision: &DecisionCreateInput{
 				Priority:            DecisionPriority(inp.Priority),
@@ -122,17 +125,19 @@ func handleCreateBriefing(svc *CardService) tools.HandlerFunc {
 			return "", fmt.Errorf("parsing input: %w", err)
 		}
 		caller := ec.Caller()
+		var userScopes []uuid.UUID
 		if caller.AgentUser {
-			scopes, err := agentCardInput(ec, nil)
+			roles, users, err := agentCardInput(ec, nil)
 			if err != nil {
 				return "", err
 			}
-			inp.RoleScopes = scopes
+			inp.RoleScopes, userScopes = roles, users
 		}
 		card, err := svc.CreateBriefing(ec.Ctx, caller, CardCreateInput{
 			Title:      inp.Title,
 			Body:       inp.Body,
 			RoleScopes: inp.RoleScopes,
+			UserScopes: userScopes,
 			ExpiresAt:  ttlExpiry(inp.TTLDays),
 			Briefing:   &BriefingCreateInput{Severity: BriefingSeverity(inp.Severity)},
 		})

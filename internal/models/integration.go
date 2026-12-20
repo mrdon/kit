@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -28,6 +29,24 @@ var ErrPendingNotPending = errors.New("pending integration not in 'pending' stat
 // ErrIntegrationForbidden is returned when a non-admin caller tries to
 // delete an integration they don't own.
 var ErrIntegrationForbidden = errors.New("not allowed to modify this integration")
+
+// integrationDeleteGuards holds, per provider, a check DeleteIntegration
+// runs before it removes a row of that provider.
+var integrationDeleteGuards sync.Map // provider -> IntegrationDeleteGuard
+
+// IntegrationDeleteGuard decides whether a tenant's integration row of
+// some provider may be deleted on this context.
+type IntegrationDeleteGuard func(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID) error
+
+// GuardIntegrationDelete makes every delete of a provider's integration
+// rows pass guard first; a non-nil error from it is returned and nothing
+// is deleted. This is how a delete that needs human approval stays
+// guarded whoever calls DeleteIntegration: the guard checks that ctx
+// carries the approval of a real card for this tenant (see
+// internal/llmkeys, and .claude/skills/gated-tools-guide.md).
+func GuardIntegrationDelete(provider string, guard IntegrationDeleteGuard) {
+	integrationDeleteGuards.Store(provider, guard)
+}
 
 // PendingIntegration is an in-flight integration config awaiting a secret
 // submission via the signed-URL web form.
@@ -384,10 +403,11 @@ func DeleteIntegration(
 	// Load the row first so we can distinguish "not found" from "forbidden"
 	// without handing the caller oracle information.
 	var ownerUserID *uuid.UUID
+	var provider string
 	err := pool.QueryRow(ctx, `
-		SELECT user_id FROM integrations WHERE tenant_id = $1 AND id = $2`,
+		SELECT user_id, provider FROM integrations WHERE tenant_id = $1 AND id = $2`,
 		tenantID, id,
-	).Scan(&ownerUserID)
+	).Scan(&ownerUserID, &provider)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf("integration not found: %w", pgx.ErrNoRows)
 	}
@@ -398,6 +418,11 @@ func DeleteIntegration(
 	if !isAdmin {
 		if ownerUserID == nil || *ownerUserID != callerUserID {
 			return ErrIntegrationForbidden
+		}
+	}
+	if guard, ok := integrationDeleteGuards.Load(provider); ok {
+		if err := guard.(IntegrationDeleteGuard)(ctx, pool, tenantID); err != nil {
+			return err
 		}
 	}
 

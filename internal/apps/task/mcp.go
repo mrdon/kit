@@ -2,6 +2,7 @@ package task
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -42,6 +43,10 @@ func taskMCPHandler(name string, svc *TaskService) mcpserver.ToolHandlerFunc {
 		return mcpCompleteTask(svc)
 	case "snooze_task":
 		return mcpSnoozeTask(svc)
+	case toolFindSimilarTasks:
+		return mcpFindSimilarTasks(svc)
+	case toolCancelTask:
+		return mcpCancelTask(svc)
 	default:
 		return nil
 	}
@@ -76,7 +81,15 @@ func mcpCreateTask(svc *TaskService) mcpserver.ToolHandlerFunc {
 			in.DueDate = d
 		}
 
+		sourceUID := req.GetInt("source_email_uid", 0)
+		if sourceUID > 0 {
+			in.DedupKey = emailDedupKey(caller.UserID, uint32(sourceUID))
+		}
+
 		t, err := svc.Create(ctx, caller, in)
+		if errors.Is(err, ErrDuplicateTask) {
+			return mcp.NewToolResultText(fmt.Sprintf("Skipped — a task already exists for this email (uid %d): [%s] %s (status: %s). Not creating a duplicate.", sourceUID, t.ID, t.Title, t.Status)), nil
+		}
 		if err != nil {
 			if msg, _, ok := mapTaskError(err, caller, in.RoleName); ok {
 				return mcp.NewToolResultError(msg), nil

@@ -17,12 +17,16 @@ import (
 	kitslack "github.com/mrdon/kit/internal/slack"
 )
 
-// wireScripts points library scripts at the sandbox runners: inside an
-// agent run a script executes in that run's sandbox, otherwise in a
-// session of its own. Scheduled ones are script jobs in the function
-// lane, with no model call. Nothing here runs a script on this machine;
-// with no runner online a run fails and is recorded as failed.
-func wireScripts(pool *pgxpool.Pool, svc *services.Services, sched *scheduler.Scheduler, enc *crypto.Encryptor) {
+// wireSandbox points agent runs and library scripts at the sandbox
+// runners. An agent's workspace tools open their sandbox on the tenant's
+// own runners, never on this machine: with no runner online the call
+// fails and the task is blocked. Inside an agent run a script executes
+// in that run's sandbox, otherwise in a session of its own. Scheduled
+// ones are script jobs in the function lane, with no model call. Nothing
+// here runs a script on this machine; with no runner online a run fails
+// and is recorded as failed.
+func wireSandbox(pool *pgxpool.Pool, svc *services.Services, sched *scheduler.Scheduler, enc *crypto.Encryptor) {
+	agents.SetSandbox(sandbox.Default())
 	services.SetScriptSandbox(agents.ScriptSandbox(sandbox.Default()))
 	services.SetScriptRunHost(agents.ScriptRunHost())
 	scriptjobs.Register(scriptjobs.Deps{

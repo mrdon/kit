@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/google/uuid"
 
@@ -41,7 +42,11 @@ func (s *CardService) enforceScopeAccess(c *services.Caller, roleScopes []string
 		}
 	}
 	for _, uid := range userScopes {
-		if uid != c.UserID {
+		// An agent's run about one person may address that person: the
+		// subject is set by the code that started the run, never by the
+		// model, so this is not a way to reach anyone else.
+		aboutThem := c.AgentUser && c.SubjectUserID != nil && uid == *c.SubjectUserID
+		if uid != c.UserID && !aboutThem {
 			return services.ErrForbidden
 		}
 	}
@@ -79,8 +84,46 @@ func validateOptions(opts []DecisionOption, recommended string) error {
 	}
 	if recommended != "" {
 		if _, ok := seen[recommended]; !ok {
-			return fmt.Errorf("recommended_option_id %q is not in options", recommended)
+			ids := make([]string, 0, len(opts))
+			for _, o := range opts {
+				ids = append(ids, o.OptionID)
+			}
+			return fmt.Errorf("recommended_option_id %q is not in options; the option ids are: %s",
+				recommended, strings.Join(ids, ", "))
 		}
 	}
 	return nil
+}
+
+// cleanOptionID strips what a model sometimes wraps an id in: the value
+// arrives as "\"use\"" (literal quotes inside the string) often enough
+// that refusing it loses the card.
+func cleanOptionID(id string) string {
+	return strings.Trim(id, " \t\r\n\"'`")
+}
+
+// normalizePriority reads a card priority the way a caller may write it.
+// Tasks use blocker/high/normal and cards low/medium/high, so "normal"
+// (copied from the task a card is about) means medium.
+func normalizePriority(p DecisionPriority) DecisionPriority {
+	v := DecisionPriority(strings.ToLower(strings.TrimSpace(string(p))))
+	if v == "normal" {
+		return DecisionPriorityMedium
+	}
+	return v
+}
+
+// normalizeDecisionUpdates applies the same reading to an update.
+func normalizeDecisionUpdates(d *DecisionUpdates) {
+	if d == nil {
+		return
+	}
+	if d.Priority != nil {
+		p := normalizePriority(*d.Priority)
+		d.Priority = &p
+	}
+	if d.RecommendedOptionID != nil {
+		id := cleanOptionID(*d.RecommendedOptionID)
+		d.RecommendedOptionID = &id
+	}
 }

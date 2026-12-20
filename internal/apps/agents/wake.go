@@ -27,13 +27,20 @@ import (
 // agent is what makes it work, so it is checked before the task is
 // written: the task's role has to be one of the agent's, and whoever is
 // assigning has to be an admin or share a role with it.
-func (s *AgentService) checkAssign(ctx context.Context, c *services.Caller, roleID, assigneeID uuid.UUID) (bool, error) {
+//
+// taskRole is asked for only once the assignee is known to be an agent:
+// giving a task to a person needs nothing from the task's scope.
+func (s *AgentService) checkAssign(ctx context.Context, c *services.Caller, taskRole func() (uuid.UUID, error), assigneeID uuid.UUID) (bool, error) {
 	a, err := getAgent(ctx, s.pool, c.TenantID, assigneeID)
 	if err != nil {
 		return false, err
 	}
 	if a == nil {
 		return false, nil // a person
+	}
+	roleID, err := taskRole()
+	if err != nil {
+		return true, err
 	}
 	if a.DeletedAt != nil {
 		return true, errors.New("that agent has been deleted; pick another assignee")
@@ -87,6 +94,12 @@ func (s *AgentService) onTaskEvent(ctx context.Context, ev task.AgentWork) {
 		}
 	case task.AgentWorkClosed:
 		err = s.onTaskClosed(ctx, t)
+		// Inside a person's complete/cancel request: Slack waits. An
+		// agent closing its own task is inside its run, which reflects
+		// the outcome when the stretch ends.
+		if !ev.Caller.AgentUser {
+			s.reflectOutcomeDetached(ctx, t.TenantID, t.ID)
+		}
 	}
 	if err != nil {
 		slog.Error("agent wake hook failed", "kind", ev.Kind, "task_id", t.ID, "tenant_id", t.TenantID, "error", err)
@@ -181,6 +194,7 @@ func (s *AgentService) Enqueue(ctx context.Context, agentID uuid.UUID, t *task.T
 	switch {
 	case why != nil:
 		s.noteAndBlock(ctx, t.TenantID, agentID, t.ID, why.note, "Agent run refused: "+why.status)
+		s.reflectOutcomeDetached(ctx, t.TenantID, t.ID)
 	case run != nil && s.kicker != nil:
 		s.kicker.Kick()
 	}
@@ -263,11 +277,58 @@ func (s *AgentService) checkLimits(ctx context.Context, tx pgx.Tx, tenant *model
 }
 
 // runJobConfig is what an agent_task job carries besides its policy.
+// OriginChannel and OriginThread are where the run replies (replyTarget):
+// the thread the task was asked in, or the agent's home channel with no
+// thread yet.
 type runJobConfig struct {
 	RunID         uuid.UUID  `json:"run_id"`
 	TaskID        *uuid.UUID `json:"task_id,omitempty"`
 	OriginChannel string     `json:"origin_channel,omitempty"`
 	OriginThread  string     `json:"origin_thread,omitempty"`
+	// ScheduleID is the schedule a cron run came from (cron.go).
+	ScheduleID *uuid.UUID `json:"schedule_id,omitempty"`
+	// NoExternal drops the agent's tools that leave Kit from this run: it
+	// has nobody to put the approval card in front of (cronPolicy).
+	NoExternal bool `json:"no_external,omitempty"`
+}
+
+// policy compiles the tool policy for a run with this config.
+func (c runJobConfig) policy(granted []string) *models.Policy {
+	if c.NoExternal {
+		granted = withoutExternal(granted)
+	}
+	return compilePolicy(granted, c.canReply())
+}
+
+// Where a run's reply_in_thread posts, as the run prompt is told.
+const (
+	replyToThread  = "thread"
+	replyToChannel = "channel"
+)
+
+// canReply reports whether the run has anywhere in Slack to reply.
+func (c runJobConfig) canReply() bool { return c.OriginChannel != "" }
+
+// replyTarget is where this stretch of the run replies. The thread a run
+// started in its home channel is on the task by the time a later stretch
+// runs; the job's config, written when the run was queued, still has none.
+func (c runJobConfig) replyTarget(t *task.Task) replyTarget {
+	r := replyTarget{Channel: c.OriginChannel, ThreadTS: c.OriginThread}
+	if r.ok() && r.ThreadTS == "" && t != nil && t.OriginSlackChannel == r.Channel {
+		r.ThreadTS = t.OriginSlackThreadTS
+	}
+	return r
+}
+
+// replyTo names the kind of place the run replies, or "" for nowhere.
+func (c runJobConfig) replyTo() string {
+	switch {
+	case !c.canReply():
+		return ""
+	case c.OriginThread != "":
+		return replyToThread
+	}
+	return replyToChannel
 }
 
 // insertRunJob writes the jobs row for a run, with the policy compiled
@@ -278,15 +339,16 @@ func (s *AgentService) insertRunJob(ctx context.Context, tx pgx.Tx, tenant *mode
 	if err != nil {
 		return nil, err
 	}
-	hasThread := t.OriginSlackChannel != "" && t.OriginSlackThreadTS != ""
-	cfg, err := json.Marshal(runJobConfig{
+	reply := replyTargetFor(a, t)
+	runCfg := runJobConfig{
 		RunID: runID, TaskID: &t.ID,
-		OriginChannel: t.OriginSlackChannel, OriginThread: t.OriginSlackThreadTS,
-	})
+		OriginChannel: reply.Channel, OriginThread: reply.ThreadTS,
+	}
+	cfg, err := json.Marshal(runCfg)
 	if err != nil {
 		return nil, fmt.Errorf("encoding run config: %w", err)
 	}
-	cfg, err = models.SetConfigPolicy(cfg, compilePolicy(granted, hasThread))
+	cfg, err = models.SetConfigPolicy(cfg, runCfg.policy(granted))
 	if err != nil {
 		return nil, fmt.Errorf("encoding run policy: %w", err)
 	}
@@ -295,7 +357,7 @@ func (s *AgentService) insertRunJob(ctx context.Context, tx pgx.Tx, tenant *mode
 		tz = "UTC"
 	}
 	return models.CreateAgentTaskJobTx(ctx, tx, tenant.ID, a.UserID,
-		fmt.Sprintf("%s: %s", a.Name, t.Title), tz, t.OriginSlackChannel, cfg)
+		fmt.Sprintf("%s: %s", a.Name, t.Title), tz, reply.Channel, cfg)
 }
 
 // localMidnight is the start of today in the tenant's timezone.

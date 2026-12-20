@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"errors"
 	"os"
+	"strconv"
 	"strings"
 )
 
@@ -45,6 +46,28 @@ type Config struct {
 	// public folder page without a key; Pixabay needs one.
 	GDriveAPIKey  string
 	PixabayAPIKey string
+
+	// The scheduler's agent lane: how many LLM jobs (named-agent runs,
+	// scheduled agent jobs, LLM-bound builtins) run at once across the
+	// deployment, and how many of those one tenant may hold.
+	AgentLaneMax       int
+	AgentLanePerTenant int
+}
+
+// Defaults for the agent lane, used when the env var is unset or not a
+// positive number.
+const (
+	defaultAgentLaneMax       = 6
+	defaultAgentLanePerTenant = 3
+)
+
+// positiveInt reads a positive integer env var, or returns def.
+func positiveInt(name string, def int) int {
+	n, err := strconv.Atoi(strings.TrimSpace(os.Getenv(name)))
+	if err != nil || n < 1 {
+		return def
+	}
+	return n
 }
 
 func Load() (*Config, error) {
@@ -77,6 +100,9 @@ func Load() (*Config, error) {
 		PosterRendererNode:     os.Getenv("POSTER_RENDERER_NODE"),
 		GDriveAPIKey:           os.Getenv("GDRIVE_API_KEY"),
 		PixabayAPIKey:          os.Getenv("PIXABAY_API_KEY"),
+
+		AgentLaneMax:       positiveInt("AGENT_LANE_MAX", defaultAgentLaneMax),
+		AgentLanePerTenant: positiveInt("AGENT_LANE_PER_TENANT", defaultAgentLanePerTenant),
 	}
 	if cfg.PosterRendererURL == "" && cfg.PosterRendererDir == "" {
 		if _, err := os.Stat("renderer/dist/server.js"); err == nil {

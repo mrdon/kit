@@ -215,7 +215,7 @@ func (p *cardProvider) DoAction(ctx context.Context, caller *services.Caller, ki
 		}
 		return &shared.ActionResult{}, nil
 	case "delete":
-		if _, err := p.app.svc.Cancel(ctx, caller, taskID); err != nil {
+		if _, err := p.app.svc.Cancel(ctx, caller, taskID, ""); err != nil {
 			return nil, err
 		}
 		return &shared.ActionResult{RemovedIDs: []string{shared.Key("task", "task", id)}}, nil

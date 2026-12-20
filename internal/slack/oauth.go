@@ -20,6 +20,10 @@ import (
 var oauthScopes = []string{
 	"app_mentions:read",
 	"chat:write",
+	// Lets the one Kit bot post under a named agent's name and icon
+	// (Client.WithPersona). A workspace installed before this was added
+	// has to reinstall to grant it; until then agents post as plain Kit.
+	"chat:write.customize",
 	"channels:read",
 	"channels:history",
 	"groups:read",

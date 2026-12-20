@@ -44,6 +44,10 @@ func taskAgentHandler(name string, svc *TaskService) tools.HandlerFunc {
 		return handleCompleteTask(svc)
 	case "snooze_task":
 		return handleSnoozeTask(svc)
+	case toolFindSimilarTasks:
+		return handleFindSimilarTasks(svc)
+	case toolCancelTask:
+		return handleCancelTask(svc)
 	default:
 		return func(_ *tools.ExecContext, _ json.RawMessage) (string, error) {
 			return "", fmt.Errorf("unknown task tool: %s", name)
@@ -78,10 +82,10 @@ func handleCreateTask(svc *TaskService) tools.HandlerFunc {
 		// same message — and a task the user cancelled stays gone. Namespaced
 		// per user since IMAP uids are only unique within a mailbox.
 		if inp.SourceEmailUID != 0 {
-			in.DedupKey = fmt.Sprintf("email:%s:%d", ec.Caller().UserID.String(), inp.SourceEmailUID)
+			in.DedupKey = emailDedupKey(ec.Caller().UserID, inp.SourceEmailUID)
 		}
 
-		in.OriginSlackChannel, in.OriginSlackThreadTS = originThread(ec)
+		in.OriginSlackChannel, in.OriginSlackThreadTS, in.OriginSlackMessageTS = OriginThread(ec)
 
 		if inp.Assignee != "" {
 			id, msg := svc.ResolveAssignee(ec.Ctx, ec.Caller(), inp.Assignee)
@@ -100,6 +104,9 @@ func handleCreateTask(svc *TaskService) tools.HandlerFunc {
 		}
 
 		caller := ec.Caller()
+		if isSubjectRun(caller) {
+			return createForSubjectTool(ec.Ctx, svc, caller, in, inp.SourceEmailUID)
+		}
 		t, err := svc.Create(ec.Ctx, caller, in)
 		if err != nil {
 			if errors.Is(err, ErrDuplicateTask) {

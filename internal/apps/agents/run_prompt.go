@@ -14,18 +14,20 @@ import (
 	"github.com/mrdon/kit/internal/models"
 )
 
-func (a *AgentsApp) runSystemSuffix(ctx context.Context, rc *runCtx, hasThread bool) string {
+// runSystemSuffix renders who the agent is. replyTo says where its
+// reply_in_thread posts: replyToThread, replyToChannel, or "" for nowhere.
+func (a *AgentsApp) runSystemSuffix(ctx context.Context, rc *runCtx, replyTo string) string {
 	names, err := models.GetUserRoleNames(ctx, a.pool, rc.tenant.ID, rc.user.ID)
 	if err != nil || len(names) == 0 {
 		names = []string{models.RoleMember}
 	}
 	return mustRender("system_agent_run.tmpl", map[string]any{
-		"Name":      rc.agent.Name,
-		"Charter":   rc.agent.Description,
-		"Roles":     strings.Join(names, ", "),
-		"HasThread": hasThread,
-		"Files":     a.svc.filesPrompt(ctx, rc.run),
-		"Scripts":   a.svc.scriptsPrompt(ctx, rc.run),
+		"Name":    rc.agent.Name,
+		"Charter": rc.agent.Description,
+		"Roles":   strings.Join(names, ", "),
+		"ReplyTo": replyTo,
+		"Files":   a.svc.filesPrompt(ctx, rc.run),
+		"Scripts": a.svc.scriptsPrompt(ctx, rc.run),
 	})
 }
 
@@ -89,6 +91,10 @@ func (a *AgentsApp) formatHistory(ctx context.Context, tenantID uuid.UUID, event
 			if names[*e.AuthorID] != "" {
 				who = names[*e.AuthorID]
 			}
+		}
+		if e.FromSlack() {
+			// Where it was said is ours to add, outside the person's words.
+			who += " (replying in the Slack thread)"
 		}
 		fmt.Fprintf(&b, "[%s] %s: ", e.CreatedAt.UTC().Format("2006-01-02 15:04 UTC"), who)
 		switch e.EventType {

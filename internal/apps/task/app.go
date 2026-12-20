@@ -56,6 +56,7 @@ func (a *TaskApp) Init(pool *pgxpool.Pool) {
 	a.svc = &TaskService{pool: pool, app: a}
 	apps.RegisterCardProvider(&cardProvider{app: a})
 	a.registerEmailIntakeTask()
+	a.registerTriage()
 }
 
 func (a *TaskApp) Name() string { return "task" }

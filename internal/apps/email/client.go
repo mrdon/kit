@@ -213,6 +213,7 @@ func imapFetch(ctx context.Context, acct *Account, uid uint32, folder string) (*
 	}
 	raw := m.FindBodySection(bodySec)
 	out.Body = extractPlainText(raw)
+	out.visible = visibleText(raw)
 	out.Attachments = extractAttachmentNames(m.BodyStructure)
 	return out, nil
 }
@@ -322,7 +323,9 @@ func summaryFromBuf(m *imapclient.FetchMessageBuffer, bodyPeek *imap.FetchItemBo
 		s.Date = m.Envelope.Date
 	}
 	s.Unread = !slices.Contains(m.Flags, imap.FlagSeen)
-	s.Snippet = snippetFromBytes(m.FindBodySection(bodyPeek))
+	raw := m.FindBodySection(bodyPeek)
+	s.Snippet = snippetFromBytes(raw)
+	s.visible = capRunes(collapseSpaces(visibleText(raw)), 200)
 	return s
 }
 
@@ -361,8 +364,10 @@ func formatAddress(a imap.Address) string {
 	mbox := a.Mailbox
 	host := a.Host
 	email := mbox + "@" + host
-	if a.Name != "" {
-		return fmt.Sprintf("%q <%s>", a.Name, email)
+	// Quoting would turn an invisible character into a visible escape,
+	// so they come out first.
+	if name := strings.TrimSpace(StripInvisible(a.Name)); name != "" {
+		return fmt.Sprintf("%q <%s>", name, email)
 	}
 	return email
 }

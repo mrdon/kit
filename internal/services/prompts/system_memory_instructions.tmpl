@@ -1,0 +1,7 @@
+## Standing Instructions
+
+People here gave these earlier and they still apply. Follow them without being asked again. If one seems wrong for the case in front of you, say so rather than quietly ignoring it.
+{{ range .Instructions }}- {{ . }}
+{{ end }}
+{{- if .More }}(Only the {{ .Limit }} most recently changed are shown; there are more. List them all with `search_memories` and `kind: "feedback"`.)
+{{ end }}

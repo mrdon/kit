@@ -48,6 +48,15 @@ type scriptedLLM struct {
 	// before it is answered: the place to make something happen "while
 	// the run is working".
 	onCall func(n int)
+	// route, when set, answers a request by what it says rather than by
+	// its place in the queue, which is what runs side by side need: their
+	// calls arrive in no fixed order. It returns false to fall back to the
+	// queue.
+	route func(req anthropic.Request) (anthropic.Response, bool)
+	// refuse, when set, can answer a request with an API error instead:
+	// it returns the HTTP status (0 to answer normally) and the
+	// retry-after header to send with it.
+	refuse func(req anthropic.Request) (status int, retryAfter string)
 }
 
 func newScriptedLLM(t *testing.T) *scriptedLLM {
@@ -75,7 +84,26 @@ func (l *scriptedLLM) serve(w http.ResponseWriter, r *http.Request) {
 		Type: "message", Role: "assistant", StopReason: "end_turn",
 		Content: []anthropic.Content{{Type: "text", Text: "(script exhausted)"}},
 	}
-	if len(l.steps) > 0 {
+	route, refuse := l.route, l.refuse
+	l.mu.Unlock()
+	if refuse != nil {
+		if status, after := refuse(req); status != 0 {
+			if after != "" {
+				w.Header().Set("Retry-After", after)
+			}
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(`{"type":"error","error":{"type":"rate_limit_error","message":"slow down"}}`))
+			return
+		}
+	}
+	routed := false
+	if route != nil {
+		if r, ok := route(req); ok {
+			resp, routed = r, true
+		}
+	}
+	l.mu.Lock()
+	if !routed && len(l.steps) > 0 {
 		resp, l.steps = l.steps[0], l.steps[1:]
 	}
 	l.mu.Unlock()
@@ -129,6 +157,7 @@ type world struct {
 	slack  *kitslack.Client
 	sched  *scheduler.Scheduler
 	svc    *AgentService
+	loop   *agent.Agent
 
 	admin *services.Caller // a human admin
 	maya  *services.Caller // a human in the marketing role
@@ -140,7 +169,24 @@ const roleMarketing = "marketing"
 // newWorld builds a tenant, three people, and points the package's app
 // singletons at this test's scripted model and capturing Slack client.
 // Tests using it share process-wide state and must not run in parallel.
+//
+// Its scheduler runs one agent job at a time, so a test that queues model
+// responses in order gets them in order. newParallelWorld is the same
+// world with the production lane limits.
 func newWorld(t *testing.T) *world {
+	t.Helper()
+	return newWorldWithLane(t, 1, 1)
+}
+
+// newParallelWorld is newWorld with the agent lane at its shipped limits:
+// several runs at once, capped per tenant. Tests on it answer the model by
+// content (scriptedLLM.route), not by order.
+func newParallelWorld(t *testing.T) *world {
+	t.Helper()
+	return newWorldWithLane(t, scheduler.DefaultAgentLaneMax, scheduler.DefaultAgentLanePerTenant)
+}
+
+func newWorldWithLane(t *testing.T, laneMax, perTenant int) *world {
 	t.Helper()
 	pool := testdb.Open(t)
 	initApps.Do(func() { apps.Init(pool) })
@@ -167,6 +213,9 @@ func newWorld(t *testing.T) *world {
 	w.llm = newScriptedLLM(t)
 	w.slack = kitslack.NewDryRunClient("xoxb-test")
 	loop := agent.NewAgent(pool, anthropic.NewClientAt("test-key", w.llm.srv.URL), nil, "")
+	w.loop = loop
+	// A scheduler copies the lane policy when it is built.
+	scheduler.ConfigureAgentLane(laneMax, perTenant)
 	w.sched = scheduler.New(pool, nil, loop)
 	w.wireSingletons(loop)
 	return w
@@ -188,7 +237,8 @@ func (w *world) wireSingletons(loop *agent.Agent) {
 }
 
 // resolveExecutor mirrors buildResolveToolExecutor in cmd/kit: an approved
-// gated call runs as the approver through the normal registry path.
+// gated call runs as the approver through the normal registry path, with
+// the Slack client under the persona of the agent whose run filed the card.
 func (w *world) resolveExecutor(
 	ctx context.Context, c *services.Caller, cardID, resolveToken uuid.UUID,
 	toolName string, toolArguments json.RawMessage,
@@ -199,7 +249,8 @@ func (w *world) resolveExecutor(
 	}
 	approved := approval.WithToken(ctx, approval.Mint(cardID, resolveToken))
 	reg := tools.NewRegistry(approved, c, false)
-	ec := &tools.ExecContext{Ctx: approved, Pool: w.pool, Slack: w.slack, Tenant: w.tenant, User: user}
+	slack := PersonaForCard(ctx, c.TenantID, cardID, w.slack)
+	ec := &tools.ExecContext{Ctx: approved, Pool: w.pool, Slack: slack, Tenant: w.tenant, User: user}
 	res, err := reg.ExecuteWithResult(ec, toolName, toolArguments)
 	return res.Output, res.Halted, err
 }
@@ -408,7 +459,12 @@ func dropTenant(t *testing.T, pool *pgxpool.Pool, tenantID uuid.UUID) {
 			t.Errorf("cleaning %s: %v", table, err)
 		}
 	}
-	if _, err := pool.Exec(ctx, "DELETE FROM tenants WHERE id = $1", tenantID); err != nil {
+	_, err := pool.Exec(ctx, "DELETE FROM tenants WHERE id = $1", tenantID)
+	// A tenant whose test wrote audit events (the events app does on every
+	// publish) cannot be deleted: audit_events refuses DELETE by trigger,
+	// by design. Such a tenant is left behind, as the events app's own
+	// tests leave theirs.
+	if err != nil && !strings.Contains(err.Error(), "audit_events is append-only") {
 		t.Errorf("deleting test tenant: %v", err)
 	}
 }

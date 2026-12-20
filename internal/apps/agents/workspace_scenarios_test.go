@@ -400,13 +400,15 @@ func keys(m map[string]string) []string {
 // is the given person.
 func (w *world) subjectTask(title string, agentID uuid.UUID, subject *services.Caller) *task.Task {
 	w.t.Helper()
-	tk, err := task.Service().Create(w.ctx, w.maya, task.CreateInput{
-		Title: title, RoleName: roleMarketing, AssigneeUserID: &agentID, OnBehalfOf: &subject.UserID,
+	// A task's subject is set only by a code trigger (OpenForAgent).
+	res, err := task.Service().OpenForAgent(w.ctx, task.AgentTask{
+		TenantID: w.tenant.ID, App: "test", AgentUserID: agentID, RoleName: roleMarketing,
+		Title: title, DedupKey: "subject:" + uuid.NewString(), Subject: &subject.UserID,
 	})
-	if err != nil {
-		w.t.Fatalf("creating task: %v", err)
+	if err != nil || res.Task == nil || res.Skipped != "" {
+		w.t.Fatalf("creating subject task: %v (skipped: %q)", err, res.Skipped)
 	}
-	return tk
+	return res.Task
 }
 
 // ScenarioBashOutput: a command past its timeout is reported as killed,

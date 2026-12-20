@@ -26,6 +26,9 @@ const (
 type APIError struct {
 	StatusCode int
 	Body       string
+	// RetryAfter is how long the API asked the caller to wait (its
+	// retry-after header), or zero if it didn't say.
+	RetryAfter time.Duration
 }
 
 func (e *APIError) Error() string {
@@ -246,11 +249,21 @@ func Ephemeral() *CacheControl {
 	return &CacheControl{Type: "ephemeral"}
 }
 
-// CreateMessage sends a request to the Claude Messages API.
-func (c *Client) CreateMessage(ctx context.Context, req *Request) (*Response, error) {
+// createMessageOnce sends a request to the Claude Messages API, once, on
+// the key stamped on ctx (see keys.go) or the global key. CreateMessage
+// (retry.go) wraps it with the retry on 429 and 529, so the key is picked
+// and its cooldown checked again on every attempt.
+func (c *Client) createMessageOnce(ctx context.Context, req *Request) (*Response, error) {
 	body, err := json.Marshal(req)
 	if err != nil {
 		return nil, fmt.Errorf("marshaling request: %w", err)
+	}
+	key, err := c.pickKey(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.checkCooldown(key, req.Model); err != nil {
+		return nil, err
 	}
 
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+messagesPath, bytes.NewReader(body))
@@ -258,7 +271,7 @@ func (c *Client) CreateMessage(ctx context.Context, req *Request) (*Response, er
 		return nil, fmt.Errorf("creating request: %w", err)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("x-api-key", c.apiKey)
+	httpReq.Header.Set("x-api-key", key.secret)
 	httpReq.Header.Set("anthropic-version", "2023-06-01")
 
 	resp, err := c.httpClient.Do(httpReq)
@@ -273,13 +286,15 @@ func (c *Client) CreateMessage(ctx context.Context, req *Request) (*Response, er
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, &APIError{StatusCode: resp.StatusCode, Body: string(respBody)}
+		apiErr := &APIError{StatusCode: resp.StatusCode, Body: string(respBody), RetryAfter: ParseRetryAfter(resp.Header, now())}
+		return nil, c.keyFailure(ctx, key, req.Model, resp, apiErr)
 	}
 
 	var result Response
 	if err := json.Unmarshal(respBody, &result); err != nil {
 		return nil, fmt.Errorf("decoding response: %w", err)
 	}
+	keyAccepted(ctx, key)
 
 	return &result, nil
 }

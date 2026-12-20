@@ -13,7 +13,9 @@ import (
 
 // buildMCPTools exposes every agents tool over MCP. Admin-only tools are
 // refused for other callers by the service; finish_task_run over MCP needs
-// a run_id, since an MCP caller is not inside a run.
+// a run_id, since an MCP caller is not inside a run. handoff works as it
+// does in Kit's own loop, without a Slack thread for the agent to reply
+// in; a harness can equally route itself with list_agents and create_task.
 func buildMCPTools(svc *AgentService) []mcpserver.ServerTool {
 	out := make([]mcpserver.ServerTool, 0, len(agentTools))
 	for _, meta := range agentTools {

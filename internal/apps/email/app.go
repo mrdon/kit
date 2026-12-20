@@ -86,7 +86,12 @@ func (a *App) callerHasAccount(ctx context.Context, caller *services.Caller) boo
 	if caller == nil || a.pool == nil {
 		return false
 	}
-	uid := caller.UserID
+	// For a named agent this is the person its run is about: with no such
+	// person there is no mailbox, and the tools are not offered at all.
+	uid, err := MailboxOwner(caller)
+	if err != nil {
+		return false
+	}
 	integ, err := models.GetIntegration(ctx, a.pool, caller.TenantID, Provider, AuthType, &uid)
 	if err != nil {
 		slog.Warn("email: checking integration row for caller", "tenant_id", caller.TenantID, "user_id", caller.UserID, "error", err)

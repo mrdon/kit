@@ -358,6 +358,8 @@ type UpdateInput struct {
 	// Scope, when non-nil, re-scopes the job: "user", "tenant" (admin
 	// only), or a role name. Resolved through the same guards as Create.
 	Scope *string
+	// CronExpr, when non-nil, reschedules a recurring job (jobs_update.go).
+	CronExpr *string
 }
 
 // Update updates a job's description, linked skill and/or policy. The
@@ -404,7 +406,7 @@ func (s *JobService) Update(ctx context.Context, c *Caller, jobID uuid.UUID, in 
 			return err
 		}
 	}
-	return nil
+	return s.reschedule(ctx, c, jobID, in.CronExpr)
 }
 
 // Delete deletes a job the caller is allowed to manage (canManage): admins

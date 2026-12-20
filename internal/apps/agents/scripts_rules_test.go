@@ -115,11 +115,12 @@ func (sw *scriptWorld) exec(sql string, args ...any) {
 // memory returns the content of a person's memory by key, "" if none.
 func (sw *scriptWorld) memory(c *services.Caller, key string) string {
 	sw.t.Helper()
-	m, err := models.GetMemoryByKey(sw.ctx, sw.pool, c.TenantID, c.UserID, c.RoleIDs, key)
-	if err != nil || m == nil {
+	v := models.MemoryViewer{TenantID: c.TenantID, UserID: c.UserID, RoleIDs: c.RoleIDs}
+	ms, err := models.ReadMemories(sw.ctx, sw.pool, v, models.MemoryFilter{}, models.MemoryRef{Key: key})
+	if err != nil || len(ms) == 0 {
 		return ""
 	}
-	return m.Content
+	return ms[0].Content
 }
 
 // failSource fails when told to.

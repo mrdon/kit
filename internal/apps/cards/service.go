@@ -146,11 +146,13 @@ func (s *CardService) createDecisionImpl(ctx context.Context, tenantID uuid.UUID
 	if in.Decision == nil {
 		return nil, errors.New("decision fields required")
 	}
+	in.Decision.Priority = normalizePriority(in.Decision.Priority)
+	in.Decision.RecommendedOptionID = cleanOptionID(in.Decision.RecommendedOptionID)
 	if in.Decision.Priority == "" {
 		in.Decision.Priority = DecisionPriorityMedium
 	}
 	if !in.Decision.Priority.Valid() {
-		return nil, fmt.Errorf("invalid priority %q", in.Decision.Priority)
+		return nil, fmt.Errorf("invalid priority %q: use low, medium or high", in.Decision.Priority)
 	}
 	if len(in.Decision.Options) == 0 {
 		return nil, errors.New("a decision needs at least one option")
@@ -292,9 +294,10 @@ func (s *CardService) Update(ctx context.Context, c *services.Caller, cardID uui
 	if u.State != nil && !u.State.Valid() {
 		return nil, fmt.Errorf("invalid state %q", *u.State)
 	}
+	normalizeDecisionUpdates(u.Decision)
 	if u.Decision != nil {
 		if u.Decision.Priority != nil && !u.Decision.Priority.Valid() {
-			return nil, fmt.Errorf("invalid priority %q", *u.Decision.Priority)
+			return nil, fmt.Errorf("invalid priority %q: use low, medium or high", *u.Decision.Priority)
 		}
 		if u.Decision.Options != nil {
 			// Refuse options replacement on pending cards entirely.

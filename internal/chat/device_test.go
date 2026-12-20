@@ -104,7 +104,7 @@ func TestDeviceChatSession(t *testing.T) {
 
 func TestDeviceSystemPromptNamesTheDevice(t *testing.T) {
 	ec, device := deviceChatFixture(t)
-	prompt := agent.BuildDeviceSystemPrompt(ec.Ctx, ec.Pool, ec.Tenant, device)
+	prompt := agent.BuildDeviceSystemPrompt(ec.Ctx, ec.Pool, ec.Tenant, device, "")
 	if !strings.Contains(prompt, `"Bar iPad"`) || !strings.Contains(prompt, "User roles: member (admin: false)") {
 		t.Fatalf("prompt missing device label or roles:\n%s", prompt)
 	}

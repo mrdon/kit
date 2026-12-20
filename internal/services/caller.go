@@ -29,6 +29,11 @@ const (
 	CallerAgent CallerKind = "agent"
 	// CallerWidget is the anonymous website visitor behind the chat widget.
 	CallerWidget CallerKind = "widget"
+	// CallerSystem is Kit's own code acting for an app, with no user
+	// behind it: an app's sync opening a task for an agent. It holds no
+	// roles and is not an admin; the code path it is used on makes its
+	// own checks.
+	CallerSystem CallerKind = "system"
 )
 
 // IsUser reports whether the caller is a person.

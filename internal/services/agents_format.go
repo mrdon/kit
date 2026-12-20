@@ -13,11 +13,14 @@ import (
 
 // AgentView is a named agent as the admin tools show it.
 type AgentView struct {
-	ID             string
-	Name           string
-	Description    string
-	Model          string
-	IconEmoji      string
+	ID          string
+	Name        string
+	Description string
+	Model       string
+	IconEmoji   string
+	// HomeChannel is the Slack channel it may post in outside the thread
+	// a task was asked in; empty for none.
+	HomeChannel    string
 	Enabled        bool
 	MaxTurnsPerRun int
 	MaxRunsPerTask int
@@ -41,10 +44,17 @@ type AgentRunView struct {
 	CostUSD   float64
 	TokensIn  int64
 	TokensOut int64
-	Summary   string
-	Error     string
-	CreatedAt time.Time
-	Finished  *time.Time
+	// TokensCacheRead and TokensCacheWrite are the input tokens read from
+	// and written to the prompt cache. They are billed, and are not part
+	// of TokensIn.
+	TokensCacheRead  int64
+	TokensCacheWrite int64
+	Summary          string
+	Error            string
+	CreatedAt        time.Time
+	Finished         *time.Time
+	// Subject is the person the run was about, when it had one.
+	Subject string
 }
 
 // FormatAgentLine renders one agent on a line, for lists.
@@ -87,6 +97,11 @@ func FormatAgentDetail(a AgentView) string {
 	if a.IconEmoji != "" {
 		fmt.Fprintf(&b, "Icon: %s\n", a.IconEmoji)
 	}
+	if a.HomeChannel != "" {
+		fmt.Fprintf(&b, "Home channel: %s (where it posts when a task was not asked for in a Slack thread)\n", a.HomeChannel)
+	} else {
+		b.WriteString("Home channel: none (it posts in Slack only in the thread a task was asked in)\n")
+	}
 	fmt.Fprintf(&b, "Limits: %d turns per run, %d runs per task, $%.2f per day\n",
 		a.MaxTurnsPerRun, a.MaxRunsPerTask, a.DailyBudgetUSD)
 	if len(a.Roles) == 0 {
@@ -118,6 +133,9 @@ func FormatAgentRunLine(r AgentRunView) string {
 	if r.TaskID != "" {
 		line += " task:" + r.TaskID
 	}
+	if r.Subject != "" {
+		line += " for:" + r.Subject
+	}
 	if r.Error != "" {
 		line += " — " + r.Error
 	}
@@ -146,11 +164,14 @@ func FormatAgentRunDetail(r AgentRunView, transcript string) string {
 	if r.TaskID != "" {
 		fmt.Fprintf(&b, "Task: %s\n", r.TaskID)
 	}
+	if r.Subject != "" {
+		fmt.Fprintf(&b, "About: %s\n", r.Subject)
+	}
 	fmt.Fprintf(&b, "Started: %s\n", r.CreatedAt.UTC().Format(time.RFC3339))
 	if r.Finished != nil {
 		fmt.Fprintf(&b, "Finished: %s\n", r.Finished.UTC().Format(time.RFC3339))
 	}
-	fmt.Fprintf(&b, "Cost: $%.4f (%d tokens in, %d out)\n", r.CostUSD, r.TokensIn, r.TokensOut)
+	fmt.Fprintf(&b, "Cost: $%.4f (%s)\n", r.CostUSD, FormatRunTokens(r))
 	if r.Summary != "" {
 		fmt.Fprintf(&b, "\nSummary:\n%s\n", r.Summary)
 	}
@@ -164,6 +185,14 @@ func FormatAgentRunDetail(r AgentRunView, transcript string) string {
 		b.WriteString(transcript)
 	}
 	return b.String()
+}
+
+// FormatRunTokens is a run's token line. Cached input is most of what a
+// multi-turn run reads, so leaving it out made the count look nothing
+// like the cost beside it.
+func FormatRunTokens(r AgentRunView) string {
+	return fmt.Sprintf("%d tokens in, %d out; cached input: %d read, %d written",
+		r.TokensIn, r.TokensOut, r.TokensCacheRead, r.TokensCacheWrite)
 }
 
 // FormatGrantableTools renders the tool picker: every tool an agent can be
@@ -186,4 +215,75 @@ func FormatGrantableTools(byEffect map[ToolEffect][]string) string {
 		fmt.Fprintf(&b, "%s: %s\n", s.title, strings.Join(byEffect[s.effect], ", "))
 	}
 	return strings.TrimRight(b.String(), "\n")
+}
+
+// AgentRosterEntry is an agent as someone who may hand it work sees it:
+// its name and one line about what it is for. Nothing an admin configured
+// beyond that.
+type AgentRosterEntry struct {
+	Name  string
+	About string
+}
+
+// FormatAgentRoster renders the agents a caller may hand work to, one per
+// line.
+func FormatAgentRoster(agents []AgentRosterEntry) string {
+	var b strings.Builder
+	for _, a := range agents {
+		b.WriteString("- " + a.Name)
+		if a.About != "" {
+			b.WriteString(": " + a.About)
+		}
+		b.WriteByte('\n')
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+// FormatAgentRosterList is list_agents for someone who is not an admin.
+func FormatAgentRosterList(agents []AgentRosterEntry) string {
+	if len(agents) == 0 {
+		return "There are no agents you can hand work to. An agent takes work from admins and from people who share one of its roles."
+	}
+	return "Agents you can hand work to (handoff, or create_task with assignee set to the agent's name, in a role you share with it):\n" +
+		FormatAgentRoster(agents)
+}
+
+// HandoffView is the result of a handoff, for both tool surfaces.
+type HandoffView struct {
+	Agent string
+	Role  string
+	Tasks []HandoffTaskView
+	// InThread is true when the agent will reply in the Slack thread the
+	// request came from.
+	InThread bool
+}
+
+// HandoffTaskView is one task a handoff created.
+type HandoffTaskView struct {
+	ID    string
+	Title string
+}
+
+// FormatHandoff says what a handoff created and what happens next.
+func FormatHandoff(h HandoffView) string {
+	var b strings.Builder
+	noun := "tasks"
+	if len(h.Tasks) == 1 {
+		noun = "task"
+	}
+	fmt.Fprintf(&b, "Handed %d %s to %s in the %s role:\n", len(h.Tasks), noun, h.Agent, h.Role)
+	for _, t := range h.Tasks {
+		fmt.Fprintf(&b, "- [%s] %s\n", t.ID, t.Title)
+	}
+	if len(h.Tasks) > 1 {
+		fmt.Fprintf(&b, "%s works them side by side", h.Agent)
+	} else {
+		fmt.Fprintf(&b, "%s has started on it", h.Agent)
+	}
+	if h.InThread {
+		b.WriteString(" and replies in this thread itself. Don't repeat its work or promise a result; a short acknowledgement is enough.")
+	} else {
+		b.WriteString(". What it does shows up as comments on each task.")
+	}
+	return b.String()
 }

@@ -41,14 +41,22 @@ type AgentWork struct {
 // this package (to comment on and close tasks), so the dependency can only
 // point one way.
 type AgentWorkHooks struct {
-	// CheckAssign is asked before a task in the role behind roleID is
-	// assigned to assigneeID. It returns isAgent=false for a person, and
-	// an error when the assignee is an agent the caller may not give this
-	// task to. The error text is shown to the caller.
-	CheckAssign func(ctx context.Context, c *services.Caller, roleID, assigneeID uuid.UUID) (isAgent bool, err error)
+	// CheckAssign is asked before a task is assigned to assigneeID. It
+	// returns isAgent=false for a person, and an error when the assignee
+	// is an agent the caller may not give this task to. The error text is
+	// shown to the caller. taskRole resolves the role that owns the task;
+	// it is called only once the assignee is known to be an agent, so a
+	// person-to-person reassign never depends on the task's scope being a
+	// role scope.
+	CheckAssign func(ctx context.Context, c *services.Caller, taskRole func() (uuid.UUID, error), assigneeID uuid.UUID) (isAgent bool, err error)
 	// Notify is told after the change has been written. It must not fail
 	// the caller's request: whatever goes wrong is the hook's to record.
 	Notify func(ctx context.Context, ev AgentWork)
+	// CheckCode and CodeWake are the two halves of OpenForAgent (see
+	// agent_trigger.go): whether an app's own code may open a task in
+	// this role for this agent, and the run to queue once it has.
+	CheckCode func(ctx context.Context, tenantID, agentID, roleID uuid.UUID) (skip string, err error)
+	CodeWake  func(ctx context.Context, t *Task) error
 }
 
 // OnAgentWork is installed by the agents app at Init. The zero value (no
@@ -65,11 +73,9 @@ func checkAgentAssign(ctx context.Context, c *services.Caller, scopeID uuid.UUID
 	if (current != nil && *current == *next) || *next == c.UserID {
 		return false, nil
 	}
-	roleID, err := ScopeRoleID(ctx, c.TenantID, scopeID)
-	if err != nil {
-		return false, err
-	}
-	return OnAgentWork.CheckAssign(ctx, c, roleID, *next)
+	return OnAgentWork.CheckAssign(ctx, c, func() (uuid.UUID, error) {
+		return ScopeRoleID(ctx, c.TenantID, scopeID)
+	}, *next)
 }
 
 func notifyAgentWork(ctx context.Context, kind AgentWorkKind, c *services.Caller, t *Task) {
@@ -118,11 +124,9 @@ func checkUpdateAssign(ctx context.Context, c *services.Caller, t *Task, u Updat
 	if !staying || OnAgentWork.CheckAssign == nil {
 		return toAgent, nil
 	}
-	roleID, err := ScopeRoleID(ctx, c.TenantID, scope)
-	if err != nil {
-		return false, err
-	}
-	_, err = OnAgentWork.CheckAssign(ctx, c, roleID, *t.AssigneeUserID)
+	_, err = OnAgentWork.CheckAssign(ctx, c, func() (uuid.UUID, error) {
+		return ScopeRoleID(ctx, c.TenantID, scope)
+	}, *t.AssigneeUserID)
 	return false, err
 }
 
@@ -216,17 +220,104 @@ func (s *TaskService) RoleName(ctx context.Context, t *Task) (string, error) {
 	return name, nil
 }
 
-// originThread returns the Slack thread a task is being created from, so
-// an agent later assigned the task can reply where the work was asked for.
-// Only a live Slack conversation has one: a scheduled job's session
-// channel is not a thread anyone asked in, and the web chat has no Slack
-// thread at all.
-func originThread(ec *tools.ExecContext) (channel, threadTS string) {
+// OriginThread returns the Slack thread a task is being created from, and
+// the message in it that asked, so an agent later assigned the task can
+// reply where the work was asked for and mark that message with its
+// progress. Only a live Slack conversation has one: a scheduled job's
+// session channel is not a thread anyone asked in, and the web chat has no
+// Slack thread at all.
+func OriginThread(ec *tools.ExecContext) (channel, threadTS, messageTS string) {
 	if ec.Session == nil || ec.Session.BotInitiated || ec.TaskID != nil {
-		return "", ""
+		return "", "", ""
 	}
 	if ec.Channel == "" || ec.ThreadTS == "" || strings.HasPrefix(ec.Channel, "web:") {
-		return "", ""
+		return "", "", ""
 	}
-	return ec.Channel, ec.ThreadTS
+	messageTS = ec.MessageTS
+	if messageTS == "" {
+		messageTS = ec.ThreadTS
+	}
+	return ec.Channel, ec.ThreadTS, messageTS
+}
+
+// ByOriginThread returns the tasks that were asked for in a Slack thread,
+// oldest first, with no caller check: the agents app uses it to match a
+// reply in that thread to the work it is about, and checks access itself
+// before it writes anything.
+func (s *TaskService) ByOriginThread(ctx context.Context, tenantID uuid.UUID, channel, threadTS string) ([]Task, error) {
+	if channel == "" || threadTS == "" {
+		return nil, nil
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT `+taskColumns+` FROM app_tasks t
+		WHERE t.tenant_id = $1 AND t.origin_slack_channel = $2 AND t.origin_slack_thread_ts = $3
+		ORDER BY t.created_at, t.id`, tenantID, channel, threadTS)
+	if err != nil {
+		return nil, fmt.Errorf("finding tasks by slack thread: %w", err)
+	}
+	defer rows.Close()
+	var out []Task
+	for rows.Next() {
+		t, err := scanTask(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scanning task: %w", err)
+		}
+		out = append(out, *t)
+	}
+	return out, rows.Err()
+}
+
+// AdoptOriginThread records the Slack thread an agent started for a task
+// that was not asked for in one, so its later runs reply in the same
+// thread and a reply there reaches the task. A task that already has a
+// thread keeps it.
+func (s *TaskService) AdoptOriginThread(ctx context.Context, tenantID, taskID uuid.UUID, channel, threadTS string) error {
+	_, err := s.pool.Exec(ctx, `
+		UPDATE app_tasks SET origin_slack_channel = $3, origin_slack_thread_ts = $4
+		WHERE tenant_id = $1 AND id = $2 AND origin_slack_thread_ts IS NULL`,
+		tenantID, taskID, channel, threadTS)
+	if err != nil {
+		return fmt.Errorf("recording task's slack thread: %w", err)
+	}
+	return nil
+}
+
+// SlackSource is the source recorded on a comment that was written as a
+// reply in a Slack thread.
+func SlackSource(channel, messageTS string) string { return "slack:" + channel + "/" + messageTS }
+
+// FromSlack reports whether a comment event was written as a Slack reply.
+func (e *TaskEvent) FromSlack() bool {
+	return e.EventType == "comment" && strings.HasPrefix(e.NewValue, "slack:")
+}
+
+// AddCommentVia is AddComment for a comment that arrived from somewhere
+// other than a Kit surface. source says where; it is kept beside the
+// comment (in the event's otherwise unused new_value), never in its text,
+// so the person's words stay exactly what they wrote.
+func (s *TaskService) AddCommentVia(ctx context.Context, c *services.Caller, taskID uuid.UUID, content, source string) error {
+	t, err := getTask(ctx, s.pool, c.TenantID, taskID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return services.ErrNotFound
+		}
+		return err
+	}
+	if !s.canRead(ctx, c, t) {
+		return services.ErrNotFound
+	}
+	if err := appendEvent(ctx, s.pool, c.TenantID, t.ID, &c.UserID, "comment", content, "", source); err != nil {
+		return err
+	}
+	if t.AssigneeUserID != nil && *t.AssigneeUserID != c.UserID {
+		notifyAgentWork(ctx, AgentWorkComment, c, t)
+	}
+	return nil
+}
+
+// CanComment reports whether c may comment on a task, without writing
+// anything.
+func (s *TaskService) CanComment(ctx context.Context, c *services.Caller, taskID uuid.UUID) bool {
+	t, err := getTask(ctx, s.pool, c.TenantID, taskID)
+	return err == nil && s.canRead(ctx, c, t)
 }

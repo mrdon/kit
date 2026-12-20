@@ -3,6 +3,7 @@ package internal
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"runtime/debug"
@@ -18,6 +19,7 @@ import (
 	attachmentstore "github.com/mrdon/kit/internal/attachment"
 	"github.com/mrdon/kit/internal/crypto"
 	"github.com/mrdon/kit/internal/ingest"
+	"github.com/mrdon/kit/internal/llmkeys"
 	"github.com/mrdon/kit/internal/models"
 	"github.com/mrdon/kit/internal/services"
 	"github.com/mrdon/kit/internal/services/messenger"
@@ -34,6 +36,12 @@ type App struct {
 	Fetcher   *web.Fetcher
 	Messenger *messenger.Default
 	BaseURL   string
+	// Agents, when set, routes Slack messages meant for a named agent;
+	// see AgentRouter. Nil leaves every message to Kit's own loop.
+	Agents AgentRouter
+	// SlackFor, when set, builds the Slack client for a tenant in place
+	// of one made from its bot token. Tests use it.
+	SlackFor func(tenant *models.Tenant) (*kitslack.Client, error)
 }
 
 // NewApp creates a new App with all dependencies.
@@ -60,6 +68,10 @@ type slackEvent struct {
 	ThreadTS    string
 	TriggerTS   string
 	Files       []kitslack.File
+	// AgentsOnly marks a channel reply that was let in only because
+	// agents have open work in its thread. If they don't take it, nobody
+	// was talking to Kit and it is dropped.
+	AgentsOnly bool
 }
 
 // HandleSlackEvent is called by the Slack handler when a message or app_mention is received.
@@ -86,12 +98,22 @@ func (a *App) HandleSlackEvent(teamID string, rawEvent json.RawMessage, eventTyp
 		return
 	}
 	dmClient = client
+	// Everything below is this tenant's work (file ingestion, the agent
+	// run), so its model calls use the tenant's Anthropic key if it has one.
+	ctx = llmkeys.Stamp(ctx, a.Pool, a.Encryptor, tenant.ID)
 
 	evt, ok := a.parseSlackEvent(ctx, tenant.ID, rawEvent, eventType)
 	if !ok {
 		return
 	}
 	dmUserID = evt.SlackUserID
+
+	// Theirs or nobody's, and settled before the author gets a users row:
+	// writing in an agent's thread is not signing up to Kit.
+	if evt.AgentsOnly {
+		a.replyForAgents(ctx, tenant, eventType, evt)
+		return
+	}
 
 	// Get or create user — fetch display name + timezone from Slack on
 	// first contact. Timezone backfills lazily once: any existing row
@@ -140,6 +162,12 @@ func (a *App) HandleSlackEvent(teamID string, rawEvent json.RawMessage, eventTyp
 		}
 	}
 
+	// A reply in a thread where an agent has open work is a comment on
+	// that work, not a question for Kit.
+	if a.replyForAgents(ctx, tenant, eventType, evt) {
+		return
+	}
+
 	session, err := a.resolveSession(ctx, client, tenant.ID, user.ID, evt.Channel, evt.ThreadTS, evt.TriggerTS)
 	if err != nil {
 		slog.Error("resolving session", "error", err)
@@ -169,17 +197,21 @@ func (a *App) HandleSlackEvent(teamID string, rawEvent json.RawMessage, eventTyp
 		}
 	}
 
-	if err := a.Agent.Run(ctx, agent.RunInput{
+	in := agent.RunInput{
 		Slack:       client,
 		Tenant:      tenant,
 		User:        user,
 		Session:     session,
 		Channel:     evt.Channel,
 		ThreadTS:    evt.ThreadTS,
+		MessageTS:   evt.TriggerTS,
 		UserText:    text,
 		Attachments: attachments,
 		Model:       anthropic.ModelSonnet(),
-	}); err != nil {
+	}
+	// "Copywriter, two posts for Friday" goes straight to the Copywriter.
+	ctx = a.directToAgent(ctx, &in)
+	if err := a.Agent.Run(ctx, in); err != nil {
 		slog.Error("agent run failed", "error", err, "session_id", session.ID)
 	}
 }
@@ -197,12 +229,12 @@ func (a *App) resolveTenantAndClient(ctx context.Context, teamID string) (*model
 		slog.Warn("unknown team", "team_id", teamID)
 		return nil, nil, false
 	}
-	botToken, err := a.Encryptor.Decrypt(tenant.BotToken)
+	client, err := a.slackFor(tenant)
 	if err != nil {
 		slog.Error("decrypting bot token", "tenant_id", tenant.ID, "error", err)
 		return nil, nil, false
 	}
-	return tenant, kitslack.NewClient(botToken), true
+	return tenant, client, true
 }
 
 // parseSlackEvent normalizes the message/app_mention payload into a slackEvent,
@@ -228,6 +260,7 @@ func (a *App) parseMessageEvent(ctx context.Context, tenantID uuid.UUID, rawEven
 	if !msg.ShouldProcess() {
 		return nil, false
 	}
+	agentsOnly := false
 	// Outside of 1:1 DMs, only respond when Kit started the thread
 	// (scheduled task, onboarding). Human-started threads require an
 	// explicit @mention (routed as app_mention, not here).
@@ -240,11 +273,16 @@ func (a *App) parseMessageEvent(ctx context.Context, tenantID uuid.UUID, rawEven
 			slog.Error("looking up session by thread", "error", err)
 			return nil, false
 		}
-		if existing == nil || !existing.BotInitiated {
+		// An agent run's session is bot-initiated too, but it is not a
+		// conversation Kit started with anyone.
+		kitStarted := existing != nil && existing.BotInitiated && !a.agentRunSession(ctx, existing)
+		if !kitStarted && !a.agentsOwnThread(ctx, tenantID, &msg) {
 			return nil, false
 		}
+		agentsOnly = !kitStarted
 	}
 	return &slackEvent{
+		AgentsOnly:  agentsOnly,
 		SlackUserID: msg.User,
 		Text:        msg.Text,
 		Channel:     msg.Channel,
@@ -258,6 +296,10 @@ func parseMentionEvent(rawEvent json.RawMessage) (*slackEvent, bool) {
 	var mention kitslack.AppMentionEvent
 	if err := json.Unmarshal(rawEvent, &mention); err != nil {
 		slog.Error("parsing app_mention event", "error", err)
+		return nil, false
+	}
+	if reason := mention.DropReason(); reason != "" {
+		slog.Info("dropping app_mention", "reason", reason, "channel", mention.Channel, "ts", mention.Timestamp)
 		return nil, false
 	}
 	return &slackEvent{
@@ -337,6 +379,8 @@ func (a *App) ingestFiles(ctx context.Context, client *kitslack.Client, tenantID
 
 // HandlePostInstall is called after a successful OAuth install to start onboarding.
 func (a *App) HandlePostInstall(ctx context.Context, tenant *models.Tenant, installerSlackID string) {
+	// Started from a bare context after the OAuth callback returns.
+	ctx = llmkeys.Stamp(ctx, a.Pool, a.Encryptor, tenant.ID)
 	botToken, err := a.Encryptor.Decrypt(tenant.BotToken)
 	if err != nil {
 		slog.Error("decrypting bot token for onboarding", "error", err)
@@ -404,6 +448,11 @@ func (a *App) resolveSession(ctx context.Context, client *kitslack.Client, tenan
 	session, err := models.FindSessionByThread(ctx, a.Pool, tenantID, channel, threadTS)
 	if err != nil {
 		return nil, fmt.Errorf("finding session: %w", err)
+	}
+	if a.agentRunSession(ctx, session) {
+		// Never continue an agent's run as a person, whatever thread its
+		// session got keyed to.
+		return nil, errors.New("thread belongs to an agent run, not a Kit conversation")
 	}
 	if session != nil {
 		return session, nil

@@ -465,10 +465,14 @@ func TestRun_JobsAreHiddenFromJobListingsAndInterruptedRunsFail(t *testing.T) {
 		t.Errorf("run job = %+v, want a run-once agent_task in the agent lane, created by the agent", job)
 	}
 
-	// A run found already 'running' when its job is claimed was cut off
-	// mid-flight (Kit restarted). It is failed, not replayed.
+	// A run found already 'running' when its job is claimed after the
+	// stuck-row recovery handed the job back was cut off mid-flight (Kit
+	// restarted). It is failed, not replayed.
 	if _, err := w.pool.Exec(w.ctx, `UPDATE agent_runs SET status = 'running' WHERE tenant_id = $1 AND id = $2`, w.tenant.ID, run.ID); err != nil {
 		t.Fatalf("marking running: %v", err)
+	}
+	if _, err := w.pool.Exec(w.ctx, `UPDATE jobs SET recovered_at = now() WHERE tenant_id = $1 AND id = $2`, w.tenant.ID, *run.JobID); err != nil {
+		t.Fatalf("marking the job recovered: %v", err)
 	}
 	w.runDue()
 	if n := len(w.llm.calls()); n != 0 {

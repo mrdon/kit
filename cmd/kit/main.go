@@ -20,6 +20,7 @@ import (
 	"github.com/mrdon/kit/internal/apps"
 	_ "github.com/mrdon/kit/internal/apps/admin"
 	"github.com/mrdon/kit/internal/apps/agents"
+	"github.com/mrdon/kit/internal/apps/anthropickey"
 	attachmentapp "github.com/mrdon/kit/internal/apps/attachment"
 	_ "github.com/mrdon/kit/internal/apps/calendar"
 	"github.com/mrdon/kit/internal/apps/cards"
@@ -47,6 +48,7 @@ import (
 	"github.com/mrdon/kit/internal/config"
 	"github.com/mrdon/kit/internal/crypto"
 	"github.com/mrdon/kit/internal/database"
+	"github.com/mrdon/kit/internal/llmkeys"
 	"github.com/mrdon/kit/internal/logger"
 	kitmcp "github.com/mrdon/kit/internal/mcp"
 	"github.com/mrdon/kit/internal/models"
@@ -108,6 +110,11 @@ func main() {
 		os.Exit(1)
 	}
 
+	// Per-tenant Anthropic keys: from here on a tenant's work is stamped
+	// with its own key if it has one (see internal/llmkeys). Before any
+	// request, job or Slack event can start.
+	llmkeys.Configure(pool, enc)
+
 	// Shared services bundle, reused by the MCP server below.
 	teamInfoFetcher := func(ctx context.Context, botToken string) (string, error) {
 		domain, _, _, err := kitslack.NewClient(botToken).TeamInfo(ctx)
@@ -144,6 +151,8 @@ func main() {
 	// release per family in the background once the Models API answers,
 	// so a Claude outage never touches startup.
 	llm.ResolveLatestInBackground(ctx)
+	// A tenant's new key is checked with Anthropic before it is stored.
+	anthropickey.Configure(llm, cfg.BaseURL)
 
 	// PWA session signer. Prefer an explicit KIT_SESSION_SECRET; fall back
 	// to deriving from ENCRYPTION_KEY (domain-separated in NewSessionSigner)
@@ -317,6 +326,7 @@ func main() {
 
 	// Job scheduler, fenced so an orphaned older container stands down
 	// instead of running jobs on stale code.
+	scheduler.ConfigureAgentLane(cfg.AgentLaneMax, cfg.AgentLanePerTenant)
 	sched := scheduler.New(pool, enc, app.Agent)
 	sched.SetGate(startFence(ctx, pool))
 
@@ -353,11 +363,10 @@ func main() {
 	// Named agents: their runs are agent_task jobs this scheduler claims,
 	// so the app needs the loop and the scheduler before the first claim.
 	agents.Configure(app.Agent, enc, sched)
-	// An agent's workspace tools open their sandbox on the tenant's own
-	// runners, never on this machine. With no runner online the call
-	// fails and the task is blocked.
-	agents.SetSandbox(sandbox.Default())
-	wireScripts(pool, svc, sched, enc)
+	wireSandbox(pool, svc, sched, enc)
+	if router := agents.NewRouter(); router != nil {
+		app.Agents = router
+	}
 
 	sched.Start(ctx)
 	// Let ResolveDecision wake the scheduler immediately on resume so

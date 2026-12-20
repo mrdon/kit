@@ -85,7 +85,17 @@ Kit remembers important facts from conversations. These are short-lived, context
 
 > "Remember that our holiday hours start December 20th."
 
-Use `search_memories` to find previously saved facts, or `forget_memory` to remove one.
+Use `search_memories` to find previously saved facts (leave the query out to list them), `get_memory` to read one in full, or `forget_memory` to remove one. You can forget your own memories; shared ones (workspace or role) take an admin.
+
+A memory lives in one place: just you (`user`), a role, the whole workspace (`tenant`), or with one of your agents. A memory can have a short name and description, a kind (fact, feedback or reference) and an end date after which Kit stops using it.
+
+**Standing instructions.** Tell Kit how things should go from now on and it keeps it:
+
+> "From now on, never put prices in social posts."
+
+Kit says the rule back to you, asks who it is for (you, a team, everyone, or one agent) and whether it has an end date, and saves it. If it clashes with an instruction that is already there, Kit shows you the old one and asks whether to replace it. Standing instructions are always in front of Kit and of the agents they apply to. Anyone can set one for themselves or for a team they are in; one for the whole workspace takes an admin. Only people set them: Kit won't take one from an email or a document it reads, and an agent can't write one for a team. You can change or remove the shared memories you saved yourself; an admin can change any of them.
+
+**What agents remember about you.** An agent that works on your behalf (your mailbox, say) keeps its notes about you separate: only that agent sees them, only when it is working for you, and you. Ask "what do you remember about me?" to list them, and tell Kit to change or forget any of them. Nobody else, admins included, can read them.
 
 ## Kept files
 
@@ -119,7 +129,41 @@ Kit tracks tasks for your team. Create them from conversation or explicitly:
 > "Create a todo to restock the paper towels, assign it to me."
 > "What tasks are overdue?"
 
-Tasks support priorities, due dates, role scoping, and an activity log. Use `list_tasks` to see open items or `complete_task` to mark one done. Use `snooze_task` (with `days` = any value 1–365; common picks are 1, 3, 7, 14, 30) to hide a todo from your swipe feed temporarily while keeping it active — worth doing for something urgent you've consciously deferred, since the feed shows urgent tasks only (see "Decisions and briefings"). To delete, set `status` to `cancelled` via `update_task` — it's a soft delete, recoverable by an admin via the DB if done accidentally.
+Tasks support priorities, due dates, role scoping, and an activity log. Use `list_tasks` to see open items or `complete_task` to mark one done. Use `snooze_task` (with `days` = any value 1–365; common picks are 1, 3, 7, 14, 30) to hide a todo from your swipe feed temporarily while keeping it active — worth doing for something urgent you've consciously deferred, since the feed shows urgent tasks only (see "Decisions and briefings"). To delete, use `cancel_task` (optionally with a `reason`, which is recorded on the task) or set `status` to `cancelled` via `update_task` — it's a soft delete, recoverable by an admin via the DB if done accidentally. `find_similar_tasks` searches open and closed tasks for ones like a piece of text, which is the quick way to check whether something is already tracked.
+
+## Agents
+
+An admin can set up **agents**: named AI teammates with one job each (a copywriter, an inbox triager), each with its own instructions, roles and tools. An agent works tasks assigned to it, and anything it wants to send outside Kit waits for someone in the task's role to approve it on a card.
+
+You can give work to any agent that shares a role with you (admins can use all of them):
+
+- **In Slack**, start a message to Kit with the agent's name: "@Kit Copywriter, two Instagram posts for Friday's trivia". Or just ask Kit, and it hands the request to the right agent. Each thing you ask for becomes its own task, and the agent works them side by side.
+- The agent answers **in the same thread**, under its own name. Your message gets 👀 while it works, ✅ when everything you asked for is done, and ⚠️ if it is stuck and needs you.
+- **Reply in the thread** when the agent is waiting on you (⚠️): your reply is added to the task as a comment, gets a 📥 so you can see it landed, and the agent picks it up. While it is still working on several things at once, a plain reply is not passed on; mention Kit instead.
+- An agent only posts in a Slack thread it was asked in. An admin can also give it a **home channel** (`update_agent` `home_channel`) for work that did not start in Slack; without one it reports on the task only.
+- **Anywhere else** (the web console, MCP), assign a task to the agent, or use `handoff`. `list_agents` shows who you can hand work to.
+
+**Schedules.** An admin can put an agent on a schedule (`schedule_agent` with a cron expression and what to do each time; `list_agent_schedules`; `update_agent_schedule` to change, pause, resume or delete one). A scheduled run starts within a few minutes of its time, a time missed while Kit was down is not made up, and its summary is kept on the run (`list_agent_runs`). A schedule can run once per person in a group (`subjects`): each of those runs is about one person and can use only that person's mailbox and what the agent remembers about them.
+
+**Built-in agents.** Two come ready-made, both off until an admin turns them on. `add_builtin_agent` creates one with its charter and tools in one step (`kind: copywriter` or `kind: inbox_triage`; leave `kind` out to list them).
+
+- **Copywriter** drafts the copy for each item on the events promo list as it comes due. Turn it on with `events_promo_copywriter` (`agent`, and the `role` whose people approve drafts). Each draft arrives as a card: **Approve and mark done** marks the promo item done, **Decline** leaves it due. It posts nothing itself. `off: true` turns it off and the promo list works as before.
+- **Inbox Triage** does email intake as an agent: one run per person with intake on, turning mail that needs action into tasks in that person's primary role, assigned to them. Turn it on with `schedule_agent` (`agent: Inbox Triage`, `subjects: email_intake`, `cron_expr: 6,21,36,51 * * * *`, `instructions: Triage the new mail.`). While it is on, the original intake leaves the workspace's mailboxes to it; pause or delete the schedule (or disable the agent) and the original intake takes over again. Either way nothing is read twice or replayed. It cannot send or post anything. To teach it, cancel a task it made with a reason ("cancel that, I never read these"): Kit asks whether to ignore similar mail, and if you say yes the agent follows that for your mail only. An admin sees that a run happened, its summary and cost, but only you can open the full record of a run about your mail.
+
+**Limits.** Each agent has a turn limit per run (default 20), a number of tries per task (default 5) and a daily budget (default $5, an estimate), all set with `update_agent`. Over budget, new runs wait until the next day. `docs/agents.md` in the Kit repository has the full guide.
+
+## Your own Anthropic key
+
+By default Kit's AI runs on Kit's Anthropic account. An admin can put the workspace on its own Anthropic API key instead, so the usage shows up on your Anthropic bill.
+
+> "Set our Anthropic key."
+
+Kit replies with a one-time link to a secure form; paste the key there. It never goes through chat. Kit checks the key with Anthropic before saving it. New work for your workspace then uses it; anything already running (an agent partway through a task, say) finishes on the key it started with. The same form is on the console's **Integrations** page, under **Connect**.
+
+- It must be an API key from the Claude Console. A Claude Pro, Max or Team sign-in token (`sk-ant-oat...`) is refused: Anthropic's terms don't allow Kit to run on a subscription.
+- "What Anthropic key are we using?" shows whether you're on your own key or Kit's, and the key's last four characters. Kit never shows the whole key.
+- "Clear our Anthropic key", or **Disconnect** on the Integrations page, puts you back on Kit's key once an admin approves the card. To swap keys, just set a new one (**Reconnect**).
+- If Anthropic says your key is invalid or revoked, Kit's AI stops working for your workspace: it does not quietly switch to its own key. Anyone who messages Kit is told why, and admins get a card. Fix it on the console's **Integrations** page (Reconnect or Disconnect), since Kit can't help in chat until the key works. If the key starts working again by itself, Kit notices and carries on.
 
 ## Web console
 

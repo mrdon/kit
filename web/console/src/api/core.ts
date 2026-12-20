@@ -327,8 +327,12 @@ export const coreApi = {
       provider,
       auth_type: authType,
     }),
+  // Resolves to nothing when the integration was removed, or to a message
+  // when removing it needs approval and a card was filed instead.
   integrationDelete: (id: string) =>
-    apiDelete<void>(`/integrations/${encodeURIComponent(id)}`),
+    apiDelete<{ queued?: boolean; message?: string } | undefined>(
+      `/integrations/${encodeURIComponent(id)}`,
+    ),
 
   apps: () => apiGet<WorkspaceApp[]>('/apps'),
   setApp: (name: string, enabled: boolean) =>

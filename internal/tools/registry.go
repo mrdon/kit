@@ -66,7 +66,10 @@ type ExecContext struct {
 	Session  *models.Session
 	Channel  string
 	ThreadTS string
-	Svc      *services.Services
+	// MessageTS is the Slack message that started this run, when there is
+	// one. It equals ThreadTS for a message that began its own thread.
+	MessageTS string
+	Svc       *services.Services
 
 	// images collects pictures attached by the running handler; see
 	// AttachImage.
@@ -124,6 +127,11 @@ type ExecContext struct {
 	// instead of as a user; User is nil.
 	Device *models.Actor
 
+	// SubjectUserID is the person a named agent's run is about, if any.
+	// Caller() carries it so the memory tools can reach that agent's
+	// memory about that person and nobody else's.
+	SubjectUserID *uuid.UUID
+
 	// GateRoleScopes scopes any approval card minted in this run to these
 	// roles instead of the whole tenant. A named agent's run sets it to the
 	// role that owns its task, so only that team sees (and can approve)
@@ -153,6 +161,9 @@ func (ec *ExecContext) Caller() *services.Caller {
 	}
 	cr, _ := services.NewRoleService(ec.Pool).ResolveCallerRoles(ec.Ctx, ec.Tenant, ec.User.ID)
 	caller := services.NewUserCaller(ec.Tenant, ec.User, cr)
+	if caller.AgentUser {
+		caller.SubjectUserID = ec.SubjectUserID
+	}
 	if ec.TaskID != nil {
 		// A scheduled job acts as its owner, but says so: the agent
 		// caller keeps the owner's authority and adds the job's name.
@@ -414,7 +425,11 @@ func (r *Registry) DropGatedTools() {
 // only if the model needs it from the very first turn without a
 // search round-trip.
 var alwaysLoaded = map[string]bool{
-	"reply_in_thread":          true,
+	"reply_in_thread": true,
+	// Kit's router to named agents. Its description is where the model
+	// learns which agents the person may use, so it can't sit behind a
+	// search.
+	"handoff":                  true,
 	"post_to_channel":          true,
 	"dm_user":                  true,
 	"search_skills":            true,

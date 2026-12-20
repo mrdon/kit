@@ -302,7 +302,7 @@ func TestWake_ClosingTaskCancelsPendingApproval(t *testing.T) {
 		t.Fatalf("setup: want one pending card and a waiting run, got %d cards, run %s", len(pending), w.onlyRun().Status)
 	}
 
-	if _, err := task.Service().Cancel(w.ctx, w.maya, tk.ID); err != nil {
+	if _, err := task.Service().Cancel(w.ctx, w.maya, tk.ID, ""); err != nil {
 		t.Fatalf("cancelling task: %v", err)
 	}
 	if n := len(w.pendingCards()); n != 0 {

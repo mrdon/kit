@@ -157,13 +157,13 @@ func (r *runner) finish(ctx context.Context, job *models.Job, failure string) {
 	}
 	var err error
 	if job.RunOnce {
-		err = models.CompleteTask(ctx, r.d.Pool, job.TenantID, job.ID, lastErr)
+		_, err = models.CompleteTask(ctx, r.d.Pool, job.TenantID, job.ID, job.ClaimToken, lastErr)
 	} else {
 		next, cerr := models.NextCronRun(job.CronExpr, job.Timezone, time.Now())
 		if cerr != nil {
 			next = time.Now().Add(time.Hour)
 		}
-		err = models.UpdateJobAfterRun(ctx, r.d.Pool, job.TenantID, job.ID, next, lastErr)
+		_, err = models.UpdateJobAfterRun(ctx, r.d.Pool, job.TenantID, job.ID, job.ClaimToken, next, lastErr)
 	}
 	if err != nil {
 		slog.Error("recording script job run", "job_id", job.ID, "error", err)

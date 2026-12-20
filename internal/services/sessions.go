@@ -1,6 +1,7 @@
 package services
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -64,9 +65,10 @@ func FormatSession(s *models.Session) string {
 // FormatSessionEvent renders a session event as a human-readable line.
 func FormatSessionEvent(e *models.SessionEvent) string {
 	// Compact the JSON data for display
-	data := string(e.Data)
+	raw := withoutThinkingSignatures(e.Data)
+	data := string(raw)
 	var compact json.RawMessage
-	if json.Unmarshal(e.Data, &compact) == nil {
+	if json.Unmarshal(raw, &compact) == nil {
 		if b, err := json.Marshal(compact); err == nil {
 			data = string(b)
 		}
@@ -86,4 +88,45 @@ func FormatSessionEvents(events []models.SessionEvent) string {
 		b.WriteByte('\n')
 	}
 	return b.String()
+}
+
+// withoutThinkingSignatures drops the opaque parts of thinking blocks
+// from an event's JSON: the signature on a thinking block and the payload
+// of a redacted one. They are hundreds of base64 characters that mean
+// nothing to a reader and push what the model did out of the line. Data
+// with neither comes back untouched, key order included.
+func withoutThinkingSignatures(data []byte) []byte {
+	if !bytes.Contains(data, []byte(`"signature"`)) && !bytes.Contains(data, []byte(`"redacted_thinking"`)) {
+		return data
+	}
+	var v any
+	if err := json.Unmarshal(data, &v); err != nil {
+		return data
+	}
+	stripThinking(v)
+	out, err := json.Marshal(v)
+	if err != nil {
+		return data
+	}
+	return out
+}
+
+func stripThinking(v any) {
+	switch x := v.(type) {
+	case []any:
+		for _, item := range x {
+			stripThinking(item)
+		}
+	case map[string]any:
+		switch x["type"] {
+		case "thinking":
+			delete(x, "signature")
+		case "redacted_thinking":
+			delete(x, "signature")
+			delete(x, "data")
+		}
+		for _, item := range x {
+			stripThinking(item)
+		}
+	}
 }

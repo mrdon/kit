@@ -72,7 +72,7 @@ func (s *Scheduler) executeAgentTask(ctx context.Context, job models.Job) {
 		} else if err != nil {
 			slog.Warn("loading resume session for job, falling back to fresh", "job_id", job.ID, "error", err)
 		}
-		if err := models.ClearTaskResumeSession(ctx, s.pool, tenant.ID, job.ID); err != nil {
+		if err := models.ClearTaskResumeSession(ctx, s.pool, tenant.ID, job.ID, *job.ResumeSessionID); err != nil {
 			slog.Warn("clearing resume_session_id", "job_id", job.ID, "error", err)
 		}
 	}
@@ -143,25 +143,51 @@ func (s *Scheduler) executeAgentTask(ctx context.Context, job models.Job) {
 	}
 	s.notifyJobOutcome(ctx, job, lastError)
 
+	s.finishAgentJob(ctx, job, lastError)
+}
+
+// finishAgentJob does an agent job's post-run bookkeeping: a one-time job
+// is completed, a recurring one gets its next run. Both writes are fenced
+// on the claim the run was made under, and both put the job straight back
+// in the queue when a decision it filed was answered while it ran.
+func (s *Scheduler) finishAgentJob(ctx context.Context, job models.Job, lastError *string) {
+	var (
+		rel models.JobRelease
+		err error
+	)
+	ctx, cancel := releaseCtx(ctx)
+	defer cancel()
 	if job.RunOnce {
-		if err := models.CompleteTask(ctx, s.pool, job.TenantID, job.ID, lastError); err != nil {
-			slog.Error("completing one-time job", "job_id", job.ID, "error", err)
+		rel, err = models.CompleteTask(ctx, s.pool, job.TenantID, job.ID, job.ClaimToken, lastError)
+	} else {
+		nextRun, cronErr := models.NextCronRun(job.CronExpr, job.Timezone, time.Now())
+		if cronErr != nil {
+			// Left 'running', the row would be recovered and run again
+			// every few minutes for as long as its cron stays broken.
+			slog.Error("computing next run", "job_id", job.ID, "error", cronErr)
+			rel, err = models.ParkJob(ctx, s.pool, job.TenantID, job.ID, job.ClaimToken,
+				"cannot schedule the next run: "+cronErr.Error())
+		} else {
+			rel, err = models.UpdateJobAfterRun(ctx, s.pool, job.TenantID, job.ID, job.ClaimToken, nextRun, lastError)
 		}
-		slog.Info("one-time job completed", "job_id", job.ID)
-		return
 	}
+	s.afterRelease(job, rel, err)
+}
 
-	nextRun, err := models.NextCronRun(job.CronExpr, job.Timezone, time.Now())
-	if err != nil {
-		slog.Error("computing next run", "job_id", job.ID, "error", err)
-		return
+// afterRelease logs what a post-run write did and wakes the lanes when it
+// requeued the job.
+func (s *Scheduler) afterRelease(job models.Job, rel models.JobRelease, err error) {
+	switch {
+	case err != nil:
+		slog.Error("recording job outcome", "job_id", job.ID, "error", err)
+	case !rel.Applied:
+		slog.Warn("job finished without its claim; leaving the row to its new owner", "job_id", job.ID)
+	case rel.Requeued:
+		slog.Info("job requeued to resume", "job_id", job.ID)
+		s.Kick()
+	default:
+		slog.Info("job completed", "job_id", job.ID)
 	}
-
-	if err := models.UpdateJobAfterRun(ctx, s.pool, job.TenantID, job.ID, nextRun, lastError); err != nil {
-		slog.Error("updating job after run", "job_id", job.ID, "error", err)
-	}
-
-	slog.Info("job completed", "job_id", job.ID, "next_run", nextRun)
 }
 
 // recordAgentTaskError handles the error-path bookkeeping for an agent
@@ -169,14 +195,5 @@ func (s *Scheduler) executeAgentTask(ctx context.Context, job models.Job) {
 // advance next_run_at) so the scheduler doesn't spin on a broken row.
 func (s *Scheduler) recordAgentTaskError(ctx context.Context, job models.Job, msg string) {
 	s.notifyJobOutcome(ctx, job, &msg)
-	if job.RunOnce {
-		_ = models.CompleteTask(ctx, s.pool, job.TenantID, job.ID, &msg)
-		return
-	}
-	nextRun, err := models.NextCronRun(job.CronExpr, job.Timezone, time.Now())
-	if err != nil {
-		slog.Error("computing next run for error recording", "job_id", job.ID, "error", err)
-		return
-	}
-	_ = models.UpdateJobAfterRun(ctx, s.pool, job.TenantID, job.ID, nextRun, &msg)
+	s.finishAgentJob(ctx, job, &msg)
 }

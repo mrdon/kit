@@ -39,7 +39,13 @@ func newRegistryFixture(t *testing.T) *registryFixture {
 	if err != nil {
 		t.Fatalf("creating tenant: %v", err)
 	}
-	t.Cleanup(func() { _, _ = pool.Exec(ctx, "DELETE FROM tenants WHERE id = $1", tenant.ID) })
+	t.Cleanup(func() {
+		// Not swallowed: a tenant that cannot be deleted (a row the test
+		// left behind that does not cascade) leaks one per run.
+		if _, err := pool.Exec(ctx, "DELETE FROM tenants WHERE id = $1", tenant.ID); err != nil {
+			t.Errorf("deleting the fixture's tenant: %v", err)
+		}
+	})
 
 	if _, err := models.GetOrCreateUser(ctx, pool, tenant.ID, "U_"+uuid.NewString()[:8], "Registry Tester", ""); err != nil {
 		t.Fatalf("creating user: %v", err)
@@ -115,7 +121,7 @@ func TestRegistryReconcile_CreatesRow(t *testing.T) {
 }
 
 // TestRegistryReconcile_LLMBoundLane pins the routing that keeps LLM work
-// serialized: a builtin registration that calls Anthropic must land in the
+// bounded: a builtin registration that calls Anthropic must land in the
 // agent lane, not the wide function lane.
 func TestRegistryReconcile_LLMBoundLane(t *testing.T) {
 	f := newRegistryFixture(t)
@@ -324,7 +330,13 @@ func TestRegistryCreator_NeverPicksAnAgent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("creating tenant: %v", err)
 	}
-	t.Cleanup(func() { _, _ = pool.Exec(ctx, "DELETE FROM tenants WHERE id = $1", tenant.ID) })
+	t.Cleanup(func() {
+		// Not swallowed: a tenant that cannot be deleted (a row the test
+		// left behind that does not cascade) leaks one per run.
+		if _, err := pool.Exec(ctx, "DELETE FROM tenants WHERE id = $1", tenant.ID); err != nil {
+			t.Errorf("deleting the fixture's tenant: %v", err)
+		}
+	})
 	s := &Scheduler{pool: pool}
 
 	// The agent is the tenant's first (and only) user.

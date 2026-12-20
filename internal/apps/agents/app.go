@@ -17,6 +17,7 @@ import (
 
 	"github.com/mrdon/kit/internal/agent"
 	"github.com/mrdon/kit/internal/apps"
+	"github.com/mrdon/kit/internal/apps/agents/agenthooks"
 	"github.com/mrdon/kit/internal/apps/cards"
 	"github.com/mrdon/kit/internal/apps/task"
 	"github.com/mrdon/kit/internal/crypto"
@@ -36,6 +37,9 @@ type AgentsApp struct {
 	// fails with a clear error rather than a nil dereference.
 	agent    *agent.Agent
 	slackFor SlackFactory
+	// enc opens the tenant's own Anthropic key, if it has one, so a run
+	// can use it and record that it did.
+	enc *crypto.Encryptor
 }
 
 var instance *AgentsApp
@@ -53,6 +57,7 @@ func Configure(ag *agent.Agent, enc *crypto.Encryptor, kicker Kicker) {
 		return
 	}
 	instance.agent = ag
+	instance.enc = enc
 	instance.svc.kicker = kicker
 	instance.slackFor = func(_ context.Context, tenant *models.Tenant) (*kitslack.Client, error) {
 		if enc == nil {
@@ -79,12 +84,22 @@ func Service() *AgentService {
 func (a *AgentsApp) Init(pool *pgxpool.Pool) {
 	a.pool = pool
 	a.svc = NewService(pool)
+	a.svc.slack = func(ctx context.Context, tenant *models.Tenant) (*kitslack.Client, error) {
+		if a.slackFor == nil {
+			return nil, errors.New("agents app is not configured")
+		}
+		return a.slackFor(ctx, tenant)
+	}
 	task.OnAgentWork = task.AgentWorkHooks{
 		CheckAssign: a.svc.checkAssign,
 		Notify:      a.svc.onTaskEvent,
+		CheckCode:   a.svc.checkCodeTrigger,
+		CodeWake:    a.svc.codeWake,
 	}
 	cards.SetAgentAnswerHook(a.svc.onCardAnswered)
+	agenthooks.SetTaskOfJob(a.svc.taskOfJob)
 	scheduler.RegisterJobRunner(&runner{app: a})
+	scheduler.RegisterJobRunner(&cronRunner{app: a})
 	a.registerSchedule()
 }
 
@@ -96,12 +111,12 @@ func (a *AgentsApp) SystemPrompt() string { return "" }
 
 func (a *AgentsApp) ToolMetas() []services.ToolMeta { return agentTools }
 
-func (a *AgentsApp) RegisterAgentTools(_ context.Context, registerer any, caller *services.Caller, isAdmin bool) {
+func (a *AgentsApp) RegisterAgentTools(ctx context.Context, registerer any, caller *services.Caller, isAdmin bool) {
 	r, ok := registerer.(*tools.Registry)
 	if !ok || a.svc == nil {
 		return
 	}
-	registerAgentTools(r, caller, isAdmin, a.svc)
+	registerAgentTools(ctx, r, caller, isAdmin, a.svc)
 	registerWorkspaceTools(r, caller, a.svc)
 }
 

@@ -10,7 +10,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mrdon/kit/internal/anthropic"
+	"github.com/mrdon/kit/internal/apps/agents"
 	"github.com/mrdon/kit/internal/crypto"
+	"github.com/mrdon/kit/internal/llmkeys"
 	"github.com/mrdon/kit/internal/models"
 	"github.com/mrdon/kit/internal/services"
 	kitslack "github.com/mrdon/kit/internal/slack"
@@ -49,9 +51,10 @@ func snapshotToolPolicies(ctx context.Context) map[string]tools.Policy {
 // makes the PolicyGate check pass; the resolve token threads through
 // to the handler as the idempotency key.
 //
-// The call runs as the approver, with the workspace's plain Slack client,
-// whoever asked for it. P2 of docs/agent-swarm.md posts under the agent's
-// persona here when the card's origin job is an agent_task.
+// The call runs as the approver, whoever asked for it. When the card was
+// filed by a named agent's run (its origin job is an agent_task), the
+// Slack client posts under that agent's name and icon, so a post a person
+// approved still reads as the agent's; otherwise it is the plain bot.
 //
 // We load tenant + user from the pool to populate ExecContext.
 // Session is nil — handlers for PolicyGate tools shouldn't depend on
@@ -87,6 +90,9 @@ func buildResolveToolExecutor(pool *pgxpool.Pool, svc *services.Services, enc *c
 		// tool that inspects ctx (future gate operations should) sees
 		// the approval marker too.
 		approvedCtx := approval.WithToken(ctx, approval.Mint(cardID, resolveToken))
+		// An approved tool may call the model (read_attachment, a poster
+		// tool): on the tenant's Anthropic key, like any other of its work.
+		approvedCtx = llmkeys.Stamp(approvedCtx, pool, enc, caller.TenantID)
 
 		botToken, err := enc.Decrypt(tenant.BotToken)
 		if err != nil {
@@ -97,7 +103,7 @@ func buildResolveToolExecutor(pool *pgxpool.Pool, svc *services.Services, enc *c
 		ec := &tools.ExecContext{
 			Ctx:     approvedCtx,
 			Pool:    pool,
-			Slack:   kitslack.NewClient(botToken),
+			Slack:   agents.PersonaForCard(ctx, caller.TenantID, cardID, kitslack.NewClient(botToken)),
 			Fetcher: fetcher,
 			Tenant:  tenant,
 			User:    user,
