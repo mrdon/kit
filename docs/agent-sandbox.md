@@ -1,6 +1,8 @@
 # Agent sandbox — kit-runner, kept files and library scripts
 
-Status: **R1 and R2 built** on the `agent-sandbox` branch; R3 and R4 proposed.
+Status: **R1, R2 and R4 built** on the `agent-sandbox` branch; R3 proposed.
+What R4 built, and where it differs from section 5, is in
+`docs/agent-sandbox-operations.md` under "Library scripts".
 Written 2026-12-19, split out of `docs/agent-swarm.md` so it can be built as a
 **separate track, in parallel**, by its own agent. Code references checked against
 `main` at `4ddb2f3`.

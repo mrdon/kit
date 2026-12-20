@@ -95,6 +95,14 @@ A kept file belongs to one of four places: an **agent** (its own working files; 
 
 Tools, in Slack and over MCP: `list_kept_files`, `get_kept_file`, `put_kept_file`, `get_file_history`, `delete_kept_file`. A file is at most 25 MB, and each file has a one-line note saying what it is for. Old versions and deleted files count toward a team's space until they expire; an admin can free it at once with `purge_kept_file`, which removes a file for good and always asks for approval first. Kit refuses to keep anything that looks like a password or key, and points you to the vault instead. If an agent and a person change the same file at once, nothing is overwritten: the agent's copy is saved beside it as `<name>.conflict-<run>` with a comment on the task. The same happens if you delete a file an agent is working on: it stays deleted.
 
+## Library scripts
+
+A **library script** is a small Python program your team saves once and runs whenever it is needed, on your own sandbox runner: summarise a spreadsheet, check a list, build a weekly report. A script says what arguments it takes and which kept files it reads. Running one costs no AI usage.
+
+Tools, in Slack and over MCP: `save_script`, `list_scripts`, `run_script`, `approve_script`. Saving always makes a **draft**; nothing runs until a person approves it. `approve_script` puts a card in the stack showing what changed since the last approved version and the output of a test run, and the script that runs afterwards is exactly what that card showed. Editing an approved script makes a new draft, and the approved one keeps running until the draft is approved. Admins can approve anything; in a role, someone other than the person who wrote the draft can approve it. Agents can write drafts for themselves and their roles but can never approve one. `save_script` with `retire: true` stops a script and pauses its schedules.
+
+To run a script on a schedule, use `create_job` with `script` (or `script_id`), `script_args` and `output`: where the result goes, one of a card, a Slack channel, a task or a memory. A scheduled script runs as you, with your permissions. If it fails three times in a row Kit sends you one DM, and one more when it works again.
+
 ## Tasks
 
 Kit tracks tasks for your team. Create them from conversation or explicitly:

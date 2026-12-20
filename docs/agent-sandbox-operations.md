@@ -294,6 +294,88 @@ configured but down, the listing still works (so a runner can still be
 revoked): runners connected to that Kit process show as online and the rest
 as "unknown".
 
+## Library scripts (R4 as built)
+
+A library script is a small Python program a team saves once and then runs
+many times: by a person (`run_script`, Slack or MCP), by an agent inside
+its run, or on a schedule with no model call. Tables: `scripts`,
+`script_versions`, `script_runs`, `script_jobs` (migration 164). Code:
+`internal/scripts/` (store, schema checking, diff, the executor, built-ins)
+and `internal/services/scripts*.go` (`ScriptService`, which holds every
+permission check); `internal/scripts/scriptjobs/` runs scheduled ones.
+
+**What runs is what was approved.** A version is immutable. `save_script`
+always writes a new draft version; the approved one keeps running until the
+draft is approved. `scripts.approved_version_id` and `approved_sha256` pin
+it, and every run re-checks that the version is the pinned one, was
+approved, and still hashes to that value (source, schemas, declared inputs
+and outputs, timeout). A mismatch runs nothing.
+
+**Approval** is `approve_script`, a gated tool on both surfaces. Calling it
+only files a decision card. Kit writes the card from the stored versions:
+the diff against the approved version, the schema, and the output of a
+sample run it makes there and then in a sandbox holding only the draft's
+own sample arguments and sample files. The card is bound to the draft (its
+id and a hash of its title and body are stored on the version), so a
+hand-made card, an edited or retitled card, a card pointed at other
+arguments, and a card for a draft that has since been replaced all approve
+nothing. No sample run (no runner online), no card.
+
+| | tenant script | role script | an agent's own script |
+|---|---|---|---|
+| See, run | everyone | role holders, admins | that agent, admins |
+| Save a draft | admins (people) | people in the role, admins; an agent holding the role, except `member` | that agent, admins |
+| Approve | admins | admins; a person in the role who did not write the draft | admins |
+| Retire | admins | people in the role, admins | admins |
+| Schedule | people who can run it | people who can run it | admins |
+
+An agent never approves, retires or schedules, and `approve_script` cannot
+be granted to one. An admin may approve their own draft (a business with one
+admin would otherwise have no way to approve anything); a non-admin may not.
+Built-in scripts (`internal/scripts/builtins/`, compiled in; `csv-summary`
+is the one shipped) are always approved, readable by everyone, and cannot
+be edited.
+
+**A run.** Arguments are checked against the script's input schema before
+any sandbox is opened, then written to `/workspace/in/args.json`; they
+never appear on a command line. A script declares the kept files it reads
+(an input names the argument that holds the file reference) and Kit copies
+them into `/workspace/in/` with the caller's own permissions. It writes
+`result.json` (checked against the output schema, if there is one) and its
+declared output files to `/workspace/out/`. The command is fixed: `python3
+-I` on a copy of the approved source that Kit writes for that run. The
+sandbox has no network and cannot call Kit. New kinds of input are added
+at `inputFetcher` in `internal/services/scripts_run.go`; only kept files
+exist today.
+
+Outside an agent run Kit opens a sandbox session of its own and closes it
+when the script ends. Inside an agent run the script uses that run's
+sandbox, and the approved scripts the agent can see are also on disk,
+read-only, under `/workspace/scripts/` (`builtin/`, `tenant/`,
+`role/<role>/`, `agent/`), with a short list of names and one-line
+descriptions in its prompt.
+
+With no runner online, or none free, the run fails with that error and is
+recorded as failed. Nothing runs on Kit's own machine.
+
+**Scheduled scripts** are `jobs` rows of type `script` in the `function`
+lane, created with `create_job` (`script` or `script_id`, `script_args`,
+`output`). The job runs as its owner: inputs are read and output is
+delivered with the owner's permissions, and only the owner can change its
+arguments or destination. Output goes to one of a decision card, a Slack
+channel, a task or a memory, always fenced and marked as script output.
+After 3 failures in a row the owner gets one Slack DM; nothing more is sent
+until a run succeeds, which sends one "working again". Retiring a script
+pauses its jobs.
+
+**Limits** (`internal/scripts/model.go`): source 32 KB; arguments 64 KB; an
+input file 10 MB, 10 inputs; stdout, stderr and each output file cut at
+64 KB; 2 minutes a run by default, 10 at most (`timeout_seconds`), 1 minute
+for a sample run; 4 script runs in flight per tenant (a fifth is refused,
+not queued); 500 scripts per tenant. `script_runs` rows are pruned after
+90 days by the `sandbox.prune` task. A run made by an agent working for one
+person keeps no arguments or output in `script_runs`.
+
 ## Local development
 
 `make dev` starts a local runner beside Kit (`scripts/dev-runner.sh`; `make
@@ -305,6 +387,7 @@ Without bubblewrap it says so and does nothing.
 ## Tests
 
     go test ./internal/sandbox/...  ./cmd/kit-runner/
+    go test ./internal/scripts/... ./internal/apps/agents/ -run 'Script|Store'
 
 Tests that need bubblewrap skip with a message where it is missing or
 blocked (`kit-runner check` says why). Kit-side tests use Redis when one
