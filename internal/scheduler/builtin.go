@@ -96,9 +96,13 @@ func (s *Scheduler) ExecuteBuiltinTask(ctx context.Context, job models.Job) {
 	nextRun, err := models.NextCronRun(job.CronExpr, job.Timezone, time.Now())
 	if err != nil {
 		slog.Error("computing next run for registered job", "job_id", job.ID, "error", err)
+		rel, perr := models.ParkJob(ctx, s.pool, job.TenantID, job.ID, job.ClaimToken,
+			"cannot schedule the next run: "+err.Error())
+		s.afterRelease(job, rel, perr)
 		return
 	}
-	if err := models.UpdateJobAfterRun(ctx, s.pool, job.TenantID, job.ID, nextRun, lastErr); err != nil {
-		slog.Error("updating registered job after run", "job_id", job.ID, "error", err)
+	rel, err := models.UpdateJobAfterRun(ctx, s.pool, job.TenantID, job.ID, job.ClaimToken, nextRun, lastErr)
+	if err != nil || !rel.Applied || rel.Requeued {
+		s.afterRelease(job, rel, err)
 	}
 }

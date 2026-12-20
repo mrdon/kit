@@ -9,6 +9,7 @@ package scheduler
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
 	"sync/atomic"
@@ -140,9 +141,13 @@ func (l *laneRunner) claimAndDispatch(ctx context.Context, tenantIDs []uuid.UUID
 		go func(job models.Job) {
 			defer l.wg.Done()
 			defer l.inFlight.Add(-1)
-			stop := l.heartbeat(ctx, &job)
+			// jobCtx ends when the claim is lost, so a job that no longer
+			// owns its row stops working on it.
+			jobCtx, lost := context.WithCancelCause(ctx)
+			defer lost(nil)
+			stop := l.heartbeat(ctx, &job, lost)
 			defer stop()
-			l.s.dispatchTask(ctx, &job)
+			l.s.dispatchTask(jobCtx, &job)
 		}(jobs[i])
 	}
 }
@@ -181,14 +186,39 @@ func (l *laneRunner) run(ctx context.Context) {
 // abandoned. A variable so tests can shorten it.
 var heartbeatInterval = time.Minute
 
+// heartbeatTimeout bounds one heartbeat write. Without it a heartbeat
+// stuck behind an exhausted pool blocks for good, the claim goes stale
+// unnoticed, and a second scheduler runs the job alongside this one.
+const heartbeatTimeout = 10 * time.Second
+
+// ErrClaimLost is the cancellation cause of a job's context when its
+// scheduler can no longer show the claim is its own.
+var ErrClaimLost = errors.New("job claim lost")
+
+// claimLostAfter is how long a claim may go without a successful
+// heartbeat before this process gives it up. It is short of
+// models.JobStaleAfter by two beats, so the job has been told to stop
+// before anyone else is allowed to take the row.
+func claimLostAfter() time.Duration {
+	return max(models.JobStaleAfter-2*heartbeatInterval, heartbeatInterval)
+}
+
 // heartbeat keeps a claimed job's claimed_at fresh for as long as this
 // process is running it, and returns the function that stops it. When the
 // process dies the refreshing stops with it, which is how everyone else
 // can tell the job was abandoned rather than slow.
-func (l *laneRunner) heartbeat(ctx context.Context, job *models.Job) (stop func()) {
+//
+// It also notices the claim being lost, and calls lost: at once when the
+// row is no longer running under this claim (it was recovered, re-claimed
+// or finished elsewhere), and after claimLostAfter of failed writes, when
+// the row may have been taken and this process cannot tell.
+func (l *laneRunner) heartbeat(ctx context.Context, job *models.Job, lost context.CancelCauseFunc) (stop func()) {
 	done := make(chan struct{})
+	// Read once, here: the goroutine below outlives the caller's defer by
+	// a moment, and tests change these between jobs.
+	hb := beatClock{every: heartbeatInterval, lostAfter: claimLostAfter(), lastOK: time.Now()}
 	go func() {
-		ticker := time.NewTicker(heartbeatInterval)
+		ticker := time.NewTicker(hb.every)
 		defer ticker.Stop()
 		for {
 			select {
@@ -197,11 +227,44 @@ func (l *laneRunner) heartbeat(ctx context.Context, job *models.Job) (stop func(
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				if err := models.HeartbeatJob(ctx, l.s.pool, job.TenantID, job.ID); err != nil && ctx.Err() == nil {
-					slog.Warn("job heartbeat failed", "job_id", job.ID, "error", err)
+				if l.beat(ctx, job, &hb) {
+					continue
 				}
+				lost(ErrClaimLost)
+				return
 			}
 		}
 	}()
 	return func() { close(done) }
+}
+
+// beatClock is one job's heartbeat timing.
+type beatClock struct {
+	every     time.Duration
+	lostAfter time.Duration
+	lastOK    time.Time
+}
+
+// beat sends one heartbeat and reports whether the claim still stands.
+func (l *laneRunner) beat(ctx context.Context, job *models.Job, hb *beatClock) bool {
+	bctx, cancel := context.WithTimeout(ctx, min(heartbeatTimeout, hb.every))
+	defer cancel()
+	held, err := models.HeartbeatJob(bctx, l.s.pool, job.TenantID, job.ID, job.ClaimToken)
+	switch {
+	case ctx.Err() != nil:
+		return true // shutting down; nothing to conclude
+	case err != nil:
+		if time.Since(hb.lastOK) < hb.lostAfter {
+			slog.Warn("job heartbeat failed", "job_id", job.ID, "error", err)
+			return true
+		}
+		slog.Error("job heartbeat failing for too long; giving up the claim",
+			"job_id", job.ID, "since", time.Since(hb.lastOK).Round(time.Second), "error", err)
+		return false
+	case !held:
+		slog.Error("job claim is gone; stopping the job", "job_id", job.ID, "job_type", job.JobType)
+		return false
+	}
+	hb.lastOK = time.Now()
+	return true
 }

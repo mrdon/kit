@@ -2,6 +2,7 @@ package models
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -32,21 +33,38 @@ func CreateAgentTaskJobTx(ctx context.Context, tx pgx.Tx, tenantID, agentUserID 
 	return &job, nil
 }
 
-// ReleaseAgentTaskJob marks a claimed agent_task job completed, unless it
-// was requeued while it ran. A run that stops to wait for an approval
-// leaves its job completed; approving the card flips the job back to
-// active (RequeueJobForResumeTx). If the approval lands before the runner
-// gets here, the job is already active again and must stay that way, so
-// this only touches a row that is still 'running'.
-func ReleaseAgentTaskJob(ctx context.Context, pool *pgxpool.Pool, tenantID, jobID uuid.UUID, lastError *string) error {
-	_, err := pool.Exec(ctx, `
-		UPDATE jobs SET last_run_at = now(), status = $3, last_error = $4, claimed_at = NULL
-		WHERE tenant_id = $1 AND id = $2 AND status = $5
-	`, tenantID, jobID, JobStatusCompleted, lastError, JobStatusRunning)
-	if err != nil {
-		return fmt.Errorf("releasing agent run job: %w", err)
+// ReleaseAgentTaskJob marks a claimed agent_task job completed. claim is
+// the token of the claim the stretch ran under; a stretch that lost its
+// claim releases nothing. A nil claim releases the row whoever holds it,
+// for the sweep that ends a run nobody is behind any more.
+//
+// A run that stops to wait for an approval leaves its job completed, and
+// approving the card puts it back in the queue (RequeueJobForResumeTx).
+// If the approval landed while the stretch was still running, the resume
+// was recorded on the row instead and this write requeues it: the result
+// then says Requeued and the caller should kick the scheduler.
+func ReleaseAgentTaskJob(ctx context.Context, pool *pgxpool.Pool, tenantID, jobID uuid.UUID, claim *uuid.UUID, lastError *string) (JobRelease, error) {
+	if claim == nil {
+		var requeued bool
+		err := pool.QueryRow(ctx, `
+			WITH before AS (
+				SELECT id, requeue_pending FROM jobs
+				WHERE tenant_id = $1 AND id = $2 AND status = 'running' FOR UPDATE
+			)
+			UPDATE jobs j SET `+releaseSets(JobStatusCompleted, "j.next_run_at")+`, last_error = $3
+			FROM before b WHERE j.id = b.id AND j.tenant_id = $1
+			RETURNING b.requeue_pending`, tenantID, jobID, lastError).Scan(&requeued)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return JobRelease{}, nil
+		}
+		if err != nil {
+			return JobRelease{}, fmt.Errorf("releasing agent run job: %w", err)
+		}
+		return JobRelease{Applied: true, Requeued: requeued}, nil
 	}
-	return nil
+	return finishJob(ctx, pool, "releasing agent run job",
+		releaseSets(JobStatusCompleted, "j.next_run_at")+`, last_error = $4`,
+		tenantID, jobID, claim, lastError)
 }
 
 // PruneAgentTaskJobs deletes a tenant's finished agent_task jobs older than

@@ -64,3 +64,38 @@ func TestRecoveredJob_EndsTheRunItWasCarryingAsInterrupted(t *testing.T) {
 		t.Errorf("runs = %d, want a new one queued now the interrupted run has ended", n)
 	}
 }
+
+// A run found 'running' when its job is claimed is only "interrupted" if
+// the job was handed back from an abandoned claim. Claimed any other way,
+// a stretch may still be working it: this one must not fail the run, call
+// the model, or touch the task.
+func TestClaimOfARunningRunThatWasNotRecoveredLeavesItAlone(t *testing.T) {
+	w := newWorld(t)
+	a := w.agent("Promo Writer")
+	tk := w.assign("Write a post", a.UserID)
+	run := w.onlyRun()
+	if _, err := w.pool.Exec(w.ctx, `UPDATE agent_runs SET status = 'running', started_at = now() WHERE tenant_id = $1 AND id = $2`,
+		w.tenant.ID, run.ID); err != nil {
+		t.Fatalf("marking run running: %v", err)
+	}
+	w.runDue()
+
+	if n := len(w.llm.calls()); n != 0 {
+		t.Errorf("the second claim called the model %d time(s)", n)
+	}
+	if after, _ := getRun(w.ctx, w.pool, w.tenant.ID, run.ID); after.Status != StatusRunning || after.Error != "" {
+		t.Errorf("run = %s / %q, want left running for the stretch that has it", after.Status, after.Error)
+	}
+	got, events := w.taskNow(tk.ID)
+	if got.Status == "blocked" || len(commentsBy(events, a.UserID)) != 0 {
+		t.Errorf("task = %s with agent notes %q, want untouched", got.Status, commentsBy(events, a.UserID))
+	}
+	// If nobody is behind it after all, the sweep still ends it.
+	if _, err := w.pool.Exec(w.ctx, `UPDATE agent_runs SET started_at = now() - interval '2 hours', created_at = now() - interval '2 hours' WHERE tenant_id = $1 AND id = $2`,
+		w.tenant.ID, run.ID); err != nil {
+		t.Fatalf("ageing the run: %v", err)
+	}
+	if n, err := w.svc.FailStuckRuns(w.ctx, w.tenant.ID, StuckRunAfter); err != nil || n != 1 {
+		t.Fatalf("FailStuckRuns = %d, %v; want the abandoned run", n, err)
+	}
+}

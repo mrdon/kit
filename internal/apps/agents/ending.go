@@ -99,8 +99,11 @@ func (s *AgentService) followUp(ctx context.Context, r *Run) {
 // that old was cut off: Kit was killed mid-run and nothing came back for
 // it. Without this it would hold its task's live slot forever and swallow
 // every later wake.
-func (s *AgentService) FailStuckRuns(ctx context.Context, tenantID uuid.UUID, claimedBefore time.Time) (int, error) {
-	runs, err := stuckRuns(ctx, s.pool, tenantID, claimedBefore)
+//
+// olderThan is measured on the database's clock, which is the one that
+// stamped the claim: this process's clock can disagree with it.
+func (s *AgentService) FailStuckRuns(ctx context.Context, tenantID uuid.UUID, olderThan time.Duration) (int, error) {
+	runs, err := stuckRuns(ctx, s.pool, tenantID, olderThan)
 	if err != nil {
 		return 0, err
 	}
@@ -118,7 +121,7 @@ func (s *AgentService) FailStuckRuns(ctx context.Context, tenantID uuid.UUID, cl
 		}
 		failed++
 		if r.JobID != nil {
-			if err := models.ReleaseAgentTaskJob(ctx, s.pool, tenantID, *r.JobID, &why); err != nil {
+			if _, err := models.ReleaseAgentTaskJob(ctx, s.pool, tenantID, *r.JobID, nil, &why); err != nil {
 				slog.Error("releasing stuck run's job", "run_id", r.ID, "error", err)
 			}
 		}

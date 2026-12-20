@@ -328,15 +328,17 @@ func agentJobIDs(ctx context.Context, q querier, tenantID, agentID uuid.UUID) ([
 	return ids, rows.Err()
 }
 
-// stuckRuns returns runs that have been 'running' since before the cutoff,
-// measured from when their job was last claimed.
-func stuckRuns(ctx context.Context, q querier, tenantID uuid.UUID, claimedBefore time.Time) ([]Run, error) {
+// stuckRuns returns runs that have been 'running' for longer than
+// olderThan, measured from when their job's claim was last refreshed and
+// against the database's own clock (every time compared here was stamped
+// by now() in SQL).
+func stuckRuns(ctx context.Context, q querier, tenantID uuid.UUID, olderThan time.Duration) ([]Run, error) {
 	rows, err := q.Query(ctx,
 		`SELECT `+runColumns+` FROM agent_runs
 		 WHERE tenant_id = $1 AND status = 'running'
 		   AND COALESCE((SELECT j.claimed_at FROM jobs j
 		                 WHERE j.tenant_id = agent_runs.tenant_id AND j.id = agent_runs.job_id),
-		                started_at, created_at) < $2`, tenantID, claimedBefore)
+		                started_at, created_at) < now() - $2::interval`, tenantID, olderThan.String())
 	if err != nil {
 		return nil, fmt.Errorf("listing stuck runs: %w", err)
 	}

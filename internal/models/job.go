@@ -118,6 +118,14 @@ type Job struct {
 	// ClaimedAt is stamped when the row flips to 'running' and cleared on
 	// completion. Drives stuck-row recovery; nil when not running.
 	ClaimedAt *time.Time
+	// ClaimToken identifies the claim that flipped the row to 'running'.
+	// The scheduler's heartbeat and completion writes name it, so a run
+	// that lost its claim cannot write over the one that has it now. Nil
+	// on a row nobody has claimed, and on a job run by hand (RunJobNow).
+	ClaimToken *uuid.UUID
+	// RecoveredAt is when the stuck-row sweep last handed this row back
+	// from an abandoned claim; cleared when a run of it completes.
+	RecoveredAt *time.Time
 }
 
 // IsSystem reports whether this row was created by the code registry rather

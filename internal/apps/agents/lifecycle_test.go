@@ -242,7 +242,7 @@ func TestSweep_FailsRunsLeftRunningByAKilledProcess(t *testing.T) {
 	if err := task.Service().AddComment(w.ctx, w.maya, stuck.ID, "hello? any progress?"); err != nil {
 		t.Fatalf("comment: %v", err)
 	}
-	n, err := w.svc.FailStuckRuns(w.ctx, w.tenant.ID, time.Now().Add(-StuckRunAfter))
+	n, err := w.svc.FailStuckRuns(w.ctx, w.tenant.ID, StuckRunAfter)
 	if err != nil || n != 1 {
 		t.Fatalf("FailStuckRuns = %d, %v; want exactly the stuck one", n, err)
 	}
@@ -278,7 +278,7 @@ func TestSweep_FailsRunsLeftRunningByAKilledProcess(t *testing.T) {
 	}
 	// Another tenant's sweep doesn't reach in.
 	other := newWorld(t)
-	if n, err := other.svc.FailStuckRuns(other.ctx, other.tenant.ID, time.Now().Add(time.Hour)); err != nil || n != 0 {
+	if n, err := other.svc.FailStuckRuns(other.ctx, other.tenant.ID, -time.Hour); err != nil || n != 0 {
 		t.Errorf("another tenant's sweep failed %d runs (err %v)", n, err)
 	}
 }

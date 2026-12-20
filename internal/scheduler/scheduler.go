@@ -24,6 +24,14 @@ type Scheduler struct {
 	// gate, when set, says whether this process may claim and reconcile.
 	// It is false while a newer build is running (see internal/fence).
 	gate interface{ Active() bool }
+	// startedAt is when Start ran; zero for a scheduler that was never
+	// started (tests driving it by hand). See staleCutoff.
+	startedAt time.Time
+	// now is the clock staleCutoff reads; nil means time.Now.
+	now func() time.Time
+	// recoverTenants narrows recoverStuck to some tenants. Tests only:
+	// production recovers across the fleet.
+	recoverTenants []uuid.UUID
 }
 
 // SetGate makes every claim and reconcile pass ask gate first. Without one
@@ -69,6 +77,7 @@ func (s *Scheduler) Kick() {
 // Start launches the job runner. Builtin jobs (like profile sync) are ensured
 // on startup and run via the same job loop as user-created jobs.
 func (s *Scheduler) Start(ctx context.Context) {
+	s.startedAt = s.clock()
 	s.reconcileRegistry(ctx)
 	s.recoverStuck(ctx)
 	for _, lane := range s.lanes {
@@ -92,11 +101,38 @@ func (s *Scheduler) recoverStuck(ctx context.Context) {
 	if !s.active() {
 		return
 	}
-	if n, err := models.RecoverStuckTasks(ctx, s.pool, models.JobStaleAfter); err != nil {
+	if n, err := models.RecoverStuckTasksForTenants(ctx, s.pool, s.recoverTenants, s.staleCutoff()); err != nil {
 		slog.Warn("recovering stuck jobs", "error", err)
 	} else if n > 0 {
 		slog.Info("recovered stuck jobs", "count", n)
 	}
+}
+
+// A process that predates job heartbeats never refreshes claimed_at, so
+// the heartbeat-era cutoff (models.JobStaleAfter) would take a job such a
+// process has been running for a few minutes as abandoned and run it a
+// second time alongside it. That process can only be the one this one is
+// replacing in a deploy, and it is gone within legacyGrace of this one
+// starting; until then the pre-heartbeat cutoff applies.
+const (
+	legacyStaleAfter = 15 * time.Minute
+	legacyGrace      = 15 * time.Minute
+)
+
+// staleCutoff is how old a 'running' claim must be before recoverStuck
+// hands the row back.
+func (s *Scheduler) staleCutoff() time.Duration {
+	if !s.startedAt.IsZero() && s.clock().Sub(s.startedAt) < legacyGrace {
+		return max(legacyStaleAfter, models.JobStaleAfter)
+	}
+	return models.JobStaleAfter
+}
+
+func (s *Scheduler) clock() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
 }
 
 // registryReconcileInterval is how often the code registry is re-converged

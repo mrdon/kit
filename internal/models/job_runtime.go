@@ -9,6 +9,7 @@ package models
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -22,11 +23,13 @@ import (
 // used by queries that join or update-with-returning.
 const jobColumns = `id, tenant_id, created_by, description, cron_expr, timezone, ` +
 	`channel_id, run_once, job_type, status, next_run_at, last_run_at, last_error, ` +
-	`config, resume_session_id, model, skill_id, created_at, builtin_key, lane, claimed_at`
+	`config, resume_session_id, model, skill_id, created_at, builtin_key, lane, claimed_at, ` +
+	`claim_token, recovered_at`
 
 const jobColumnsT = `t.id, t.tenant_id, t.created_by, t.description, t.cron_expr, t.timezone, ` +
 	`t.channel_id, t.run_once, t.job_type, t.status, t.next_run_at, t.last_run_at, t.last_error, ` +
-	`t.config, t.resume_session_id, t.model, t.skill_id, t.created_at, t.builtin_key, t.lane, t.claimed_at`
+	`t.config, t.resume_session_id, t.model, t.skill_id, t.created_at, t.builtin_key, t.lane, t.claimed_at, ` +
+	`t.claim_token, t.recovered_at`
 
 // jobScanner is satisfied by both pgx.Row and pgx.Rows.
 type jobScanner interface {
@@ -39,7 +42,8 @@ func scanJob(s jobScanner) (Job, error) {
 	err := s.Scan(&t.ID, &t.TenantID, &t.CreatedBy, &t.Description, &t.CronExpr,
 		&t.Timezone, &t.ChannelID, &t.RunOnce, &t.JobType, &t.Status, &t.NextRunAt,
 		&t.LastRunAt, &t.LastError, &t.Config, &t.ResumeSessionID, &t.Model,
-		&t.SkillID, &t.CreatedAt, &t.BuiltinKey, &t.Lane, &t.ClaimedAt)
+		&t.SkillID, &t.CreatedAt, &t.BuiltinKey, &t.Lane, &t.ClaimedAt,
+		&t.ClaimToken, &t.RecoveredAt)
 	return t, err
 }
 
@@ -146,7 +150,7 @@ func claimDue(ctx context.Context, pool *pgxpool.Pool, tenantIDs []uuid.UUID, la
 			FOR UPDATE OF j SKIP LOCKED
 		)
 		UPDATE jobs t
-		SET status = $3, claimed_at = now()
+		SET status = $3, claimed_at = now(), claim_token = gen_random_uuid(), requeue_pending = false
 		FROM claimed c
 		WHERE t.id = c.id
 		RETURNING `+jobColumnsT,
@@ -176,16 +180,20 @@ func claimDue(ctx context.Context, pool *pgxpool.Pool, tenantIDs []uuid.UUID, la
 var JobStaleAfter = 5 * time.Minute
 
 // HeartbeatJob records that a claimed job is still being run, by
-// refreshing claimed_at. It touches only a row that is still 'running'.
-func HeartbeatJob(ctx context.Context, pool *pgxpool.Pool, tenantID, jobID uuid.UUID) error {
-	_, err := pool.Exec(ctx, `
+// refreshing claimed_at. It touches only a row that is still 'running'
+// under this claim, and reports whether it did: false means the claim is
+// gone (the row was recovered, re-claimed or finished by someone else)
+// and whoever is still running the job must stop.
+func HeartbeatJob(ctx context.Context, pool *pgxpool.Pool, tenantID, jobID uuid.UUID, claim *uuid.UUID) (bool, error) {
+	tag, err := pool.Exec(ctx, `
 		UPDATE jobs SET claimed_at = now()
 		WHERE tenant_id = $1 AND id = $2 AND status = $3
-	`, tenantID, jobID, JobStatusRunning)
+		  AND claim_token IS NOT DISTINCT FROM $4
+	`, tenantID, jobID, JobStatusRunning, claim)
 	if err != nil {
-		return fmt.Errorf("heartbeating job: %w", err)
+		return false, fmt.Errorf("heartbeating job: %w", err)
 	}
-	return nil
+	return tag.RowsAffected() > 0, nil
 }
 
 // RecoverStuckTasks resets any job stuck in 'running' older than the
@@ -198,54 +206,156 @@ func HeartbeatJob(ctx context.Context, pool *pgxpool.Pool, tenantID, jobID uuid.
 // predicate treated every freshly-created registry row as infinitely stale
 // and reset it the instant a sibling scheduler claimed it. created_at is
 // NOT NULL, so the coalesce always has a floor.
+//
+// The claim is dropped with the status (so whatever still holds it can no
+// longer heartbeat or complete the row) and recovered_at records that the
+// row was abandoned rather than finished.
 func RecoverStuckTasks(ctx context.Context, pool *pgxpool.Pool, olderThan time.Duration) (int64, error) {
+	return RecoverStuckTasksForTenants(ctx, pool, nil, olderThan)
+}
+
+// RecoverStuckTasksForTenants is RecoverStuckTasks narrowed to some
+// tenants; nil means all of them. Tests with a short cutoff use it so
+// they don't take other packages' running fixtures for abandoned.
+func RecoverStuckTasksForTenants(ctx context.Context, pool *pgxpool.Pool, tenantIDs []uuid.UUID, olderThan time.Duration) (int64, error) {
 	cmd, err := pool.Exec(ctx, `
-		UPDATE jobs SET status = $1, claimed_at = NULL
+		UPDATE jobs SET status = $1, claimed_at = NULL, claim_token = NULL, recovered_at = now()
 		WHERE status = $2
+		  AND ($4::uuid[] IS NULL OR tenant_id = ANY($4))
 		  AND COALESCE(claimed_at, last_run_at, created_at) < now() - $3::interval
-	`, JobStatusActive, JobStatusRunning, olderThan.String())
+	`, JobStatusActive, JobStatusRunning, olderThan.String(), tenantIDs)
 	if err != nil {
 		return 0, fmt.Errorf("recovering stuck jobs: %w", err)
 	}
 	return cmd.RowsAffected(), nil
 }
 
-// CompleteTask marks a one-time job as completed after execution.
-func CompleteTask(ctx context.Context, pool *pgxpool.Pool, tenantID, jobID uuid.UUID, lastError *string) error {
-	_, err := pool.Exec(ctx, `
-		UPDATE jobs SET last_run_at = now(), status = $3, last_error = $4, claimed_at = NULL
-		WHERE tenant_id = $1 AND id = $2
-	`, tenantID, jobID, JobStatusCompleted, lastError)
-	if err != nil {
-		return fmt.Errorf("completing job: %w", err)
+// JobRelease is what a post-run write did to the row.
+type JobRelease struct {
+	// Applied is false when the write touched nothing: the claim it was
+	// made under no longer owns the row, so the bookkeeping is somebody
+	// else's.
+	Applied bool
+	// Requeued is true when the row went straight back to due-now because
+	// a resume was asked for while it ran (RequeueJobForResumeTx). The
+	// caller should kick the scheduler.
+	Requeued bool
+}
+
+// claimFence is the WHERE clause every post-run write ends with. $1 is
+// the tenant, $2 the job and $3 the claim token.
+//
+// With a token, the write lands only while the row is still 'running'
+// under that claim: a run whose claim was recovered and taken by another
+// scheduler cannot overwrite the row the new claim owns. Without one (a
+// job run by hand through RunJobNow, which claims nothing) the write
+// lands unless a claim is in flight, whose own completion will do the
+// bookkeeping.
+const claimFence = ` tenant_id = $1 AND id = $2 AND (
+		($3::uuid IS NOT NULL AND status = 'running' AND claim_token = $3)
+		OR ($3::uuid IS NULL AND NOT (status = 'running' AND claim_token IS NOT NULL)))`
+
+// releaseSets is the SET list shared by the post-run writes. It clears
+// the claim and, when a resume was asked for mid-run, puts the row back
+// at the head of the queue instead of where the caller was sending it.
+// restStatus is the status the row would otherwise take and restNextRun
+// the next_run_at expression that goes with it. The row is aliased j.
+func releaseSets(restStatus JobStatus, restNextRun string) string {
+	return `last_run_at = now(), claimed_at = NULL, claim_token = NULL, recovered_at = NULL,
+		status = CASE WHEN j.requeue_pending THEN 'active' ELSE '` + string(restStatus) + `' END,
+		next_run_at = CASE WHEN j.requeue_pending THEN now() ELSE ` + restNextRun + ` END,
+		requeue_pending = false`
+}
+
+// finishJob runs one post-run write and reports what it did. args[0:3]
+// are tenant, job and claim token.
+func finishJob(ctx context.Context, pool *pgxpool.Pool, what, sets string, args ...any) (JobRelease, error) {
+	var requeued bool
+	err := pool.QueryRow(ctx, `
+		WITH before AS (
+			SELECT id, requeue_pending FROM jobs WHERE`+claimFence+` FOR UPDATE
+		)
+		UPDATE jobs j SET `+sets+`
+		FROM before b WHERE j.id = b.id AND j.tenant_id = $1
+		RETURNING b.requeue_pending`, args...).Scan(&requeued)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return JobRelease{}, nil
 	}
-	return nil
+	if err != nil {
+		return JobRelease{}, fmt.Errorf("%s: %w", what, err)
+	}
+	return JobRelease{Applied: true, Requeued: requeued}, nil
+}
+
+// CompleteTask marks a one-time job as completed after execution. claim
+// is the token of the claim the run was made under (Job.ClaimToken).
+func CompleteTask(ctx context.Context, pool *pgxpool.Pool, tenantID, jobID uuid.UUID, claim *uuid.UUID, lastError *string) (JobRelease, error) {
+	return finishJob(ctx, pool, "completing job",
+		releaseSets(JobStatusCompleted, "j.next_run_at")+`, last_error = $4`,
+		tenantID, jobID, claim, lastError)
 }
 
 // UpdateJobAfterRun updates last_run_at, next_run_at, and last_error
 // after execution. Flips status back to 'active' so the next cron tick
 // can re-claim this recurring job.
-func UpdateJobAfterRun(ctx context.Context, pool *pgxpool.Pool, tenantID, jobID uuid.UUID, nextRun time.Time, lastError *string) error {
+func UpdateJobAfterRun(ctx context.Context, pool *pgxpool.Pool, tenantID, jobID uuid.UUID, claim *uuid.UUID, nextRun time.Time, lastError *string) (JobRelease, error) {
+	return finishJob(ctx, pool, "updating job after run",
+		releaseSets(JobStatusActive, "$5::timestamptz")+`, last_error = $4`,
+		tenantID, jobID, claim, lastError, nextRun)
+}
+
+// ParkJob takes a job out of the schedule with the reason recorded,
+// because it cannot be scheduled again (its cron no longer parses). Left
+// 'running' it would be recovered and re-run every few minutes.
+func ParkJob(ctx context.Context, pool *pgxpool.Pool, tenantID, jobID uuid.UUID, claim *uuid.UUID, reason string) (JobRelease, error) {
 	_, err := pool.Exec(ctx, `
-		UPDATE jobs SET status = $5, last_run_at = now(), next_run_at = $3, last_error = $4, claimed_at = NULL
-		WHERE tenant_id = $1 AND id = $2
-	`, tenantID, jobID, nextRun, lastError, JobStatusActive)
+		UPDATE jobs SET requeue_pending = false WHERE`+claimFence, tenantID, jobID, claim)
 	if err != nil {
-		return fmt.Errorf("updating job after run: %w", err)
+		return JobRelease{}, fmt.Errorf("parking job: %w", err)
+	}
+	return finishJob(ctx, pool, "parking job",
+		releaseSets(JobStatusInactive, "j.next_run_at")+`, last_error = $4`,
+		tenantID, jobID, claim, reason)
+}
+
+// UnclaimJob hands a claimed job back untouched (status active, same
+// next_run_at) because nothing could run it. Only the claim that holds
+// the row may do so.
+func UnclaimJob(ctx context.Context, pool *pgxpool.Pool, tenantID, jobID uuid.UUID, claim *uuid.UUID) error {
+	_, err := pool.Exec(ctx, `
+		UPDATE jobs SET status = $4, claimed_at = NULL, claim_token = NULL
+		WHERE tenant_id = $1 AND id = $2 AND status = $5
+		  AND claim_token IS NOT DISTINCT FROM $3
+	`, tenantID, jobID, claim, JobStatusActive, JobStatusRunning)
+	if err != nil {
+		return fmt.Errorf("returning unclaimed job to active: %w", err)
 	}
 	return nil
 }
 
-// RequeueJobForResumeTx flips a job back to 'active' with next_run_at=now
-// and marks the session to resume into on the next scheduler claim. Used
-// by decision-resolution to wake a paused workflow. Runs inside the
-// caller's transaction so the event append, job flip, and resume marker
-// all land atomically.
+// RequeueJobForResumeTx marks the session to resume into and puts the job
+// back in the queue, due now. Used by decision-resolution to wake a paused
+// workflow. Runs inside the caller's transaction so the event append, job
+// flip, and resume marker all land atomically.
+//
+// A row that is 'running' is not touched beyond the marker: a card can be
+// answered while the run that filed it is still going, and flipping the
+// row to 'active' under its runner let a second runner claim it and run
+// the same job twice at once. The resume is recorded instead
+// (requeue_pending) and the finishing runner's own post-run write puts
+// the row back in the queue.
 func RequeueJobForResumeTx(ctx context.Context, tx pgx.Tx, tenantID, jobID, resumeSessionID uuid.UUID) error {
 	_, err := tx.Exec(ctx, `
-		UPDATE jobs SET status = $3, next_run_at = now(), resume_session_id = $4, claimed_at = NULL
+		UPDATE jobs SET
+			resume_session_id = $4,
+			requeue_pending = (status = $5),
+			next_run_at = CASE WHEN status = $5 THEN next_run_at ELSE now() END,
+			claimed_at  = CASE WHEN status = $5 THEN claimed_at ELSE NULL END,
+			claim_token = CASE WHEN status = $5 THEN claim_token ELSE NULL END,
+			recovered_at = CASE WHEN status = $5 THEN recovered_at ELSE NULL END,
+			status = CASE WHEN status = $5 THEN status ELSE $3 END
 		WHERE tenant_id = $1 AND id = $2
-	`, tenantID, jobID, JobStatusActive, resumeSessionID)
+	`, tenantID, jobID, JobStatusActive, resumeSessionID, JobStatusRunning)
 	if err != nil {
 		return fmt.Errorf("requeuing job for resume: %w", err)
 	}

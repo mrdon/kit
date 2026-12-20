@@ -48,8 +48,14 @@ func (r *runner) Run(ctx context.Context, job *models.Job) error {
 	// handed back by the startup recovery, long after.
 	rctx, cancel := detached(ctx)
 	defer cancel()
-	if err := models.ReleaseAgentTaskJob(rctx, r.app.pool, job.TenantID, job.ID, lastError); err != nil {
+	rel, err := models.ReleaseAgentTaskJob(rctx, r.app.pool, job.TenantID, job.ID, job.ClaimToken, lastError)
+	switch {
+	case err != nil:
 		slog.Error("releasing agent run job", "job_id", job.ID, "error", err)
+	case rel.Requeued && r.app.svc.kicker != nil:
+		// Its approval card was answered while this stretch was still
+		// running; the next stretch is due now.
+		r.app.svc.kicker.Kick()
 	}
 	return nil
 }
@@ -184,6 +190,17 @@ func (a *AgentsApp) loadRun(ctx context.Context, job *models.Job) (*runCtx, erro
 // when it did.
 func (a *AgentsApp) preflight(ctx context.Context, rc *runCtx) (stop bool, err error) {
 	switch {
+	case rc.run.Status == StatusRunning && rc.job.RecoveredAt == nil && rc.job.ClaimToken != nil:
+		// Claimed while already running, and not because the scheduler's
+		// stuck-row recovery handed the job back: the last claim was never
+		// found abandoned, so a stretch may still be working this run.
+		// It is that stretch's to finish and report (it will be told its
+		// claim is gone at its next heartbeat); failing the run here as
+		// "interrupted" would end work that is going fine.
+		slog.Warn("agent run claimed while a stretch may still be running it; leaving it alone",
+			"run_id", rc.run.ID, "job_id", rc.job.ID)
+		rc.parked = true // not ours to report on
+		return true, nil
 	case rc.run.Status == StatusRunning:
 		// Claimed while already running: the process that had it died, and
 		// the scheduler's stuck-row recovery handed the job back. What it

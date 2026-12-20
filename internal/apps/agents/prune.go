@@ -50,7 +50,7 @@ func (a *AgentsApp) registerSchedule() {
 		Run: func(ctx context.Context, job models.Job) error {
 			now := time.Now()
 			_, expireErr := a.svc.ExpireWaitingRuns(ctx, job.TenantID, now.Add(-ApprovalExpiry))
-			_, stuckErr := a.svc.FailStuckRuns(ctx, job.TenantID, now.Add(-StuckRunAfter))
+			_, stuckErr := a.svc.FailStuckRuns(ctx, job.TenantID, StuckRunAfter)
 			return errors.Join(expireErr, stuckErr)
 		},
 	})

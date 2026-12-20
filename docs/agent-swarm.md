@@ -256,6 +256,20 @@ back by a recovery pass that runs every minute, not only at startup. A recovered
 `agent_task` job finds its run still `running` and ends it as interrupted (note on the
 task, blocked). The agents app's hourly sweep is the second line, at 15 minutes.
 
+**Claims, as built** (migration 144): every claim mints `jobs.claim_token`. The
+heartbeat and every post-run write name it, so a run whose row was recovered and
+re-claimed cannot overwrite the new claim's row; its heartbeat touches no row, and
+its context is cancelled with `scheduler.ErrClaimLost`. A heartbeat that cannot get
+through (each has a 10 s timeout) gives the claim up two beats short of the stale
+cutoff, so the job is told to stop before anyone else may take it. A decision card
+answered while its job is still `running` no longer flips the row to `active` under
+its runner (which let the wider lane run one job twice at once): the resume is
+recorded (`requeue_pending`) and the finishing runner's own write requeues the job.
+Recovery stamps `recovered_at`; an `agent_task` claim that finds its run `running`
+ends it as interrupted only when that is set. For the first 15 minutes after start a
+scheduler uses the pre-heartbeat 15-minute cutoff, because the process a deploy
+replaces never heartbeats.
+
 ## 5. Handoff (P2)
 
 - Kit's existing loop (`internal/app.go`, and `internal/chat/chat.go` for console
