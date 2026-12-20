@@ -3,8 +3,7 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, type Agent, type AgentMeta, type ReviewProposal } from '../../api';
 import { useSetChatContext } from '../../chatContext';
 import AgentForm, { draftOf, toEdit, type AgentDraft } from './AgentForm';
-import BuiltinSwitch from './BuiltinSwitch';
-import Schedules from './Schedules';
+import Triggers from './Triggers';
 import RunsTable from './Runs';
 import Spend from './Spend';
 import Versions from './Versions';
@@ -13,7 +12,7 @@ import { usd } from './format';
 
 const TABS = [
   ['setup', 'Setup'],
-  ['schedules', 'Schedules'],
+  ['triggers', 'Triggers'],
   ['runs', 'Runs'],
   ['spend', 'Spend'],
   ['history', 'History'],
@@ -39,7 +38,7 @@ function applyProposal(d: AgentDraft, p: ReviewProposal): AgentDraft {
   }
 }
 
-// AgentDetail is one agent: its setup form, schedules, runs, spend,
+// AgentDetail is one agent: its setup form, triggers, runs, spend,
 // configuration history and reviews.
 export default function AgentDetail() {
   useSetChatContext('one agent in the admin Agents pages');
@@ -173,9 +172,6 @@ export default function AgentDetail() {
       )}
       {agent && (
         <>
-          {agent.builtin && (
-            <BuiltinSwitch agent={agent} onChanged={() => void load()} onError={setErr} />
-          )}
           <div className="agent-tabs" role="tablist">
             {TABS.map(([key, label]) => (
               <button
@@ -236,9 +232,7 @@ export default function AgentDetail() {
               </div>
             </section>
           )}
-          {tab === 'schedules' && meta && (
-            <Schedules agent={agent} meta={meta} onChanged={() => void load()} />
-          )}
+          {tab === 'triggers' && meta && <Triggers agent={agent} meta={meta} />}
           {tab === 'runs' && (
             <RunsTable
               filter={{ agent: agent.id, task: params.get('task') ?? undefined }}

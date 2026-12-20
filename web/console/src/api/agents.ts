@@ -10,28 +10,31 @@ export interface AgentTool {
   effect: string;
 }
 
-export interface AgentSchedule {
+// A trigger binding: one trigger kind connected to this agent and one
+// role. Personal kinds run only for people who opted in.
+export interface AgentTrigger {
   id: string;
-  name: string;
-  cron_expr: string;
-  timezone: string;
-  instructions: string;
-  subjects: string;
-  paused: boolean;
-  next_run_at: string | null;
-  last_run_at: string | null;
+  kind: string;
+  agent_id: string;
+  role: string;
+  enabled: boolean;
+  status: string;
   last_error: string;
+  personal: boolean;
+  opted_in: number;
+  settings: Record<string, unknown>;
+  last_polled_at: string | null;
 }
 
-export interface AgentBuiltin {
-  kind: string;
-  summary: string;
-  on: boolean;
-  detail: string;
-  // What the path this agent replaces is doing right now.
-  legacy: string;
-  needs_role: boolean;
-  can_switch: boolean;
+// What the server knows about one kind of trigger: shown beside the
+// settings editor.
+export interface TriggerKind {
+  name: string;
+  description: string;
+  settings: Record<string, unknown>;
+  personal: boolean;
+  single_binding: boolean;
+  untrusted_input: boolean;
 }
 
 export interface Agent {
@@ -47,10 +50,7 @@ export interface Agent {
   daily_budget_usd: number;
   roles: string[];
   tools: AgentTool[];
-  builtin_kind: string;
   updated_at: string;
-  schedules: AgentSchedule[];
-  builtin: AgentBuiltin | null;
   version: number;
   spent_today_usd: number;
 }
@@ -59,8 +59,7 @@ export interface AgentMeta {
   tools: AgentTool[];
   roles: string[];
   models: string[];
-  subject_sets: { name: string; description: string }[];
-  builtins: { kind: string; name: string; summary: string; needs_role: boolean }[];
+  trigger_kinds: TriggerKind[];
 }
 
 // AgentEdit is the form. On an edit every field is optional; roles and
@@ -196,12 +195,11 @@ export interface AgentReview {
   proposals: ReviewProposal[];
 }
 
-export interface ScheduleEdit {
-  name?: string;
-  cron_expr?: string;
-  instructions?: string;
-  subjects?: string;
-  paused?: boolean;
+export interface TriggerEdit {
+  kind?: string;
+  role?: string;
+  settings?: Record<string, unknown>;
+  enabled?: boolean;
 }
 
 const enc = encodeURIComponent;
@@ -211,21 +209,15 @@ export const agentsApi = {
   agentsMeta: () => apiGet<AgentMeta>('/agents/meta'),
   agent: (id: string) => apiGet<Agent>(`/agents/${id}`),
   createAgent: (body: AgentEdit) => apiPost<Agent>('/agents', body),
-  addBuiltinAgent: (body: { kind: string; name?: string; roles: string[] }) =>
-    apiPost<Agent>('/agents/builtin', body),
   updateAgent: (id: string, body: AgentEdit) => apiPatch<Agent>(`/agents/${id}`, body),
   deleteAgent: (id: string) => apiDelete<{ ok: boolean }>(`/agents/${id}`),
-  switchBuiltin: (id: string, on: boolean, role: string) =>
-    apiPost<{ message: string; moved: boolean; builtin: AgentBuiltin }>(
-      `/agents/${id}/builtin-switch`,
-      { on, role },
-    ),
-  createAgentSchedule: (id: string, body: ScheduleEdit) =>
-    apiPost<AgentSchedule>(`/agents/${id}/schedules`, body),
-  updateAgentSchedule: (scheduleId: string, body: ScheduleEdit) =>
-    apiPatch<AgentSchedule>(`/agent-schedules/${scheduleId}`, body),
-  deleteAgentSchedule: (scheduleId: string) =>
-    apiDelete<{ ok: boolean }>(`/agent-schedules/${scheduleId}`),
+  agentTriggers: (id: string) => apiGet<AgentTrigger[]>(`/agents/${id}/triggers`),
+  createAgentTrigger: (id: string, body: TriggerEdit) =>
+    apiPost<AgentTrigger>(`/agents/${id}/triggers`, body),
+  updateAgentTrigger: (triggerId: string, body: TriggerEdit) =>
+    apiPatch<AgentTrigger>(`/agent-triggers/${triggerId}`, body),
+  deleteAgentTrigger: (triggerId: string) =>
+    apiDelete<{ ok: boolean }>(`/agent-triggers/${triggerId}`),
   agentSpend: (id: string, days = 14) => apiGet<AgentSpend>(`/agents/${id}/spend?days=${days}`),
   agentSignals: (id: string, days = 7) =>
     apiGet<AgentSignals>(`/agents/${id}/signals?days=${days}`),

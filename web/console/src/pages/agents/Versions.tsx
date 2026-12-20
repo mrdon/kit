@@ -38,8 +38,8 @@ export default function Versions({ agentId, open, onRestored }: Props) {
 
   const restore = async (n: number) => {
     const note = window.prompt(
-      `Restore v${n}? The charter, model, limits, roles, tools and schedules go back to what they were. ` +
-        'It does not switch the agent on or off, and a schedule it re-creates comes back paused.\n\nWhy (optional):',
+      `Restore v${n}? The charter, model, limits, roles and tools go back to what they were. ` +
+        'It does not switch the agent on or off, and its triggers are left alone.\n\nWhy (optional):',
       '',
     );
     if (note === null) return;

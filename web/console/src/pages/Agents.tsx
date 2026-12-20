@@ -18,7 +18,6 @@ export default function Agents() {
   const [meta, setMeta] = useState<AgentMeta | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [draft, setDraft] = useState<AgentDraft | null>(null);
-  const [builtin, setBuiltin] = useState<{ kind: string; roles: string[] } | null>(null);
   const [busy, setBusy] = useState(false);
   const admin = me?.is_admin === true;
 
@@ -58,8 +57,6 @@ export default function Agents() {
     if (typeof body === 'string') return setErr(body);
     void act(() => api.createAgent(body));
   };
-  const kinds = meta?.builtins ?? [];
-  const picked = kinds.find((k) => k.kind === builtin?.kind);
 
   return (
     <div className="page">
@@ -71,7 +68,7 @@ export default function Agents() {
       {err && <div className="banner banner-error">{err}</div>}
 
       {agents && agents.length === 0 && !draft && (
-        <p className="empty">No agents yet. Create one, or add a built-in.</p>
+        <p className="empty">No agents yet. Create one, then bind a trigger to it.</p>
       )}
       <div className="card-list">
         {(agents ?? []).map((a) => (
@@ -82,7 +79,6 @@ export default function Agents() {
               <span className="card-detail">
                 {a.model.replace('anthropic:', '')} · {a.roles.join(', ') || 'no roles'} ·{' '}
                 {a.tools.length} tools
-                {a.builtin_kind && ' · built-in'}
               </span>
             </div>
             <div className="card-side">
@@ -97,19 +93,11 @@ export default function Agents() {
         ))}
       </div>
 
-      {!draft && !builtin && meta && (
+      {!draft && meta && (
         <div className="drawer-actions">
           <button className="btn" onClick={() => setDraft(emptyDraft())}>
             New agent
           </button>
-          {kinds.length > 0 && (
-            <button
-              className="btn btn-ghost"
-              onClick={() => setBuiltin({ kind: kinds[0].kind, roles: [] })}
-            >
-              Add a built-in
-            </button>
-          )}
         </div>
       )}
 
@@ -122,64 +110,6 @@ export default function Agents() {
               Create
             </button>
             <button className="btn btn-ghost" onClick={() => setDraft(null)}>
-              Cancel
-            </button>
-          </div>
-        </section>
-      )}
-
-      {builtin && meta && (
-        <section className="panel">
-          <h2 className="panel-title">Add a built-in agent</h2>
-          <label className="field">
-            Kind
-            <select
-              value={builtin.kind}
-              onChange={(e) => setBuiltin({ ...builtin, kind: e.target.value })}
-            >
-              {kinds.map((k) => (
-                <option key={k.kind} value={k.kind}>
-                  {k.name}
-                </option>
-              ))}
-            </select>
-            <span className="field-note">{picked?.summary}</span>
-          </label>
-          <div className="field">
-            Roles{picked?.needs_role ? ' (needs at least one)' : ''}
-            <div className="agent-checks">
-              {meta.roles.map((r) => (
-                <label key={r} className="check">
-                  <input
-                    type="checkbox"
-                    checked={builtin.roles.includes(r)}
-                    onChange={() =>
-                      setBuiltin({
-                        ...builtin,
-                        roles: builtin.roles.includes(r)
-                          ? builtin.roles.filter((x) => x !== r)
-                          : [...builtin.roles, r],
-                      })
-                    }
-                  />
-                  {r}
-                </label>
-              ))}
-            </div>
-          </div>
-          <p className="field-note">
-            It comes with its charter and tools. Its work stays off until you switch it on, on its
-            page.
-          </p>
-          <div className="drawer-actions">
-            <button
-              className="btn"
-              disabled={busy}
-              onClick={() => void act(() => api.addBuiltinAgent(builtin))}
-            >
-              Add
-            </button>
-            <button className="btn btn-ghost" onClick={() => setBuiltin(null)}>
               Cancel
             </button>
           </div>
