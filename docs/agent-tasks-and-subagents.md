@@ -334,7 +334,7 @@ a card. Marking the promo done when its card is approved needed no new hook:
 `agenthooks.OnDraftOptions` / `OnDraftAnswered` (registered by the events app in
 `promo_drafts.go`, called from the agents app when a drafted card is answered)
 already fix the card's two choices and mark the item done in code. Approval
-makes no model call. `TestCopywriter_DueItemBecomesADraftAndApprovalMarksItDone`
+makes no model call. `TestMarketing_DueItemBecomesADraftAndApprovalMarksItDone`
 covers trigger, draft, approval, done item and no wake end to end.
 
 **Not on Kit:** offer letters, payroll, receipts, QuickBooks credentials and the

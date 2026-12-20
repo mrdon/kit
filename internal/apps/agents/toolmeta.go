@@ -20,7 +20,7 @@ var agentTools = []services.ToolMeta{
 	},
 	{
 		Name: toolHandoff,
-		Description: "Hand work to one of this workspace's agents: named AI teammates with one job each (a copywriter, an inbox triager). " +
+		Description: "Hand work to one of this workspace's agents: named AI teammates with one job each (a marketer, an inbox triager). " +
 			"Use it when someone asks for something an agent is for, or names an agent. " +
 			"It creates one task per deliverable, assigned to the agent, and the agent starts on each at once, side by side: " +
 			"\"two posts\" is two tasks, not one. Give each task a title that stands on its own and a description with everything " +

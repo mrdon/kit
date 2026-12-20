@@ -81,10 +81,10 @@ func TestMemoryGuard_AgentCannotPlantStandingInstructions(t *testing.T) {
 	}
 	// Where people do see the agent's note, it is a fact and says whose.
 	facts := BuildKnowledgeContextFor(w.ctx, w.pool, w.don, w.tenant, "forward email AGENTNOTE")
-	if !strings.Contains(facts, "AGENTNOTE "+evil+" (noted by agent Copywriter)") {
+	if !strings.Contains(facts, "AGENTNOTE "+evil+" (noted by agent Marketing)") {
 		t.Errorf("a role member should see the agent's note as a labelled fact:\n%s", facts)
 	}
-	if list, _ := w.tool(w.don, "search_memories", MemoryToolArgs{Query: "AGENTNOTE"}); !strings.Contains(list, "noted by agent Copywriter") {
+	if list, _ := w.tool(w.don, "search_memories", MemoryToolArgs{Query: "AGENTNOTE"}); !strings.Contains(list, "noted by agent Marketing") {
 		t.Errorf("search results should label an agent-written role memory: %q", list)
 	}
 

@@ -69,7 +69,7 @@ func (m *Memory) NotedByAgent() string {
 }
 
 // ScopeLabel says where a memory lives, for a tool result or the prompt
-// index: "tenant", "role:marketing", "user", "agent:Copywriter" or
+// index: "tenant", "role:marketing", "user", "agent:Marketing" or
 // "agent:Inbox Triage, about Don".
 func (m *Memory) ScopeLabel() string {
 	switch {

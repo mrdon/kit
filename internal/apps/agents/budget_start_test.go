@@ -60,14 +60,14 @@ func TestBudget_IsCheckedAgainWhenARunStarts(t *testing.T) {
 // A task run is refused at its start the same way.
 func TestBudget_ATaskRunQueuedBeforeTheBudgetRanOutDoesNotStart(t *testing.T) {
 	w := newWorld(t)
-	a := w.agent("Copywriter", "list_tasks")
+	a := w.agent("Marketing", "list_tasks")
 	w.assign("Write the poster copy", a.UserID)
 	runs := w.runs()
 	if len(runs) != 1 || runs[0].Status != StatusQueued {
 		t.Fatalf("setup: runs = %+v, want one queued", runs)
 	}
 	zero := 0.0
-	if _, err := w.svc.Update(w.ctx, w.admin, "Copywriter", UpdateInput{DailyBudgetUSD: &zero}); err != nil {
+	if _, err := w.svc.Update(w.ctx, w.admin, "Marketing", UpdateInput{DailyBudgetUSD: &zero}); err != nil {
 		t.Fatal(err)
 	}
 	w.runDue()

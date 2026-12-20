@@ -209,7 +209,7 @@ func (a *App) HandleSlackEvent(teamID string, rawEvent json.RawMessage, eventTyp
 		Attachments: attachments,
 		Model:       anthropic.ModelSonnet(),
 	}
-	// "Copywriter, two posts for Friday" goes straight to the Copywriter.
+	// "Marketing, two posts for Friday" goes straight to the Marketing.
 	ctx = a.directToAgent(ctx, &in)
 	if err := a.Agent.Run(ctx, in); err != nil {
 		slog.Error("agent run failed", "error", err, "session_id", session.ID)

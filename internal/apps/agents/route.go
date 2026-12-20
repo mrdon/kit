@@ -7,7 +7,7 @@ package agents
 //   - A reply in a thread where an agent has open work becomes a comment
 //     on that work, which wakes the agent. No model is called to decide
 //     that.
-//   - A message that starts with an agent's name ("Copywriter, two posts
+//   - A message that starts with an agent's name ("Marketing, two posts
 //     for Friday") skips Kit choosing who should do it: Kit's loop runs
 //     with only the handoff tool, pinned to that agent, to split the
 //     request into tasks.

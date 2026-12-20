@@ -42,7 +42,7 @@ func TestHumanTaskClosedFromSlackGetsNoReactions(t *testing.T) {
 func TestClosingAnAgentsTaskReactsOffTheRequestPath(t *testing.T) {
 	w := newWorld(t)
 	api := w.useFakeSlack()
-	a := w.agent("Copywriter")
+	a := w.agent("Marketing")
 	tk := w.askedInSlack("Trivia post", a.UserID)
 	w.llm.script(callTool(toolFinishTaskRun, finish(OutcomeBlocked, "Which night is trivia?")))
 	w.runDue()
@@ -103,7 +103,7 @@ func TestReassignBetweenPeopleOnANonRoleScope(t *testing.T) {
 		t.Errorf("assignee = %v, want Omar", got.AssigneeUserID)
 	}
 	// An agent on such a task is still refused, with the scope as the reason.
-	a := w.agent("Copywriter")
+	a := w.agent("Marketing")
 	if _, err := task.Service().Update(w.ctx, w.admin, tk.ID, task.UpdateInput{NewAssigneeUserID: &a.UserID}); err == nil {
 		t.Error("an agent was given a task that belongs to no role")
 	}

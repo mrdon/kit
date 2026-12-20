@@ -28,7 +28,7 @@ func (w *world) open(in task.AgentTask) task.AgentTaskResult {
 
 func TestCodeTrigger_OpensOneDedupedTaskAndQueuesARun(t *testing.T) {
 	w := newWorld(t)
-	a := w.agent("Copywriter")
+	a := w.agent("Marketing")
 	in := task.AgentTask{
 		AgentUserID: a.UserID, RoleName: roleMarketing, Title: "Draft the trivia post",
 		DedupKey: "promo:" + uuid.NewString() + ":instagram:week_before",
@@ -66,7 +66,7 @@ func TestCodeTrigger_OpensOneDedupedTaskAndQueuesARun(t *testing.T) {
 
 func TestCodeTrigger_SkipsCleanlyWhenTheAgentCannotTakeIt(t *testing.T) {
 	w := newWorld(t)
-	a := w.agent("Copywriter")
+	a := w.agent("Marketing")
 	base := task.AgentTask{AgentUserID: a.UserID, RoleName: roleMarketing, Title: "Draft"}
 	key := func() string { return "promo:" + uuid.NewString() }
 

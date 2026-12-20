@@ -48,7 +48,7 @@ func newMemWorld(t *testing.T) *memWorld {
 	w.ada = w.person(w.tenant, "Ada Admin", models.RoleAdmin)
 	w.don = w.person(w.tenant, "Don", memRole)
 	w.eve = w.person(w.tenant, "Eve")
-	w.writer = w.agent(w.tenant, "Copywriter", memRole)
+	w.writer = w.agent(w.tenant, "Marketing", memRole)
 	w.triage = w.agent(w.tenant, "Inbox Triage", memRole)
 	return w
 }

@@ -16,7 +16,7 @@ func TestSlack_MessageNamingAnAgentAndItsRunsUseTheTenantsKey(t *testing.T) {
 	w := newWorld(t)
 	api := w.withKeys()
 	slack := w.useFakeSlack()
-	copywriter := w.agent("Copywriter")
+	marketing := w.agent("Marketing")
 	noUnstamped := llmkeystest.WatchUnstamped(t)
 
 	var kitCalls, runCalls int
@@ -27,10 +27,10 @@ func TestSlack_MessageNamingAnAgentAndItsRunsUseTheTenantsKey(t *testing.T) {
 		}
 		kitCalls++
 		if strings.Contains(requestText(t, req), `"type":"tool_result"`) {
-			return callTool(toolReplyInThread, map[string]any{"text": "Copywriter is on it."}), true
+			return callTool(toolReplyInThread, map[string]any{"text": "Marketing is on it."}), true
 		}
 		return callTool(toolHandoff, map[string]any{
-			"agent": "Copywriter",
+			"agent": "Marketing",
 			"tasks": []any{map[string]any{"title": "Trivia post", "description": "One post for trivia night."}},
 		}), true
 	}
@@ -41,14 +41,14 @@ func TestSlack_MessageNamingAnAgentAndItsRunsUseTheTenantsKey(t *testing.T) {
 	app.Agent, app.Encryptor = instance.agent, instance.enc
 	app.HandleSlackEvent(w.tenant.SlackTeamID, slackEventJSON(t, map[string]string{
 		"type": "app_mention", "user": w.slackID(w.maya.UserID), "channel": "C0KEYS",
-		"ts": "1700002000.000001", "text": "<@U0KIT> Copywriter, a post for trivia night",
+		"ts": "1700002000.000001", "text": "<@U0KIT> Marketing, a post for trivia night",
 	}), "app_mention")
 
 	if kitCalls == 0 {
 		t.Fatal("the named message never reached the model")
 	}
-	if got := w.tasksAssignedTo(copywriter); len(got) != 1 {
-		t.Fatalf("tasks handed to the Copywriter = %q, want one", got)
+	if got := w.tasksAssignedTo(marketing); len(got) != 1 {
+		t.Fatalf("tasks handed to the Marketing = %q, want one", got)
 	}
 	w.runDue()
 	if runCalls == 0 {

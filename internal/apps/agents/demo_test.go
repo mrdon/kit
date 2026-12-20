@@ -1,8 +1,8 @@
 package agents
 
 // The P2 demo of docs/agent-swarm.md, end to end: a Slack message asks the
-// Copywriter for two posts, and what comes back is two runs working at
-// once, each answering in the thread under the Copywriter's name and
+// Marketing for two posts, and what comes back is two runs working at
+// once, each answering in the thread under the Marketing's name and
 // filing a card with its draft, with the status reactions on the message
 // that asked.
 
@@ -59,10 +59,10 @@ func (d *demoModel) route(t *testing.T) func(anthropic.Request) (anthropic.Respo
 
 func (d *demoModel) kit(step int) anthropic.Response {
 	if step > 0 {
-		return callTool(toolReplyInThread, map[string]any{"text": "Copywriter is on it."})
+		return callTool(toolReplyInThread, map[string]any{"text": "Marketing is on it."})
 	}
 	return callTool(toolHandoff, map[string]any{
-		"agent": "Copywriter",
+		"agent": "Marketing",
 		"tasks": []any{
 			map[string]any{"title": demoPostOne, "description": "Instagram post for Friday's trivia night.", "due_date": d.due},
 			map[string]any{"title": demoPostTwo, "description": "A second, different Instagram post for Friday's trivia night.", "due_date": d.due},
@@ -91,17 +91,17 @@ func (d *demoModel) run(title string, step int) anthropic.Response {
 // demo is the world the demo runs in.
 type demo struct {
 	*world
-	slackAPI   *fakeSlack
-	copywriter *AgentDetail
-	model      *demoModel
+	slackAPI  *fakeSlack
+	marketing *AgentDetail
+	model     *demoModel
 }
 
 func newDemo(t *testing.T) *demo {
 	t.Helper()
 	w := newParallelWorld(t)
 	d := &demo{world: w, slackAPI: w.useFakeSlack()}
-	d.copywriter = w.agent("Copywriter", "create_decision")
-	w.persona(d.copywriter, ":writing_hand:")
+	d.marketing = w.agent("Marketing", "create_decision")
+	w.persona(d.marketing, ":writing_hand:")
 	d.model = &demoModel{due: nextFriday().Format("2006-01-02"), together: newMeeting(2)}
 	w.llm.route = d.model.route(t)
 	return d
@@ -127,7 +127,7 @@ func (d *demo) kitCalls() []anthropic.Request {
 	return out
 }
 
-// assertHandedOff checks the request became two tasks on the Copywriter's
+// assertHandedOff checks the request became two tasks on the Marketing's
 // desk that remember where they were asked, and returns them.
 func (d *demo) assertHandedOff() []task.Task {
 	d.t.Helper()
@@ -144,8 +144,8 @@ func (d *demo) assertHandedOff() []task.Task {
 		d.t.Errorf("task titles = %q", titles)
 	}
 	for _, tk := range tasks {
-		if tk.AssigneeUserID == nil || *tk.AssigneeUserID != d.copywriter.UserID {
-			d.t.Errorf("task %q is not assigned to the Copywriter", tk.Title)
+		if tk.AssigneeUserID == nil || *tk.AssigneeUserID != d.marketing.UserID {
+			d.t.Errorf("task %q is not assigned to the Marketing", tk.Title)
 		}
 		if tk.OriginSlackMessageTS != demoAskedTS {
 			d.t.Errorf("task %q origin message = %q, want the message that asked", tk.Title, tk.OriginSlackMessageTS)
@@ -180,10 +180,10 @@ func (d *demo) assertWorked(tasks []task.Task) {
 		}
 	}
 
-	// Each run answered where it was asked, as the Copywriter.
-	posts := d.slackAPI.postsAs("Copywriter")
+	// Each run answered where it was asked, as the Marketing.
+	posts := d.slackAPI.postsAs("Marketing")
 	if len(posts) != 2 {
-		d.t.Fatalf("posts as Copywriter = %d, want one per run; all posts: %+v", len(posts), d.slackAPI.posts())
+		d.t.Fatalf("posts as Marketing = %d, want one per run; all posts: %+v", len(posts), d.slackAPI.posts())
 	}
 	var said []string
 	for _, p := range posts {
@@ -191,7 +191,7 @@ func (d *demo) assertWorked(tasks []task.Task) {
 			d.t.Errorf("post went to %s/%s, want the thread it was asked in", p.str("channel"), p.str("thread_ts"))
 		}
 		if p.str("icon_emoji") != ":writing_hand:" {
-			d.t.Errorf("post icon_emoji = %q, want the Copywriter's icon", p.str("icon_emoji"))
+			d.t.Errorf("post icon_emoji = %q, want the Marketing's icon", p.str("icon_emoji"))
 		}
 		said = append(said, p.str("text"))
 	}
@@ -235,11 +235,11 @@ func (d *demo) assertWorked(tasks []task.Task) {
 	}
 }
 
-// "Copywriter, ..." goes straight to the Copywriter: Kit's loop is not
+// "Marketing, ..." goes straight to the Marketing: Kit's loop is not
 // asked who should do it or given anything to do but hand it off.
 func TestDemo_MessageNamingTheAgentBecomesTwoParallelPersonaRuns(t *testing.T) {
 	d := newDemo(t)
-	d.ask("Copywriter, two Instagram posts for Friday's trivia")
+	d.ask("Marketing, two Instagram posts for Friday's trivia")
 
 	kit := d.kitCalls()
 	if len(kit) != 1 {
@@ -252,7 +252,7 @@ func TestDemo_MessageNamingTheAgentBecomesTwoParallelPersonaRuns(t *testing.T) {
 		t.Errorf("tools offered for a named message = %v, want only handoff and the reply", got)
 	}
 	shown := requestText(t, kit[0])
-	if !strings.Contains(shown, "This message is for Copywriter") {
+	if !strings.Contains(shown, "This message is for Marketing") {
 		t.Error("the split should be told who the message is for")
 	}
 	// It has neither memory tool, so it is not told how to take a
@@ -260,7 +260,7 @@ func TestDemo_MessageNamingTheAgentBecomesTwoParallelPersonaRuns(t *testing.T) {
 	if strings.Contains(shown, standingInstructionGuidance) {
 		t.Error("the split was given the guidance that tells it to call save_memory, which it doesn't have")
 	}
-	if strings.Contains(shown, "Copywriter, two Instagram") {
+	if strings.Contains(shown, "Marketing, two Instagram") {
 		t.Error("the agent's name should be taken off the front of the request")
 	}
 	if left := d.slackAPI.standing(); len(left) != 0 {
@@ -272,7 +272,7 @@ func TestDemo_MessageNamingTheAgentBecomesTwoParallelPersonaRuns(t *testing.T) {
 	d.assertWorked(tasks)
 }
 
-// Without the name, Kit's own loop decides the Copywriter is who to ask
+// Without the name, Kit's own loop decides the Marketing is who to ask
 // and uses the handoff tool, whose description told it who it could use.
 func TestDemo_UnnamedRequestIsHandedOffByKitsLoop(t *testing.T) {
 	d := newDemo(t)
@@ -291,7 +291,7 @@ func TestDemo_UnnamedRequestIsHandedOffByKitsLoop(t *testing.T) {
 	if handoff == nil {
 		t.Fatalf("Kit's loop was not offered handoff; offered %v", offered(kit[0]))
 	}
-	if !strings.Contains(handoff.Description, "- Copywriter: Write promo copy for events.") {
+	if !strings.Contains(handoff.Description, "- Marketing: Write promo copy for events.") {
 		t.Errorf("handoff description should list the agents Maya can use, got: %s", handoff.Description)
 	}
 	assertHandoffFidelity(t, "Kit's loop", handoff.Description)
@@ -310,7 +310,7 @@ func TestDemo_UnnamedRequestIsHandedOffByKitsLoop(t *testing.T) {
 	}
 	plain := 0
 	for _, p := range d.slackAPI.posts() {
-		if p.str("text") == "Copywriter is on it." {
+		if p.str("text") == "Marketing is on it." {
 			plain++
 			if p.str("username") != "" {
 				t.Errorf("Kit's own reply went out as %q", p.str("username"))

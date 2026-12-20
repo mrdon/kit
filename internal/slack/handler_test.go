@@ -64,11 +64,11 @@ func TestHandler_AnotherAppsMentionIsProcessed(t *testing.T) {
 // must not come back in as a request: that is Kit talking to itself.
 func TestHandler_KitsOwnMentionIsDropped(t *testing.T) {
 	for name, event := range map[string]string{
-		"persona post, by app id":      `{"type":"app_mention","subtype":"bot_message","bot_id":"BKIT","app_id":"AKIT","username":"Copywriter","text":"<@UKIT> draft is ready","ts":"1.1","channel":"C1"}`,
-		"persona post, by bot profile": `{"type":"app_mention","bot_id":"BKIT","bot_profile":{"app_id":"AKIT"},"username":"Copywriter","text":"<@UKIT> draft is ready","ts":"1.1","channel":"C1"}`,
+		"persona post, by app id":      `{"type":"app_mention","subtype":"bot_message","bot_id":"BKIT","app_id":"AKIT","username":"Marketing","text":"<@UKIT> draft is ready","ts":"1.1","channel":"C1"}`,
+		"persona post, by bot profile": `{"type":"app_mention","bot_id":"BKIT","bot_profile":{"app_id":"AKIT"},"username":"Marketing","text":"<@UKIT> draft is ready","ts":"1.1","channel":"C1"}`,
 		"Kit's bot user":               `{"type":"app_mention","bot_id":"BKIT","user":"UKIT","text":"<@UKIT> hello me","ts":"1.1","channel":"C1"}`,
 		// A bot post that does not say which app it is could be Kit's own.
-		"bot post with no app id":    `{"type":"app_mention","bot_id":"BWHO","username":"Copywriter","text":"<@UKIT> draft is ready","ts":"1.1","channel":"C1"}`,
+		"bot post with no app id":    `{"type":"app_mention","bot_id":"BWHO","username":"Marketing","text":"<@UKIT> draft is ready","ts":"1.1","channel":"C1"}`,
 		"bot_message with no app id": `{"type":"app_mention","subtype":"bot_message","bot_id":"BWHO","user":"UOTHER","text":"<@UKIT> hi","ts":"1.1","channel":"C1"}`,
 	} {
 		if got := deliver(t, envelope(event)); len(got) != 0 {

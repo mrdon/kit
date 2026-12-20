@@ -58,7 +58,7 @@ func (w *world) userCount() int {
 func TestRouting_RepliesInAnAgentsThreadMidRunNeverRunKitInItsSession(t *testing.T) {
 	w := newWorld(t)
 	api := w.useFakeSlack()
-	a := w.agent("Copywriter")
+	a := w.agent("Marketing")
 	w.homeChannel(a, "C0HOME")
 	tk := w.assign("SECRET-NEWSLETTER-TITLE", a.UserID)
 
@@ -77,7 +77,7 @@ func TestRouting_RepliesInAnAgentsThreadMidRunNeverRunKitInItsSession(t *testing
 			return callTool(toolReplyInThread, map[string]any{"text": "Starting."}), true
 		}
 		if fired.CompareAndSwap(false, true) {
-			started := api.postsAs("Copywriter")[0].ts
+			started := api.postsAs("Marketing")[0].ts
 			app := w.slackApp()
 			reply := func(kind string, from *services.Caller, text string) {
 				app.HandleSlackEvent(w.tenant.SlackTeamID, slackEventJSON(t, map[string]string{
@@ -135,7 +135,7 @@ func TestRouting_RepliesInAnAgentsThreadMidRunNeverRunKitInItsSession(t *testing
 func TestRouting_KitNeverContinuesASessionThatBelongsToAnAgentRun(t *testing.T) {
 	w := newWorld(t)
 	api := w.useFakeSlack()
-	a := w.agent("Copywriter")
+	a := w.agent("Marketing")
 	tk := w.assign("Draft the newsletter", a.UserID)
 	w.llm.script(callTool(toolFinishTaskRun, finish(OutcomeDone, "Drafted.")))
 	w.runDue()
@@ -171,7 +171,7 @@ func TestRouting_KitNeverContinuesASessionThatBelongsToAnAgentRun(t *testing.T) 
 func TestRouting_AReplyGoesToBlockedTasksOrTheOnlyOpenOneAndNoFurther(t *testing.T) {
 	w := newWorld(t)
 	api := w.useFakeSlack()
-	a := w.agent("Copywriter")
+	a := w.agent("Marketing")
 	b := w.agent("Editor")
 	var all []*task.Task
 	for range 3 {
@@ -258,7 +258,7 @@ func TestReplyTargets(t *testing.T) {
 func TestRouting_ThreadReplyFromSomeoneKitDoesNotKnowOrAGuestIsDropped(t *testing.T) {
 	w := newWorld(t)
 	api := w.useFakeSlack()
-	a := w.agent("Copywriter")
+	a := w.agent("Marketing")
 	tk := w.askedInSlack("Trivia post", a.UserID)
 	w.llm.script(callTool(toolFinishTaskRun, finish(OutcomeBlocked, "Which night?")))
 	w.runDue()
@@ -362,9 +362,9 @@ func TestRouting_RateLimitedReplyToAPersonGivesUpWithinItsBudget(t *testing.T) {
 // what was created so it is not handed over twice.
 func TestHandoff_ValidatesEverythingFirstAndNamesWhatWasCreated(t *testing.T) {
 	w := newWorld(t)
-	c := w.agent("Copywriter")
+	c := w.agent("Marketing")
 
-	out, isErr := w.mcp(w.maya, toolHandoff, map[string]any{"agent": "Copywriter", "tasks": []any{
+	out, isErr := w.mcp(w.maya, toolHandoff, map[string]any{"agent": "Marketing", "tasks": []any{
 		map[string]any{"title": "First"},
 		map[string]any{"title": "Second", "priority": "bogus"},
 	}})
@@ -387,7 +387,7 @@ func TestHandoff_ValidatesEverythingFirstAndNamesWhatWasCreated(t *testing.T) {
 		}
 		return orig(ctx, cl, in)
 	}
-	out, isErr = w.mcp(w.maya, toolHandoff, map[string]any{"agent": "Copywriter", "tasks": []any{
+	out, isErr = w.mcp(w.maya, toolHandoff, map[string]any{"agent": "Marketing", "tasks": []any{
 		map[string]any{"title": "First"}, map[string]any{"title": "Second"}, map[string]any{"title": "Third"},
 	}})
 	made := w.tasksAssignedTo(c)
@@ -414,16 +414,16 @@ func TestAgentNames_CannotPassForTheBotOrAPerson(t *testing.T) {
 			t.Errorf("create_agent accepted the name %q: %s", name, out)
 		}
 	}
-	w.agent("Copywriter")
+	w.agent("Marketing")
 	for _, name := range []string{"KIT", "Omar Outsider"} {
-		if out, isErr := w.mcp(w.admin, "update_agent", map[string]any{"agent": "Copywriter", "name": name}); !isErr {
+		if out, isErr := w.mcp(w.admin, "update_agent", map[string]any{"agent": "Marketing", "name": name}); !isErr {
 			t.Errorf("update_agent accepted the name %q: %s", name, out)
 		}
 	}
 	// A change of case, or any other edit, is not a rename to check.
-	w.mustMCP(w.admin, "update_agent", map[string]any{"agent": "Copywriter", "name": "copywriter"})
-	w.mustMCP(w.admin, "update_agent", map[string]any{"agent": "copywriter", "description": "Write copy."})
+	w.mustMCP(w.admin, "update_agent", map[string]any{"agent": "Marketing", "name": "marketing"})
+	w.mustMCP(w.admin, "update_agent", map[string]any{"agent": "marketing", "description": "Write copy."})
 	if list, _ := w.svc.List(w.ctx, w.admin); len(list) != 1 {
-		t.Errorf("agents = %d, want only the Copywriter", len(list))
+		t.Errorf("agents = %d, want only the Marketing", len(list))
 	}
 }

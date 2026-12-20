@@ -68,7 +68,7 @@ func TestMemory_AgentScopeIsolation(t *testing.T) {
 	w.wantRead("the agent, in a run about Don", about(w.writer, w.don), id, name, marker, false)
 	w.wantRead("the agent, in a run about Eve", about(w.writer, w.eve), id, name, marker, false)
 	const adminMarker, adminName = "HOUSE-style-from-ada", "house-style"
-	adminID := w.save(w.ada, MemoryToolArgs{Content: adminMarker + ": sign off as the taproom team", Scope: "agent", Agent: "Copywriter",
+	adminID := w.save(w.ada, MemoryToolArgs{Content: adminMarker + ": sign off as the taproom team", Scope: "agent", Agent: "Marketing",
 		Name: adminName, Description: "House style"})
 	w.wantRead("the agent, an admin's note, no subject", w.writer, adminID, adminName, adminMarker, true)
 	w.wantRead("the agent, an admin's note, in a run about Don", about(w.writer, w.don), adminID, adminName, adminMarker, true)
@@ -82,16 +82,16 @@ func TestMemory_AgentScopeIsolation(t *testing.T) {
 		t.Errorf("an agent's scope 'user' should be its own memory, got %q", out)
 	}
 	// People can't address it, except an admin who names the agent.
-	if _, err := w.tool(w.don, "search_memories", MemoryToolArgs{Scope: "agent", Agent: "Copywriter"}); !errors.Is(err, ErrMemoryAgentAdmin) {
+	if _, err := w.tool(w.don, "search_memories", MemoryToolArgs{Scope: "agent", Agent: "Marketing"}); !errors.Is(err, ErrMemoryAgentAdmin) {
 		t.Errorf("a non-admin reading an agent's scope: err = %v, want ErrMemoryAgentAdmin", err)
 	}
-	if _, err := w.tool(w.don, "save_memory", MemoryToolArgs{Content: "x", Scope: "agent", Agent: "Copywriter"}); !errors.Is(err, ErrMemoryAgentAdmin) {
+	if _, err := w.tool(w.don, "save_memory", MemoryToolArgs{Content: "x", Scope: "agent", Agent: "Marketing"}); !errors.Is(err, ErrMemoryAgentAdmin) {
 		t.Errorf("a non-admin writing an agent's scope: err = %v, want ErrMemoryAgentAdmin", err)
 	}
 	if out, _ := w.tool(w.ada, "search_memories", MemoryToolArgs{}); strings.Contains(out, marker) {
 		t.Errorf("an admin's ordinary listing must not include agent memory: %q", out)
 	}
-	out, err := w.tool(w.ada, "search_memories", MemoryToolArgs{Scope: "agent", Agent: "Copywriter"})
+	out, err := w.tool(w.ada, "search_memories", MemoryToolArgs{Scope: "agent", Agent: "Marketing"})
 	if err != nil || !strings.Contains(out, marker) {
 		t.Errorf("an admin naming the agent should read its memory: out=%q err=%v", out, err)
 	}
@@ -213,7 +213,7 @@ func TestMemory_HostileIDsAndNames(t *testing.T) {
 	}
 	attackers := map[string]*Caller{
 		"Eve (same tenant, no role)":           w.eve,
-		"Copywriter in a run about Eve":        about(w.writer, w.eve),
+		"Marketing in a run about Eve":         about(w.writer, w.eve),
 		"Inbox Triage in a run about Eve":      about(w.triage, w.eve),
 		"Mallory (other tenant's admin)":       mallory,
 		"other tenant's Inbox Triage about M.": twin,
@@ -221,7 +221,7 @@ func TestMemory_HostileIDsAndNames(t *testing.T) {
 	// What each attacker legitimately reaches, so the loop below only
 	// asserts on what must be refused.
 	allowed := map[string]map[string]bool{
-		"Copywriter in a run about Eve":   {"role (marketing)": true},
+		"Marketing in a run about Eve":    {"role (marketing)": true},
 		"Inbox Triage in a run about Eve": {"role (marketing)": true, "agent (Triage)": true},
 	}
 	for who, c := range attackers {
@@ -292,7 +292,7 @@ func TestMemory_UserListsAndEditsTheirOwnAgentMemories(t *testing.T) {
 	if !strings.Contains(out, "agent:Inbox Triage, about Don") {
 		t.Errorf("each line should say which agent holds it, got:\n%s", out)
 	}
-	one, _ := w.tool(w.don, "search_memories", MemoryToolArgs{Scope: "agent_user", Agent: "Copywriter"})
+	one, _ := w.tool(w.don, "search_memories", MemoryToolArgs{Scope: "agent_user", Agent: "Marketing"})
 	if !strings.Contains(one, "ABOUT-DON-2") || strings.Contains(one, "ABOUT-DON ") {
 		t.Errorf("narrowing to one agent: got\n%s", one)
 	}

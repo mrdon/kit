@@ -62,18 +62,18 @@ func (w *world) loopTool(c *services.Caller, name string, args map[string]any) (
 
 func TestHandoff_CreatesOneAssignedTaskPerDeliverable(t *testing.T) {
 	w := newWorld(t)
-	copywriter := w.agent("Copywriter")
+	marketing := w.agent("Marketing")
 
 	out := w.mustMCP(w.maya, toolHandoff, map[string]any{
-		"agent": "copywriter", // names match whatever the case
+		"agent": "marketing", // names match whatever the case
 		"tasks": []any{
 			map[string]any{"title": "Post one", "description": "For trivia night."},
 			map[string]any{"title": "Post two", "description": "A different angle."},
 			map[string]any{"title": "Post three"},
 		},
 	})
-	if got := w.tasksAssignedTo(copywriter); !slices.Equal(got, []string{"Post one", "Post three", "Post two"}) {
-		t.Fatalf("tasks on the Copywriter's desk = %q, want one per deliverable", got)
+	if got := w.tasksAssignedTo(marketing); !slices.Equal(got, []string{"Post one", "Post three", "Post two"}) {
+		t.Fatalf("tasks on the Marketing's desk = %q, want one per deliverable", got)
 	}
 	runs := w.runs()
 	if len(runs) != 3 {
@@ -84,7 +84,7 @@ func TestHandoff_CreatesOneAssignedTaskPerDeliverable(t *testing.T) {
 			t.Errorf("run = %s requested by %v, want queued and requested by Maya", r.Status, r.RequestedBy)
 		}
 	}
-	for _, want := range []string{"Handed 3 tasks to Copywriter in the marketing role", "Post one", "Post two", "Post three"} {
+	for _, want := range []string{"Handed 3 tasks to Marketing in the marketing role", "Post one", "Post two", "Post three"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("handoff reply missing %q: %s", want, out)
 		}
@@ -95,19 +95,19 @@ func TestHandoff_CreatesOneAssignedTaskPerDeliverable(t *testing.T) {
 
 	// The same call from Kit's own loop gives the same answer.
 	loopOut, err := w.loopTool(w.maya, toolHandoff, map[string]any{
-		"agent": "Copywriter", "tasks": []any{map[string]any{"title": "Post four"}},
+		"agent": "Marketing", "tasks": []any{map[string]any{"title": "Post four"}},
 	})
 	if err != nil {
 		t.Fatalf("handoff from Kit's loop: %v", err)
 	}
-	if !strings.Contains(loopOut, "Handed 1 task to Copywriter in the marketing role") {
+	if !strings.Contains(loopOut, "Handed 1 task to Marketing in the marketing role") {
 		t.Errorf("loop handoff reply = %s", loopOut)
 	}
 }
 
 func TestHandoff_RefusesWhatTheCallerCouldNotDoByHand(t *testing.T) {
 	w := newWorld(t)
-	copywriter := w.agent("Copywriter")
+	marketing := w.agent("Marketing")
 	w.kitchenAgent("Prep Planner")
 	one := []any{map[string]any{"title": "Post"}}
 
@@ -117,13 +117,13 @@ func TestHandoff_RefusesWhatTheCallerCouldNotDoByHand(t *testing.T) {
 		args map[string]any
 		want string
 	}{
-		{"no role in common", w.omar, map[string]any{"agent": "Copywriter", "tasks": one}, "no agents you can hand work to"},
-		{"agent in another team", w.maya, map[string]any{"agent": "Prep Planner", "tasks": one}, "You can use: Copywriter"},
+		{"no role in common", w.omar, map[string]any{"agent": "Marketing", "tasks": one}, "no agents you can hand work to"},
+		{"agent in another team", w.maya, map[string]any{"agent": "Prep Planner", "tasks": one}, "You can use: Marketing"},
 		{"agent that does not exist", w.maya, map[string]any{"agent": "Nobody", "tasks": one}, "no agent called"},
-		{"an agent calling it", w.callerFor(copywriter.UserID), map[string]any{"agent": "Copywriter", "tasks": one}, "handoff is for people"},
-		{"no tasks", w.maya, map[string]any{"agent": "Copywriter", "tasks": []any{}}, "one task per deliverable"},
-		{"a task with no title", w.maya, map[string]any{"agent": "Copywriter", "tasks": []any{map[string]any{"description": "x"}}}, "needs a title"},
-		{"a role the agent is not in", w.maya, map[string]any{"agent": "Copywriter", "tasks": one, "role_scope": "kitchen"}, "doesn't work in the kitchen role"},
+		{"an agent calling it", w.callerFor(marketing.UserID), map[string]any{"agent": "Marketing", "tasks": one}, "handoff is for people"},
+		{"no tasks", w.maya, map[string]any{"agent": "Marketing", "tasks": []any{}}, "one task per deliverable"},
+		{"a task with no title", w.maya, map[string]any{"agent": "Marketing", "tasks": []any{map[string]any{"description": "x"}}}, "needs a title"},
+		{"a role the agent is not in", w.maya, map[string]any{"agent": "Marketing", "tasks": one, "role_scope": "kitchen"}, "doesn't work in the kitchen role"},
 	}
 	for _, tc := range cases {
 		out, isErr := w.mcp(tc.who, toolHandoff, tc.args)
@@ -135,10 +135,10 @@ func TestHandoff_RefusesWhatTheCallerCouldNotDoByHand(t *testing.T) {
 	for i := range many {
 		many[i] = map[string]any{"title": "Post"}
 	}
-	if out, isErr := w.mcp(w.maya, toolHandoff, map[string]any{"agent": "Copywriter", "tasks": many}); !isErr {
+	if out, isErr := w.mcp(w.maya, toolHandoff, map[string]any{"agent": "Marketing", "tasks": many}); !isErr {
 		t.Errorf("a handoff of %d tasks should be refused, got: %s", len(many), out)
 	}
-	if got := w.tasksAssignedTo(copywriter); len(got) != 0 {
+	if got := w.tasksAssignedTo(marketing); len(got) != 0 {
 		t.Errorf("refused handoffs created tasks: %q", got)
 	}
 	if n := len(w.runs()); n != 0 {
@@ -165,7 +165,7 @@ func TestHandoff_RefusesWhatTheCallerCouldNotDoByHand(t *testing.T) {
 // nobody else's, and is not there at all for someone with none.
 func TestHandoff_LoopOffersItOnlyWithTheCallersOwnAgents(t *testing.T) {
 	w := newWorld(t)
-	copywriter := w.agent("Copywriter")
+	marketing := w.agent("Marketing")
 	w.kitchenAgent("Prep Planner")
 	off := w.agent("Benched")
 	if _, err := w.svc.Update(w.ctx, w.admin, off.Name, UpdateInput{Enabled: ptr(false)}); err != nil {
@@ -182,10 +182,10 @@ func TestHandoff_LoopOffersItOnlyWithTheCallersOwnAgents(t *testing.T) {
 	}
 	maya, ok := describe(w.maya)
 	if !ok {
-		t.Fatal("Maya shares a role with the Copywriter and should be offered handoff")
+		t.Fatal("Maya shares a role with the Marketing and should be offered handoff")
 	}
-	if !strings.Contains(maya, "- Copywriter: Write promo copy for events.") {
-		t.Errorf("Maya's handoff should list the Copywriter with its one line: %s", maya)
+	if !strings.Contains(maya, "- Marketing: Write promo copy for events.") {
+		t.Errorf("Maya's handoff should list the Marketing with its one line: %s", maya)
 	}
 	for _, hidden := range []string{"Prep Planner", "Benched"} {
 		if strings.Contains(maya, hidden) {
@@ -193,13 +193,13 @@ func TestHandoff_LoopOffersItOnlyWithTheCallersOwnAgents(t *testing.T) {
 		}
 	}
 	admin, ok := describe(w.admin)
-	if !ok || !strings.Contains(admin, "Prep Planner") || !strings.Contains(admin, "Copywriter") || strings.Contains(admin, "Benched") {
+	if !ok || !strings.Contains(admin, "Prep Planner") || !strings.Contains(admin, "Marketing") || strings.Contains(admin, "Benched") {
 		t.Errorf("an admin's handoff should list every enabled agent: %s", admin)
 	}
 	if _, ok := describe(w.omar); ok {
 		t.Error("Omar has no agent to hand work to and should not be offered handoff")
 	}
-	if _, ok := describe(w.callerFor(copywriter.UserID)); ok {
+	if _, ok := describe(w.callerFor(marketing.UserID)); ok {
 		t.Error("an agent hands a task on with finish_task_run, not handoff")
 	}
 }
@@ -209,20 +209,20 @@ func TestHandoff_LoopOffersItOnlyWithTheCallersOwnAgents(t *testing.T) {
 func TestListAgents_NonAdminSeesOnlyUsableAgentsByNameAndOneLine(t *testing.T) {
 	w := newWorld(t)
 	long := "Write promo copy for events.\nSECOND-LINE-OF-CHARTER: never mention prices. " + strings.Repeat("Detail. ", 40)
-	if _, err := w.svc.Create(w.ctx, w.admin, CreateInput{Name: "Copywriter", Description: long, Model: "sonnet"}); err != nil {
+	if _, err := w.svc.Create(w.ctx, w.admin, CreateInput{Name: "Marketing", Description: long, Model: "sonnet"}); err != nil {
 		t.Fatalf("creating agent: %v", err)
 	}
-	if _, err := w.svc.SetRoles(w.ctx, w.admin, "Copywriter", []string{roleMarketing}); err != nil {
+	if _, err := w.svc.SetRoles(w.ctx, w.admin, "Marketing", []string{roleMarketing}); err != nil {
 		t.Fatalf("roles: %v", err)
 	}
-	if _, err := w.svc.GrantTool(w.ctx, w.admin, "Copywriter", "post_to_channel"); err != nil {
+	if _, err := w.svc.GrantTool(w.ctx, w.admin, "Marketing", "post_to_channel"); err != nil {
 		t.Fatalf("grant: %v", err)
 	}
 	w.kitchenAgent("Prep Planner")
 
 	out := w.mustMCP(w.maya, "list_agents", map[string]any{})
-	if !strings.Contains(out, "- Copywriter: Write promo copy for events.") {
-		t.Errorf("Maya's list should name the Copywriter and what it is for: %s", out)
+	if !strings.Contains(out, "- Marketing: Write promo copy for events.") {
+		t.Errorf("Maya's list should name the Marketing and what it is for: %s", out)
 	}
 	for _, leak := range []string{"Prep Planner", "SECOND-LINE-OF-CHARTER", "post_to_channel", "sonnet", "marketing", "budget", "turns"} {
 		if strings.Contains(out, leak) {
@@ -241,11 +241,11 @@ func TestListAgents_NonAdminSeesOnlyUsableAgentsByNameAndOneLine(t *testing.T) {
 		t.Errorf("Omar's list = %s", none)
 	}
 	full := w.mustMCP(w.admin, "list_agents", map[string]any{})
-	if !strings.Contains(full, "Prep Planner") || !strings.Contains(full, "Copywriter") {
+	if !strings.Contains(full, "Prep Planner") || !strings.Contains(full, "Marketing") {
 		t.Errorf("an admin's list should have every agent: %s", full)
 	}
 	// get_agent stays admin-only: the roster is all a non-admin gets.
-	if out, isErr := w.mcp(w.maya, "get_agent", map[string]any{"agent": "Copywriter"}); !isErr {
+	if out, isErr := w.mcp(w.maya, "get_agent", map[string]any{"agent": "Marketing"}); !isErr {
 		t.Errorf("get_agent as a non-admin should be refused, got: %s", out)
 	}
 }
@@ -254,17 +254,17 @@ func TestAddressed_MatchesAnAgentsNameThenACommaOrColon(t *testing.T) {
 	usable := []usableAgent{
 		{Agent: Agent{Name: "Promo"}},
 		{Agent: Agent{Name: "Promo Writer"}},
-		{Agent: Agent{Name: "Copywriter"}},
+		{Agent: Agent{Name: "Marketing"}},
 	}
 	cases := []struct{ text, agent, rest string }{
-		{"Copywriter, two posts for Friday", "Copywriter", "two posts for Friday"},
-		{"copywriter: two posts", "Copywriter", "two posts"},
+		{"Marketing, two posts for Friday", "Marketing", "two posts for Friday"},
+		{"marketing: two posts", "Marketing", "two posts"},
 		{"Promo Writer, a flyer", "Promo Writer", "a flyer"},
 		{"Promo, a flyer", "Promo", "a flyer"},
-		{"Copywriter please write two posts", "", ""},
-		{"Copywriters, unite", "", ""},
-		{"Copywriter,", "", ""},
-		{"Hey Copywriter, two posts", "", ""},
+		{"Marketing please write two posts", "", ""},
+		{"Marketings, unite", "", ""},
+		{"Marketing,", "", ""},
+		{"Hey Marketing, two posts", "", ""},
 		{"Nobody, two posts", "", ""},
 	}
 	for _, tc := range cases {
@@ -283,7 +283,7 @@ func TestAddressed_MatchesAnAgentsNameThenACommaOrColon(t *testing.T) {
 // run can only hand to the agent that was named.
 func TestDirect_OnlyForAnAgentTheSenderMayUse(t *testing.T) {
 	w := newWorld(t)
-	copywriter := w.agent("Copywriter")
+	marketing := w.agent("Marketing")
 	w.kitchenAgent("Prep Planner")
 	router := NewRouter()
 	input := func(c *services.Caller, text string) *agent.RunInput {
@@ -291,7 +291,7 @@ func TestDirect_OnlyForAnAgentTheSenderMayUse(t *testing.T) {
 	}
 
 	for name, in := range map[string]*agent.RunInput{
-		"someone with no role in common": input(w.omar, "Copywriter, two posts"),
+		"someone with no role in common": input(w.omar, "Marketing, two posts"),
 		"an agent in another team":       input(w.maya, "Prep Planner, a prep list"),
 		"no name at the front":           input(w.maya, "two posts, please"),
 	} {
@@ -303,26 +303,26 @@ func TestDirect_OnlyForAnAgentTheSenderMayUse(t *testing.T) {
 		}
 	}
 
-	in := input(w.maya, "<@U0KIT> Copywriter: two posts")
+	in := input(w.maya, "<@U0KIT> Marketing: two posts")
 	ctx, ok := router.Direct(w.ctx, in)
 	if !ok {
-		t.Fatal("Maya naming the Copywriter should go straight to it")
+		t.Fatal("Maya naming the Marketing should go straight to it")
 	}
 	if in.UserText != "two posts" || !slices.Equal(in.OnlyTools, directTools) || !slices.Equal(in.TerminalOnly, directTools) {
 		t.Errorf("narrowed run = text %q, tools %v, terminal %v", in.UserText, in.OnlyTools, in.TerminalOnly)
 	}
-	// Under that context the handoff goes to the Copywriter or nowhere.
+	// Under that context the handoff goes to the Marketing or nowhere.
 	admin := w.admin
 	one := []HandoffTask{{Title: "A prep list"}}
 	if _, err := w.svc.Handoff(ctx, admin, HandoffInput{Agent: "Prep Planner", Tasks: one}); err == nil ||
 		!strings.Contains(err.Error(), "addressed to one agent by name") {
 		t.Errorf("handing a named message to another agent: err = %v, want a refusal", err)
 	}
-	res, err := w.svc.Handoff(ctx, w.maya, HandoffInput{Agent: "Copywriter", Tasks: []HandoffTask{{Title: "Post"}}})
+	res, err := w.svc.Handoff(ctx, w.maya, HandoffInput{Agent: "Marketing", Tasks: []HandoffTask{{Title: "Post"}}})
 	if err != nil || len(res.Tasks) != 1 {
 		t.Fatalf("handing it to the named agent: %v", err)
 	}
-	if got := res.Tasks[0]; got.AssigneeUserID == nil || *got.AssigneeUserID != copywriter.UserID {
-		t.Error("the task should be the Copywriter's")
+	if got := res.Tasks[0]; got.AssigneeUserID == nil || *got.AssigneeUserID != marketing.UserID {
+		t.Error("the task should be the Marketing's")
 	}
 }

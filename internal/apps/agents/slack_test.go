@@ -68,7 +68,7 @@ func finish(outcome, summary string) map[string]any {
 func TestSlack_BlockedWarnsThenAThreadReplyCommentsAndWakesWithNoModelCall(t *testing.T) {
 	w := newWorld(t)
 	api := w.useFakeSlack()
-	a := w.agent("Copywriter")
+	a := w.agent("Marketing")
 	tk := w.askedInSlack("Trivia post", a.UserID)
 
 	w.llm.script(callTool(toolFinishTaskRun, finish(OutcomeBlocked, "Which night is trivia?")))
@@ -136,7 +136,7 @@ func TestSlack_BlockedWarnsThenAThreadReplyCommentsAndWakesWithNoModelCall(t *te
 func TestSlack_ThreadReplyFromOutsideTheRoleOrMentioningSomeoneIsNotTaken(t *testing.T) {
 	w := newWorld(t)
 	w.useFakeSlack()
-	a := w.agent("Copywriter")
+	a := w.agent("Marketing")
 	tk := w.askedInSlack("Trivia post", a.UserID)
 	w.llm.script(callTool(toolFinishTaskRun, finish(OutcomeBlocked, "Which night?")))
 	w.runDue()
@@ -161,7 +161,7 @@ func TestSlack_ThreadReplyFromOutsideTheRoleOrMentioningSomeoneIsNotTaken(t *tes
 func TestSlack_ReactionsWaitForEveryTaskTheMessageAskedFor(t *testing.T) {
 	w := newWorld(t) // one run at a time, so the order is fixed
 	api := w.useFakeSlack()
-	a := w.agent("Copywriter")
+	a := w.agent("Marketing")
 	w.askedInSlack("Post one", a.UserID)
 	w.askedInSlack("Post two", a.UserID)
 
@@ -222,7 +222,7 @@ func TestSlack_RunStillRepliesWhenTheWorkspaceLacksThePersonaScope(t *testing.T)
 		}
 		return ""
 	}
-	a := w.agent("Copywriter")
+	a := w.agent("Marketing")
 	w.askedInSlack("Trivia post", a.UserID)
 
 	w.llm.script(
@@ -238,7 +238,7 @@ func TestSlack_RunStillRepliesWhenTheWorkspaceLacksThePersonaScope(t *testing.T)
 	if len(posts) != 2 {
 		t.Fatalf("chat.postMessage calls = %d, want 2 (refused as the persona, then plain)", len(posts))
 	}
-	if posts[0].str("username") != "Copywriter" {
+	if posts[0].str("username") != "Marketing" {
 		t.Errorf("first attempt should carry the persona: %v", posts[0].payload)
 	}
 	if posts[1].str("username") != "" || posts[1].str("icon_emoji") != "" || posts[1].str("text") != "Here is the draft." ||
@@ -257,7 +257,7 @@ func TestSlack_RunStillRepliesWhenTheWorkspaceLacksThePersonaScope(t *testing.T)
 func TestSlack_RunWithNoThreadStartsOneInItsHomeChannel(t *testing.T) {
 	w := newWorld(t)
 	api := w.useFakeSlack()
-	a := w.agent("Copywriter")
+	a := w.agent("Marketing")
 	w.homeChannel(a, "C0HOME")
 	tk := w.assign("Draft the newsletter", a.UserID)
 
@@ -290,7 +290,7 @@ func TestSlack_RunWithNoThreadStartsOneInItsHomeChannel(t *testing.T) {
 	if !strings.Contains(requestText(t, first), "your home Slack channel") {
 		t.Error("the run should be told its reply goes to its home channel, not to a thread it was asked in")
 	}
-	posts := api.postsAs("Copywriter")
+	posts := api.postsAs("Marketing")
 	if len(posts) != 1 || posts[0].str("channel") != "C0HOME" || posts[0].str("thread_ts") != "" {
 		t.Fatalf("first reply = %+v, want a new top-level post in the home channel", posts)
 	}
@@ -326,7 +326,7 @@ func TestSlack_RunWithNoThreadStartsOneInItsHomeChannel(t *testing.T) {
 		callTool(toolFinishTaskRun, finish(OutcomeDone, "Drafted.")),
 	)
 	w.runDue()
-	posts = api.postsAs("Copywriter")
+	posts = api.postsAs("Marketing")
 	if len(posts) != 2 || posts[1].str("channel") != "C0HOME" || posts[1].str("thread_ts") != started {
 		t.Fatalf("second run's reply = %+v, want it in the thread the first run started", posts)
 	}
@@ -339,7 +339,7 @@ func TestSlack_RunWithNoThreadStartsOneInItsHomeChannel(t *testing.T) {
 func TestSlack_RunWithNoThreadAndNoHomeChannelStaysOutOfSlack(t *testing.T) {
 	w := newWorld(t)
 	api := w.useFakeSlack()
-	a := w.agent("Copywriter")
+	a := w.agent("Marketing")
 	w.roleChannel(roleMarketing, "C0GENERAL")
 	tk := w.assign("Draft the newsletter", a.UserID)
 
@@ -368,25 +368,25 @@ func TestSlack_RunWithNoThreadAndNoHomeChannelStaysOutOfSlack(t *testing.T) {
 func TestHomeChannel_SetByAdminOnBothSurfacesAndValidated(t *testing.T) {
 	w := newWorld(t)
 	out := w.mustMCP(w.admin, "create_agent", map[string]any{
-		"name": "Copywriter", "description": "Write promo copy.", "home_channel": "C0HOME",
+		"name": "Marketing", "description": "Write promo copy.", "home_channel": "C0HOME",
 	})
 	if !strings.Contains(out, "Home channel: C0HOME") {
 		t.Errorf("create_agent should show the home channel: %s", out)
 	}
 	for _, bad := range []string{"#marketing", "marketing", "D0DIRECT", "U0PERSON"} {
-		if out, isErr := w.mcp(w.admin, "update_agent", map[string]any{"agent": "Copywriter", "home_channel": bad}); !isErr {
+		if out, isErr := w.mcp(w.admin, "update_agent", map[string]any{"agent": "Marketing", "home_channel": bad}); !isErr {
 			t.Errorf("home_channel %q should be refused, got: %s", bad, out)
 		}
 	}
 	// The same field from Kit's own loop; an empty string clears it.
-	loop, err := w.loopTool(w.admin, "update_agent", map[string]any{"agent": "Copywriter", "home_channel": ""})
+	loop, err := w.loopTool(w.admin, "update_agent", map[string]any{"agent": "Marketing", "home_channel": ""})
 	if err != nil || !strings.Contains(loop, "Home channel: none") {
 		t.Errorf("clearing the home channel from the loop: err %v, out %s", err, loop)
 	}
-	if d, _ := w.svc.Get(w.ctx, w.admin, "Copywriter"); d.HomeChannel != "" {
+	if d, _ := w.svc.Get(w.ctx, w.admin, "Marketing"); d.HomeChannel != "" {
 		t.Errorf("home channel = %q after clearing", d.HomeChannel)
 	}
-	if out, isErr := w.mcp(w.maya, "update_agent", map[string]any{"agent": "Copywriter", "home_channel": "C0HOME"}); !isErr {
+	if out, isErr := w.mcp(w.maya, "update_agent", map[string]any{"agent": "Marketing", "home_channel": "C0HOME"}); !isErr {
 		t.Errorf("a non-admin set a home channel: %s", out)
 	}
 }

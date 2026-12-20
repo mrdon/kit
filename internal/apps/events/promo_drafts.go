@@ -254,7 +254,7 @@ func (s *Service) approvePromoDraft(ctx context.Context, tenantID uuid.UUID, d p
 			return nil
 		}
 		return s.MarkPromo(ctx, tenantID, d.EventID, d.ChannelID, d.StepKey, PromoDone, "",
-			"Approved from the copywriter's draft", &by)
+			"Approved from the Marketing's draft", &by)
 	}
 	return nil // the item is gone: the event passed or was cancelled
 }

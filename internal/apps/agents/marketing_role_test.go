@@ -5,10 +5,10 @@ import "testing"
 // The role whose people approve promo drafts is held by id. Held by name,
 // a renamed role left the setting pointing at nothing: no drafts, and no
 // word of why.
-func TestCopywriter_KeepsWorkingWhenItsRoleIsRenamed(t *testing.T) {
+func TestMarketing_KeepsWorkingWhenItsRoleIsRenamed(t *testing.T) {
 	p := newPromoWorld(t)
 	p.event("Trivia Night")
-	p.copywriter()
+	p.marketing()
 
 	var stored, roleID any
 	if err := p.pool.QueryRow(p.ctx, `

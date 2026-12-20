@@ -57,7 +57,7 @@ func (s *slackStub) seen() []apiCallSeen {
 
 func TestWithPersona_PostsUnderTheAgentsNameAndIcon(t *testing.T) {
 	stub := newSlackStub(t)
-	c := stub.client().WithPersona("Copywriter", ":writing_hand:")
+	c := stub.client().WithPersona("Marketing", ":writing_hand:")
 
 	ts, err := c.PostMessageReturningTS(context.Background(), "C1", "111.222", "Draft one")
 	if err != nil {
@@ -72,7 +72,7 @@ func TestWithPersona_PostsUnderTheAgentsNameAndIcon(t *testing.T) {
 	}
 	want := map[string]any{
 		"channel": "C1", "thread_ts": "111.222", "text": "Draft one",
-		"username": "Copywriter", "icon_emoji": ":writing_hand:",
+		"username": "Marketing", "icon_emoji": ":writing_hand:",
 	}
 	for k, v := range want {
 		if calls[0].payload[k] != v {
@@ -95,12 +95,12 @@ func TestWithPersona_PostsUnderTheAgentsNameAndIcon(t *testing.T) {
 
 func TestWithPersona_LiteralEmojiGoesAfterTheName(t *testing.T) {
 	stub := newSlackStub(t)
-	c := stub.client().WithPersona("Copywriter", "✍️")
+	c := stub.client().WithPersona("Marketing", "✍️")
 	if err := c.PostMessage(context.Background(), "C1", "", "hi"); err != nil {
 		t.Fatalf("posting: %v", err)
 	}
 	p := stub.seen()[0].payload
-	if p["username"] != "Copywriter ✍️" {
+	if p["username"] != "Marketing ✍️" {
 		t.Errorf("username = %v, want the emoji appended", p["username"])
 	}
 	if _, ok := p["icon_emoji"]; ok {
@@ -117,7 +117,7 @@ func TestWithPersona_MissingScopeRetriesWithoutPersona(t *testing.T) {
 		}
 		return ""
 	}
-	c := stub.client().WithPersona("Copywriter", ":writing_hand:")
+	c := stub.client().WithPersona("Marketing", ":writing_hand:")
 
 	if err := c.PostMessage(context.Background(), "C1", "111.222", "Draft one"); err != nil {
 		t.Fatalf("a missing scope must fall back to a plain post, got: %v", err)
@@ -153,7 +153,7 @@ func TestWithPersona_MissingScopeRetriesWithoutPersona(t *testing.T) {
 func TestWithPersona_OtherErrorsAreNotRetried(t *testing.T) {
 	stub := newSlackStub(t)
 	stub.refuse = func(string, map[string]any) string { return "channel_not_found" }
-	c := stub.client().WithPersona("Copywriter", "")
+	c := stub.client().WithPersona("Marketing", "")
 
 	err := c.PostMessage(context.Background(), "C404", "", "hi")
 	if !IsAPIError(err, "channel_not_found") {
@@ -190,7 +190,7 @@ func TestReactions_AlreadyInPlaceIsNotAnError(t *testing.T) {
 
 func TestDryRun_PersonaCopySharesTheCaptureLog(t *testing.T) {
 	base := NewDryRunClient("xoxb-test")
-	agent := base.WithPersona("Copywriter", ":writing_hand:")
+	agent := base.WithPersona("Marketing", ":writing_hand:")
 
 	if err := agent.PostMessage(context.Background(), "C1", "1.2", "as the agent"); err != nil {
 		t.Fatalf("posting: %v", err)
@@ -198,7 +198,7 @@ func TestDryRun_PersonaCopySharesTheCaptureLog(t *testing.T) {
 	if err := agent.AddReaction(context.Background(), "C1", "1.2", "eyes"); err != nil {
 		t.Fatalf("reacting: %v", err)
 	}
-	if len(base.Captured) != 1 || base.Captured[0].Username != "Copywriter" || base.Captured[0].IconEmoji != ":writing_hand:" {
+	if len(base.Captured) != 1 || base.Captured[0].Username != "Marketing" || base.Captured[0].IconEmoji != ":writing_hand:" {
 		t.Errorf("captured = %+v, want the persona post on the base client's log", base.Captured)
 	}
 	if len(base.Reactions) != 1 || base.Reactions[0].Name != "eyes" {

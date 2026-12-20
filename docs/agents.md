@@ -1,6 +1,6 @@
 # Agents
 
-An agent is a named AI teammate with one job: a copywriter, an inbox triager, whatever
+An agent is a named AI teammate with one job: a marketer, an inbox triager, whatever
 your team needs. An admin sets each one up with its own instructions, roles and tools.
 People then give it work the way they would give work to a colleague, and anything it
 wants to send outside Kit waits for a person to approve it.
@@ -43,7 +43,7 @@ below for two worked examples.
 
 ## Giving it work
 
-- **In Slack**, start a message to Kit with the agent's name: "@Kit Copywriter, two
+- **In Slack**, start a message to Kit with the agent's name: "@Kit Marketing, two
   Instagram posts for Friday's trivia". Or just ask Kit, and it hands the request to
   the right agent. Each thing you ask for becomes its own task.
 - **Anywhere else**, assign a task to the agent, or use `handoff`.
@@ -132,26 +132,26 @@ agent remembers about them, and nobody else's.
   about you apart: only that agent sees them, only in a run about you. Ask Kit "what
   do you remember about me?" to see them, and tell it to change or forget any of
   them. Nobody else, admins included, can read them.
-- **Standing instructions.** Tell Kit "from now on, Copywriter should never mention
+- **Standing instructions.** Tell Kit "from now on, Marketing should never mention
   prices" and the agent has that in front of it on every run.
 
 ## Setting up an agent
 
 Two examples. Both are ordinary agents made with `create_agent` and bound to a trigger.
 
-### Marketing copywriter (events promo drafts)
+### Marketing (events promo drafts)
 
 The events app keeps a promo list: what should go out on which channel before each
 event. With `events.promo_due` bound to an agent, Kit opens a task for each item as it
 comes due, the agent drafts the copy, and the draft arrives as a card for the team to
 approve.
 
-1. `create_agent` named `Copywriter`, model `anthropic:sonnet`, a charter saying each
+1. `create_agent` named `Marketing`, model `anthropic:sonnet`, a charter saying each
    task is one post for one event and one place it is promoted, to read the event first,
    write only from facts it read, and file the draft with `create_decision`.
 2. `set_agent_roles` to `marketing`, and grant `get_event`, `list_events`,
    `list_posters`, `get_poster` and `create_decision`.
-3. `create_trigger_binding` with `kind: events.promo_due`, `agent: Copywriter` and
+3. `create_trigger_binding` with `kind: events.promo_due`, `agent: Marketing` and
    `role: marketing`. From the next poll (twice an hour) each due promo item gets one
    draft.
 

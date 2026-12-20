@@ -23,7 +23,7 @@ Prices are indicative; see the caveat at the end.
 ## Ideas worth borrowing (ranked)
 
 1. **Grader pass before a draft reaches a person.** Managed Agents "outcomes" grade
-   each iteration against a rubric. For Kit: one Haiku check for the Copywriter
+   each iteration against a rubric. For Kit: one Haiku check for Marketing
    against a rubric stored on the agent, then one revision before the card is filed.
 2. **Per-run budget cap** alongside the daily one (Managed Agents, Lindy).
 3. **A responsible human "sponsor" on each agent**, with admins briefed when that

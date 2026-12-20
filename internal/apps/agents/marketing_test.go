@@ -1,7 +1,7 @@
 package agents
 
-// The events promo copywriter, end to end (docs/agent-swarm.md, section
-// 8): a due promo item becomes a task, the Copywriter drafts onto a card
+// The Marketing agent drafting event promos, end to end (docs/agent-swarm.md, section
+// 8): a due promo item becomes a task, the Marketing drafts onto a card
 // for the task's role, and approving the card marks the item done in code.
 
 import (
@@ -16,7 +16,7 @@ import (
 	"github.com/mrdon/kit/internal/apps"
 	"github.com/mrdon/kit/internal/apps/cards"
 	"github.com/mrdon/kit/internal/apps/events"
-	// The Copywriter is granted the poster tools, which exist only in a
+	// The Marketing is granted the poster tools, which exist only in a
 	// binary that links the posters app, as cmd/kit does.
 	_ "github.com/mrdon/kit/internal/apps/posters"
 	"github.com/mrdon/kit/internal/apps/task"
@@ -99,56 +99,56 @@ func (p *promoWorld) taskCount() int {
 	return n
 }
 
-// copywriterTools are what a promo copywriter needs: read the event and
+// marketingTools are what a Marketing agent needs for promos: read the event and
 // its poster, and file a draft card. It can post nothing.
-var copywriterTools = []string{"get_event", "list_events", "list_posters", "get_poster", "create_decision"}
+var marketingTools = []string{"get_event", "list_events", "list_posters", "get_poster", "create_decision"}
 
-// makeCopywriter creates an agent that drafts promo copy, in the
+// makeMarketing creates an agent that drafts promo copy, in the
 // marketing role, the way an admin sets one up (docs/agents.md).
-func (p *promoWorld) makeCopywriter() *AgentDetail {
+func (p *promoWorld) makeMarketing() *AgentDetail {
 	p.t.Helper()
 	d, err := p.svc.CreateConfigured(p.ctx, p.admin, CreateInput{
-		Name: "Copywriter", Description: "You write promotional copy for this venue's events, one post at a time.",
+		Name: "Marketing", Description: "You write promotional copy for this venue's events, one post at a time.",
 		Model: "anthropic:sonnet",
-	}, []string{roleMarketing}, copywriterTools)
+	}, []string{roleMarketing}, marketingTools)
 	if err != nil {
-		p.t.Fatalf("creating the Copywriter: %v", err)
+		p.t.Fatalf("creating the Marketing: %v", err)
 	}
 	return d
 }
 
-// copywriter makes the Copywriter and turns promo drafting on by binding
+// marketing makes the Marketing agent and turns promo drafting on by binding
 // the events.promo_due trigger to it.
-func (p *promoWorld) copywriter() *AgentDetail {
+func (p *promoWorld) marketing() *AgentDetail {
 	p.t.Helper()
-	p.makeCopywriter()
-	p.bind(events.TriggerPromoDue, "Copywriter")
-	d, err := p.svc.Get(p.ctx, p.admin, "Copywriter")
+	p.makeMarketing()
+	p.bind(events.TriggerPromoDue, "Marketing")
+	d, err := p.svc.Get(p.ctx, p.admin, "Marketing")
 	if err != nil {
-		p.t.Fatalf("loading the Copywriter: %v", err)
+		p.t.Fatalf("loading the Marketing: %v", err)
 	}
 	return d
 }
 
-func TestCopywriter_AgentDoesNothingUntilABindingTurnsItOn(t *testing.T) {
+func TestMarketing_AgentDoesNothingUntilABindingTurnsItOn(t *testing.T) {
 	p := newPromoWorld(t)
 	e := p.event("Trivia Night")
 
 	// Nobody is set to draft: the list is worked by hand, as it always was.
 	if n := p.sync(); n != 0 || p.taskCount() != 0 {
-		t.Fatalf("with no copywriter set the sync opened %d task(s) (%d in all)", n, p.taskCount())
+		t.Fatalf("with no Marketing binding the sync opened %d task(s) (%d in all)", n, p.taskCount())
 	}
 	if it := p.item(e); it == nil || it.State != events.PromoTodo {
 		t.Fatalf("the item should be on the list as to-do: %+v", it)
 	}
 
 	// An agent exists, but no binding connects it: still nothing.
-	d := p.makeCopywriter()
+	d := p.makeMarketing()
 	if n := p.sync(); n != 0 || p.taskCount() != 0 {
 		t.Fatalf("an agent with no binding got %d task(s)", n)
 	}
 	if d.DefaultModel != "anthropic:sonnet" || !slices.Equal(d.Roles, []string{roleMarketing}) {
-		t.Errorf("the Copywriter: model %q roles %v", d.DefaultModel, d.Roles)
+		t.Errorf("the Marketing: model %q roles %v", d.DefaultModel, d.Roles)
 	}
 
 	// The tool that used to set it is gone from both surfaces: the binding
@@ -174,7 +174,7 @@ func TestCopywriter_AgentDoesNothingUntilABindingTurnsItOn(t *testing.T) {
 
 	// A binding needs an agent that works in its role; the other kinds'
 	// rules apply, and a person outside the role cannot make one.
-	in := BindingInput{Kind: events.TriggerPromoDue, Agent: ptr("Copywriter"), Role: ptr("kitchen")}
+	in := BindingInput{Kind: events.TriggerPromoDue, Agent: ptr("Marketing"), Role: ptr("kitchen")}
 	if _, err := p.svc.CreateBinding(p.ctx, p.admin, in); err == nil || !strings.Contains(err.Error(), "role") {
 		t.Errorf("a role the agent is not in should be refused: %v", err)
 	}
@@ -182,7 +182,7 @@ func TestCopywriter_AgentDoesNothingUntilABindingTurnsItOn(t *testing.T) {
 	if _, err := p.svc.CreateBinding(p.ctx, p.omar, in); err == nil {
 		t.Error("someone outside the role made a binding")
 	}
-	b := p.bind(events.TriggerPromoDue, "Copywriter")
+	b := p.bind(events.TriggerPromoDue, "Marketing")
 	if n := p.sync(); n != 1 {
 		t.Fatalf("with a binding the poll opened %d task(s), want the one due item", n)
 	}
@@ -196,11 +196,11 @@ func TestCopywriter_AgentDoesNothingUntilABindingTurnsItOn(t *testing.T) {
 	}
 }
 
-func TestCopywriter_RefusedBindingOpensNothing(t *testing.T) {
+func TestMarketing_RefusedBindingOpensNothing(t *testing.T) {
 	p := newPromoWorld(t)
 	p.event("Trivia Night")
-	p.copywriter()
-	if _, err := p.svc.Update(p.ctx, p.admin, "Copywriter", UpdateInput{Enabled: ptr(false)}); err != nil {
+	p.marketing()
+	if _, err := p.svc.Update(p.ctx, p.admin, "Marketing", UpdateInput{Enabled: ptr(false)}); err != nil {
 		t.Fatalf("disabling the agent: %v", err)
 	}
 	if n := p.sync(); n != 0 || len(p.runs()) != 0 {
@@ -211,7 +211,7 @@ func TestCopywriter_RefusedBindingOpensNothing(t *testing.T) {
 		t.Errorf("bindings = %+v, want one refused because the agent is disabled", bs)
 	}
 	// Back on, the due item is drafted: nothing was lost while it was refused.
-	if _, err := p.svc.Update(p.ctx, p.admin, "Copywriter", UpdateInput{Enabled: ptr(true)}); err != nil {
+	if _, err := p.svc.Update(p.ctx, p.admin, "Marketing", UpdateInput{Enabled: ptr(true)}); err != nil {
 		t.Fatal(err)
 	}
 	if n := p.sync(); n != 1 {
@@ -219,12 +219,12 @@ func TestCopywriter_RefusedBindingOpensNothing(t *testing.T) {
 	}
 }
 
-func TestCopywriter_DueItemBecomesADraftAndApprovalMarksItDone(t *testing.T) {
+func TestMarketing_DueItemBecomesADraftAndApprovalMarksItDone(t *testing.T) {
 	p := newPromoWorld(t)
 	p.withKeys()
 	noUnstamped := llmkeystest.WatchUnstamped(t)
 	approved, declined := p.event("Trivia Night"), p.event("Cask Tapping")
-	cw := p.copywriter()
+	cw := p.marketing()
 
 	if n := p.sync(); n != 2 {
 		t.Fatalf("the sync opened %d task(s), want one per due item (2)", n)
@@ -235,7 +235,7 @@ func TestCopywriter_DueItemBecomesADraftAndApprovalMarksItDone(t *testing.T) {
 	}
 	runs := p.runs()
 	if len(runs) != 2 || runs[0].Trigger != TriggerCode || runs[0].AgentUserID != cw.UserID || runs[0].OnBehalfOf != nil {
-		t.Fatalf("runs = %+v, want two code-triggered runs for the Copywriter with no subject", runs)
+		t.Fatalf("runs = %+v, want two code-triggered runs for the Marketing with no subject", runs)
 	}
 
 	// Each run reads its event and files its draft. The model tries to
@@ -270,7 +270,7 @@ func TestCopywriter_DueItemBecomesADraftAndApprovalMarksItDone(t *testing.T) {
 		}
 	}
 	first := requestText(t, p.llm.calls()[0])
-	for _, want := range []string{"You are Copywriter", "promotional copy", "Town calendar", "https://town.example/submit", "Submit listing"} {
+	for _, want := range []string{"You are Marketing", "promotional copy", "Town calendar", "https://town.example/submit", "Submit listing"} {
 		if !strings.Contains(first, want) {
 			t.Errorf("the run's prompt is missing %q", want)
 		}
@@ -349,9 +349,9 @@ func TestCopywriter_DueItemBecomesADraftAndApprovalMarksItDone(t *testing.T) {
 
 func TestPromoDue_OnlyOneBindingPerWorkspace(t *testing.T) {
 	p := newPromoWorld(t)
-	p.agent("Copywriter")
+	p.agent("Marketing")
 	p.agent("Second")
-	first := p.bind(events.TriggerPromoDue, "Copywriter")
+	first := p.bind(events.TriggerPromoDue, "Marketing")
 	args := map[string]any{"kind": events.TriggerPromoDue, "agent": "Second", "role": roleMarketing}
 	if out, isErr := p.mcp(p.admin, toolCreateBinding, args); !isErr || !strings.Contains(out, "only one") {
 		t.Errorf("a second binding over MCP: %q (error %v)", out, isErr)

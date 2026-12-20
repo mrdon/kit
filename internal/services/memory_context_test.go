@@ -190,11 +190,11 @@ func TestMemoryContext_AgentRunGetsPeoplesStandingInstructionsInFull(t *testing.
 	w.save(w.ada, MemoryToolArgs{Content: "RULE-TENANT never promise a release date", Scope: "tenant", Kind: "feedback"})
 	w.save(w.don, MemoryToolArgs{Content: "RULE-ROLE no prices in social posts", Scope: memRole, Kind: "feedback",
 		Name: "no-prices", Description: "No prices"})
-	w.save(w.ada, MemoryToolArgs{Content: "RULE-AGENT sign off as the taproom team", Scope: "agent", Agent: "Copywriter", Kind: "feedback"})
-	w.save(w.don, MemoryToolArgs{Content: "RULE-ABOUT-DON send Don drafts before noon", Scope: "agent_user", Agent: "Copywriter", Kind: "feedback"})
+	w.save(w.ada, MemoryToolArgs{Content: "RULE-AGENT sign off as the taproom team", Scope: "agent", Agent: "Marketing", Kind: "feedback"})
+	w.save(w.don, MemoryToolArgs{Content: "RULE-ABOUT-DON send Don drafts before noon", Scope: "agent_user", Agent: "Marketing", Kind: "feedback"})
 	// Not for this run: another subject, another agent, another role, a
 	// person's own, and a plain fact.
-	w.save(w.eve, MemoryToolArgs{Content: "RULE-ABOUT-EVE Eve wants bullet points", Scope: "agent_user", Agent: "Copywriter", Kind: "feedback"})
+	w.save(w.eve, MemoryToolArgs{Content: "RULE-ABOUT-EVE Eve wants bullet points", Scope: "agent_user", Agent: "Marketing", Kind: "feedback"})
 	w.save(w.ada, MemoryToolArgs{Content: "RULE-OTHER-AGENT triage sorts by sender", Scope: "agent", Agent: "Inbox Triage", Kind: "feedback"})
 	w.save(w.ada, MemoryToolArgs{Content: "RULE-KITCHEN label every tub", Scope: "kitchen", Kind: "feedback"})
 	w.save(w.don, MemoryToolArgs{Content: "RULE-PRIVATE Don likes short answers", Scope: "user", Kind: "feedback"})
@@ -216,8 +216,8 @@ func TestMemoryContext_AgentRunGetsPeoplesStandingInstructionsInFull(t *testing.
 		"## Standing Instructions",
 		"(tenant) RULE-TENANT never promise a release date",
 		"(role:marketing) RULE-ROLE no prices in social posts",
-		"(agent:Copywriter) RULE-AGENT sign off as the taproom team",
-		"(agent:Copywriter, about Don) RULE-ABOUT-DON send Don drafts before noon",
+		"(agent:Marketing) RULE-AGENT sign off as the taproom team",
+		"(agent:Marketing, about Don) RULE-ABOUT-DON send Don drafts before noon",
 		"## Memory",
 	} {
 		if !strings.Contains(got, want) {
