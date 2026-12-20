@@ -10,6 +10,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/mrdon/kit/internal/tools/approval"
 )
 
 // Errors the store returns.
@@ -50,13 +52,13 @@ func scanScript(row pgx.Row) (*Script, error) {
 }
 
 const versionColumns = `id, tenant_id, script_id, version, source, spec, sha256, created_by, created_at,
-	card_id, review_sha256, requested_by, approved_by, approved_at, resolve_token`
+	card_id, review_sha256, requested_by, requested_via, approved_by, approved_at, resolve_token`
 
 func scanVersion(row pgx.Row) (*Version, error) {
 	var v Version
 	var spec string
 	err := row.Scan(&v.ID, &v.TenantID, &v.ScriptID, &v.Number, &v.Source, &spec, &v.SHA256, &v.CreatedBy, &v.CreatedAt,
-		&v.CardID, &v.ReviewSHA256, &v.RequestedBy, &v.ApprovedBy, &v.ApprovedAt, &v.ResolveToken)
+		&v.CardID, &v.ReviewSHA256, &v.RequestedBy, &v.RequestedVia, &v.ApprovedBy, &v.ApprovedAt, &v.ResolveToken)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -239,15 +241,17 @@ func (s *Store) VersionNumber(ctx context.Context, tenantID, scriptID uuid.UUID,
 		WHERE tenant_id = $1 AND script_id = $2 AND version = $3`, tenantID, scriptID, number))
 }
 
-// BindCard records the approval card Kit built for a draft version, and
-// the hash of what the card says. Only that card can approve it.
-func (s *Store) BindCard(ctx context.Context, tenantID, scriptID, versionID, cardID uuid.UUID, reviewSHA string, by uuid.UUID) error {
+// BindCard records the approval card Kit built for a draft version, the
+// hash of what the card says, and who asked. Only that card can approve
+// it. Binding approves nothing: Approve also needs the card's approval
+// token, and its caller checks the card still says what Kit wrote.
+func (s *Store) BindCard(ctx context.Context, tenantID, scriptID, versionID, cardID uuid.UUID, reviewSHA string, by uuid.UUID, via string) error {
 	tag, err := s.pool.Exec(ctx, `
-		UPDATE script_versions v SET card_id = $4, review_sha256 = $5, requested_by = $6
+		UPDATE script_versions v SET card_id = $4, review_sha256 = $5, requested_by = $6, requested_via = $7
 		WHERE v.tenant_id = $1 AND v.script_id = $2 AND v.id = $3 AND v.approved_at IS NULL
 		  AND EXISTS (SELECT 1 FROM scripts s
 		              WHERE s.tenant_id = v.tenant_id AND s.id = v.script_id AND s.draft_version_id = v.id)`,
-		tenantID, scriptID, versionID, cardID, reviewSHA, by)
+		tenantID, scriptID, versionID, cardID, reviewSHA, by, via)
 	if err != nil {
 		return fmt.Errorf("binding approval card: %w", err)
 	}
@@ -257,27 +261,51 @@ func (s *Store) BindCard(ctx context.Context, tenantID, scriptID, versionID, car
 	return nil
 }
 
-// Approve makes a draft version the one that runs. It succeeds only for
-// the script's current draft, bound to this card, whose content hash is
-// still sha. Nothing else in Kit writes approved_version_id.
-func (s *Store) Approve(ctx context.Context, tenantID, scriptID, versionID, cardID uuid.UUID, sha string, by, resolveToken uuid.UUID) error {
+// ErrNoApproval is returned by Approve on a context that carries no
+// approval token: it was not reached through an approved decision card.
+var ErrNoApproval = errors.New("no approval token on the context")
+
+// ErrWrongCard is returned by Approve when the approved card is not the
+// one bound to the version.
+var ErrWrongCard = errors.New("that card is not the one built for this version")
+
+// Approve makes a draft version the one that runs. It takes the card and
+// the resolve token from the context, where only tools.Registry puts
+// them once a person has approved a decision card, so it cannot be
+// reached without one. It succeeds only for the script's current draft,
+// bound to that card, whose content hash is still sha. Nothing else in
+// Kit writes approved_version_id.
+func (s *Store) Approve(ctx context.Context, tenantID, scriptID, versionID uuid.UUID, sha string, by uuid.UUID) error {
+	cardID, resolveToken, ok := approval.FromCtx(ctx)
+	if !ok {
+		return ErrNoApproval
+	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("beginning: %w", err)
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
-	tag, err := tx.Exec(ctx, `
-		UPDATE script_versions SET approved_by = $6, approved_at = now(), resolve_token = $7
-		WHERE tenant_id = $1 AND script_id = $2 AND id = $3 AND card_id = $4 AND sha256 = $5
-		  AND approved_at IS NULL`,
-		tenantID, scriptID, versionID, cardID, sha, by, resolveToken)
-	if err != nil {
-		return fmt.Errorf("approving version: %w", err)
-	}
-	if tag.RowsAffected() == 0 {
+	var bound *uuid.UUID
+	err = tx.QueryRow(ctx, `
+		SELECT card_id FROM script_versions
+		WHERE tenant_id = $1 AND script_id = $2 AND id = $3 AND sha256 = $4 AND approved_at IS NULL
+		FOR UPDATE`, tenantID, scriptID, versionID, sha).Scan(&bound)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrStale
 	}
-	tag, err = tx.Exec(ctx, `
+	if err != nil {
+		return fmt.Errorf("locking version: %w", err)
+	}
+	if bound == nil || *bound != cardID {
+		return ErrWrongCard
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE script_versions SET approved_by = $4, approved_at = now(), resolve_token = $5
+		WHERE tenant_id = $1 AND script_id = $2 AND id = $3`,
+		tenantID, scriptID, versionID, by, resolveToken); err != nil {
+		return fmt.Errorf("approving version: %w", err)
+	}
+	tag, err := tx.Exec(ctx, `
 		UPDATE scripts SET approved_version_id = $3, approved_sha256 = $4, draft_version_id = NULL,
 			status = 'approved', retired_at = NULL, retired_by = NULL, updated_at = now()
 		WHERE tenant_id = $1 AND id = $2 AND draft_version_id = $3`,
@@ -292,6 +320,36 @@ func (s *Store) Approve(ctx context.Context, tenantID, scriptID, versionID, card
 		return fmt.Errorf("approving: %w", err)
 	}
 	return nil
+}
+
+// WithdrawCard cancels a pending card Kit filed and could not finish
+// setting up, so no card is left that could never do anything.
+func (s *Store) WithdrawCard(ctx context.Context, tenantID, cardID uuid.UUID) error {
+	_, err := s.pool.Exec(ctx, `
+		UPDATE app_cards SET state = 'cancelled' WHERE tenant_id = $1 AND id = $2 AND state = 'pending'`, tenantID, cardID)
+	if err != nil {
+		return fmt.Errorf("withdrawing card: %w", err)
+	}
+	return nil
+}
+
+// ChannelFor reports whether a Slack channel is one configured in Kit
+// for the user, for a role they hold, or for everyone; with any set, one
+// configured for anybody.
+func (s *Store) ChannelFor(ctx context.Context, tenantID, userID uuid.UUID, roleIDs []uuid.UUID, any bool, slackChannelID string) (bool, error) {
+	var ok bool
+	err := s.pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM app_slack_channels c
+			JOIN app_slack_channel_scopes cs ON cs.channel_id = c.id AND cs.tenant_id = c.tenant_id
+			JOIN scopes sc ON sc.id = cs.scope_id AND sc.tenant_id = c.tenant_id
+			WHERE c.tenant_id = $1 AND c.slack_channel_id = $5
+			  AND ($4 OR sc.user_id = $2 OR sc.role_id = ANY($3) OR (sc.user_id IS NULL AND sc.role_id IS NULL)))`,
+		tenantID, userID, roleIDs, any, slackChannelID).Scan(&ok)
+	if err != nil {
+		return false, fmt.Errorf("checking slack channel: %w", err)
+	}
+	return ok, nil
 }
 
 // Retire stops a script running and pauses every job scheduled on it.

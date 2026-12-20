@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -115,6 +116,8 @@ type runnable struct {
 	spec      scripts.Spec
 	sha       string
 	versionID *uuid.UUID
+	// number is the approved version's number; 0 for a built-in.
+	number int
 }
 
 func (s *ScriptService) runnableFor(ctx context.Context, t *target) (*runnable, error) {
@@ -125,7 +128,7 @@ func (s *ScriptService) runnableFor(ctx context.Context, t *target) (*runnable, 
 	if err != nil {
 		return nil, err
 	}
-	return &runnable{target: t, source: v.Source, spec: v.Spec, sha: v.SHA256, versionID: &v.ID}, nil
+	return &runnable{target: t, source: v.Source, spec: v.Spec, sha: v.SHA256, versionID: &v.ID, number: v.Number}, nil
 }
 
 // Run executes a script's approved version with the given arguments. A
@@ -214,10 +217,7 @@ func (s *ScriptService) execute(ctx context.Context, call ScriptCall, start scri
 		out = o
 		return err
 	}
-	inRun, err := s.inHost(ctx, call, start.Trigger, fn)
-	if !inRun && err == nil {
-		err = s.standalone(ctx, start.TenantID, inv.Timeout, fn)
-	}
+	inRun, err := s.runGuarded(ctx, call, start, inv.Timeout, fn)
 	end := scripts.RunEnd{Duration: time.Since(began)}
 	if err != nil {
 		end.Error = scripts.OneLine(err.Error(), 300)
@@ -226,6 +226,12 @@ func (s *ScriptService) execute(ctx context.Context, call ScriptCall, start scri
 		if !withhold {
 			end.Summary = summarize(out)
 		}
+	}
+	// A run made for one person keeps no words of theirs in the log, and
+	// an error can carry them (a schema message naming an argument, a
+	// path): only that it failed is recorded.
+	if withhold && end.Error != "" {
+		end.Error = WithheldError
 	}
 	// Detached: a run whose caller went away is still closed in the log.
 	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
@@ -237,6 +243,27 @@ func (s *ScriptService) execute(ctx context.Context, call ScriptCall, start scri
 		return nil, inRun, err
 	}
 	return &executed{id: runID, outcome: out}, inRun, nil
+}
+
+// WithheldError is all a run's row says of a failure when the run was
+// made for one person.
+const WithheldError = "failed: details withheld (run about one person)"
+
+// runGuarded runs fn in the calling agent run's sandbox or in one of its
+// own, and turns a panic anywhere under it into an error, so the run's
+// row is always closed.
+func (s *ScriptService) runGuarded(ctx context.Context, call ScriptCall, start scripts.RunStart, timeout time.Duration, fn func(scripts.Session) error) (inRun bool, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("script run panicked", "script", start.ScriptName, "tenant_id", start.TenantID, "panic", r)
+			err = errors.New("the run stopped on an internal error")
+		}
+	}()
+	inRun, err = s.inHost(ctx, call, start.Trigger, fn)
+	if !inRun && err == nil {
+		err = s.standalone(ctx, start.TenantID, timeout, fn)
+	}
+	return inRun, err
 }
 
 // inHost runs fn in the calling agent run's sandbox, if the call comes

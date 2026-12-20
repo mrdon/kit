@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/mrdon/kit/internal/anthropic"
 	"github.com/mrdon/kit/internal/apps/cards"
 	"github.com/mrdon/kit/internal/models"
 	"github.com/mrdon/kit/internal/services"
@@ -88,8 +89,15 @@ func ScenarioScopeRules(t *testing.T, f SandboxFactory) {
 	if _, _, err := svc.Retire(sw.ctx, bot, services.ScriptRef{ID: mkt.String()}); !errors.Is(err, services.ErrForbidden) {
 		t.Errorf("agent retired a script: %v", err)
 	}
-	if _, err := svc.Schedule(sw.ctx, bot, sw.all.Jobs, services.ScheduleInput{Ref: services.ScriptRef{ID: mkt.String()}, Description: "x", CronExpr: "0 3 * * *", Timezone: "UTC", Output: map[string]any{"to": "card"}}); !errors.Is(err, services.ErrForbidden) {
+	// Scheduling is a person's to do: an agent is refused before any
+	// card, and refused again with a card's token in hand.
+	in := services.ScheduleInput{Ref: services.ScriptRef{ID: mkt.String()}, Description: "x", CronExpr: "0 3 * * *", Timezone: "UTC", Output: &services.ScriptOutput{To: services.OutputCard}}
+	withToken := approval.WithToken(sw.ctx, approval.Mint(uuid.New(), uuid.New()))
+	if _, err := svc.Schedule(withToken, bot, sw.all.Jobs, in); !errors.Is(err, services.ErrForbidden) {
 		t.Errorf("agent scheduled a script: %v", err)
+	}
+	if _, _, err := svc.ScriptJobGate(sw.ctx, bot, sw.all.Jobs, "create_job", map[string]any{"script_id": mkt.String(), "description": "x", "cron_expr": "0 3 * * *", "output": map[string]any{"to": "card"}}, services.ScriptJobDefaults{}, services.ViaChat); err == nil {
+		t.Errorf("an agent got a card to schedule a script: %v", err)
 	}
 	// The agent's own script: another agent and a role-mate cannot see
 	// it; an admin can.
@@ -113,7 +121,7 @@ func ScenarioScopeRules(t *testing.T, f SandboxFactory) {
 	if _, err := svc.Save(sw.ctx, outsider, services.SaveScriptInput{Ref: services.ScriptRef{ID: mkt.String()}, Description: "d", Source: "print(1)\n"}); !errors.Is(err, services.ErrNotFound) {
 		t.Errorf("another tenant's admin saved to this tenant's script: %v", err)
 	}
-	if _, err := svc.PrepareApproval(sw.ctx, outsider, services.ScriptRef{ID: mkt.String()}, 1); !errors.Is(err, services.ErrNotFound) {
+	if _, err := svc.PrepareApproval(sw.ctx, outsider, services.ScriptRef{ID: mkt.String()}, 1, services.ViaMCP); !errors.Is(err, services.ErrNotFound) {
 		t.Errorf("another tenant's admin asked to approve this tenant's script: %v", err)
 	}
 	theirs, _ := svc.List(sw.ctx, outsider, true)
@@ -189,7 +197,7 @@ func ScenarioApprovalRules(t *testing.T, f SandboxFactory) {
 	if _, has := tools.NewRegistry(sw.ctx, bot, false).Policies()["approve_script"]; has {
 		t.Errorf("approve_script is on an agent's registry")
 	}
-	if _, err := svc.PrepareApproval(sw.ctx, bot, ref, 1); !errors.Is(err, services.ErrScriptApproval) {
+	if _, err := svc.PrepareApproval(sw.ctx, bot, ref, 1, services.ViaChat); !errors.Is(err, services.ErrScriptApproval) {
 		t.Errorf("an agent asked for approval: %v", err)
 	}
 	forged := approval.WithToken(sw.ctx, approval.Mint(uuid.New(), uuid.New()))
@@ -340,29 +348,83 @@ func ScenarioApprovalNeedsARunner(t *testing.T, working, broken SandboxFactory) 
 	}
 }
 
+// leakySource puts its argument wherever a failure would carry it: on
+// stderr before a non-zero exit, on stdout before it is stopped for
+// running too long, and as a key of a result its schema does not allow.
+const leakySource = `import json, os, sys, time
+args = json.load(open(os.path.join(os.environ["KIT_IN"], "args.json")))
+who, mode = args.get("who", "world"), args.get("mode", "")
+if mode == "exit":
+    sys.stderr.write("cannot greet " + who + "\n")
+    sys.exit(3)
+if mode == "sleep":
+    print("waiting for " + who, flush=True)
+    time.sleep(30)
+result = {who: "not a count"} if mode == "badout" else {"count": 1}
+json.dump(result, open(os.path.join(os.environ["KIT_OUT"], "result.json"), "w"))
+print("hello " + who)
+`
+
 // ScenarioSubjectStaysOut: what an agent passes to and gets from a
 // script while working for one person is not kept in the run log, where
-// the script's other users could read it back.
+// the script's other users could read it back. That holds for a run
+// that failed as much as for one that worked: the log says only that it
+// failed.
 func ScenarioSubjectStaysOut(t *testing.T, f SandboxFactory) {
 	sw := newScriptWorld(t, f)
-	id := sw.approved("greet", roleMarketing, echoSource)
+	id := firstUUID(t, sw.must(sw.admin, "save_script", map[string]any{
+		"name": "greet", "scope": roleMarketing, "description": "Says hello", "source": leakySource, "timeout_seconds": 1,
+		"input_schema": map[string]any{"type": "object", "properties": map[string]any{
+			"who": map[string]any{"type": "string", "maxLength": 40}, "mode": map[string]any{"type": "string", "maxLength": 10},
+		}},
+		"output_schema": map[string]any{"type": "object", "required": []string{"count"}, "properties": map[string]any{"count": map[string]any{"type": "integer"}}},
+	}, "Saved draft version 1"))
+	sw.approve(sw.admin, sw.admin, id, 1)
 	a := sw.agent("Personal Agent", "run_script")
 	sw.subjectTask("Greet Omar", a.UserID, sw.omar)
-	sw.llm.script(
-		callTool("run_script", map[string]any{"script_id": id.String(), "args": map[string]any{"who": "omar-private-detail"}}),
-		callTool(toolFinishTaskRun, map[string]any{"summary": "Done.", "outcome": OutcomeDone}),
-	)
+	const secret = "omar-private-detail"
+	call := func(mode string) anthropic.Response {
+		return callTool("run_script", map[string]any{"script_id": id.String(), "args": map[string]any{"who": secret, "mode": mode}})
+	}
+	sw.llm.script(call(""), call("exit"), call("badout"), call("sleep"),
+		callTool(toolFinishTaskRun, map[string]any{"summary": "Done.", "outcome": OutcomeDone}))
+	before := len(sw.scriptRuns())
 	sw.runDue()
 	calls := sw.llm.calls()
-	if len(calls) != 2 || !strings.Contains(lastToolResult(t, calls[1]), "hello omar-private-detail") {
-		t.Fatalf("the run did not get its script output (%d calls)", len(calls))
+	if len(calls) != 5 {
+		t.Fatalf("model calls = %d, want 5", len(calls))
 	}
-	runs := sw.scriptRuns()
-	last := runs[len(runs)-1]
-	if last.Trigger != "agent_run" || last.Status != "ok" || last.Args != "" || last.Summary != "" {
-		t.Errorf("a run for a subject user kept its arguments or output: %+v", last)
+	// The agent itself is told what happened: it is working for Omar.
+	for i, want := range []string{"hello " + secret, "cannot greet " + secret, "does not match its output schema", "timed out"} {
+		if got := lastToolResult(t, calls[i+1]); !strings.Contains(got, want) {
+			t.Errorf("run %d told the agent %q, want %q in it", i, got, want)
+		}
 	}
-	if out := sw.must(sw.maya, "list_scripts", map[string]any{"script_id": id.String()}, "Latest runs"); strings.Contains(out, "omar-private-detail") {
-		t.Errorf("a role-mate can read the subject's data back: %s", out)
+	runs := sw.scriptRuns()[before:]
+	if len(runs) != 4 {
+		t.Fatalf("%d runs recorded, want 4", len(runs))
+	}
+	for i, r := range runs {
+		wantStatus, wantErr := "failed", services.WithheldError
+		if i == 0 {
+			wantStatus, wantErr = "ok", ""
+		}
+		if r.Trigger != "agent_run" || r.Status != wantStatus || r.Args != "" || r.Summary != "" || r.Error != wantErr {
+			t.Errorf("run %d for a subject user was recorded as %+v; want %s with error %q and nothing else", i, r, wantStatus, wantErr)
+		}
+	}
+	if out := sw.must(sw.maya, "list_scripts", map[string]any{"script_id": id.String()}, "Latest runs"); strings.Contains(out, secret) || !strings.Contains(out, "details withheld") {
+		t.Errorf("a role-mate reads the subject's data back, or is not told the runs failed: %s", out)
+	}
+	var leaked int
+	if err := sw.pool.QueryRow(sw.ctx, `SELECT count(*) FROM script_runs WHERE tenant_id = $1 AND (args || output_summary || error) LIKE '%' || $2 || '%'`,
+		sw.tenant.ID, secret).Scan(&leaked); err != nil || leaked != 0 {
+		t.Errorf("%d run rows carry the subject's data (%v)", leaked, err)
+	}
+	// The same failures outside a subject run keep their detail.
+	sw.must(sw.maya, "run_script", map[string]any{"script_id": id.String(), "args": map[string]any{"who": "the-team", "mode": "exit"}}, "cannot greet the-team")
+	all := sw.scriptRuns()
+	if last := all[len(all)-1]; !strings.Contains(last.Error, "exited with code 3") || !strings.Contains(last.Summary, "the-team") {
+		t.Errorf("an ordinary failed run lost its detail: %+v", last)
 	}
 }

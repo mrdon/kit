@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 )
@@ -30,8 +31,16 @@ const (
 	MaxArgsBytes = 64 << 10
 	// MaxDescriptionRunes caps the one-line description.
 	MaxDescriptionRunes = 200
+	// MaxSourceLines caps the lines of one script's source, so a diff of
+	// two versions has a bounded size.
+	MaxSourceLines = 1200
 	// MaxSampleBytes caps a version's sample files, together.
-	MaxSampleBytes = 64 << 10
+	MaxSampleBytes = 16 << 10
+	// MaxDeclarationBytes caps a version's declaration (description,
+	// schemas, inputs, outputs, time limit, sample) as an approver reads
+	// it: indented JSON. The schema and sample caps are on compact JSON,
+	// so this is the one that keeps an approval card whole.
+	MaxDeclarationBytes = 48 << 10
 	// MaxInputs and MaxOutputs cap the files a script declares.
 	MaxInputs  = 10
 	MaxOutputs = 10
@@ -57,8 +66,16 @@ const (
 )
 
 // MaxConcurrentRuns caps a tenant's script runs in flight, across every
-// Kit process. A variable so tests can lower it.
-var MaxConcurrentRuns = 4
+// Kit process. MaxScheduledRuns caps those of them started by scheduled
+// jobs, so one tenant's slow scripts cannot hold the scheduler's function
+// lane. MaxCardBytes is the most an approval card may hold; the caps
+// above keep every legal script under it, and a card that would pass it
+// is refused, never cut. Variables so tests can lower them.
+var (
+	MaxConcurrentRuns = 4
+	MaxScheduledRuns  = 2
+	MaxCardBytes      = 400 << 10
+)
 
 // ScopeKind says whose a script is.
 type ScopeKind string
@@ -158,6 +175,7 @@ type Version struct {
 	CardID       *uuid.UUID
 	ReviewSHA256 string
 	RequestedBy  *uuid.UUID
+	RequestedVia string
 	ApprovedBy   *uuid.UUID
 	ApprovedAt   *time.Time
 	ResolveToken *uuid.UUID
@@ -211,12 +229,15 @@ func CleanFileName(name string) (string, error) {
 	return name, nil
 }
 
-// OneLine makes text fit to be a label: a single line, no control
-// characters, at most limit runes.
+// OneLine makes text fit to be a label: a single line, no control,
+// invisible or direction-changing characters, at most limit runes.
 func OneLine(s string, limit int) string {
 	s = strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
+		switch {
+		case unicode.IsControl(r), unicode.Is(unicode.Zl, r), unicode.Is(unicode.Zp, r):
 			return ' '
+		case unicode.Is(unicode.Cf, r):
+			return -1
 		}
 		return r
 	}, s)
@@ -227,8 +248,29 @@ func OneLine(s string, limit int) string {
 	return s
 }
 
+// CutMarker is how Clip says it cut something. An approval card never
+// carries it: what a person approves is shown whole or not at all.
+const CutMarker = "… (cut: "
+
 // Clip cuts text to at most limit bytes on a rune boundary, saying so.
 func Clip(s string, limit int) string {
+	return clipWith(s, limit, CutMarker)
+}
+
+// ClipSample is Clip for the sample output on an approval card, with a
+// marker of its own: the output is evidence, not what is approved.
+func ClipSample(s string, limit int) string {
+	return clipWith(s, limit, "… (sample output shortened: ")
+}
+
+// ClipOutput is Clip for what a run printed or wrote, at the point it is
+// collected. Its marker is not CutMarker, so a long sample output does
+// not make an approval card read as one with its script cut.
+func ClipOutput(s string, limit int) string {
+	return clipWith(s, limit, "… (output over the limit, dropped: ")
+}
+
+func clipWith(s string, limit int, marker string) string {
 	if len(s) <= limit {
 		return s
 	}
@@ -236,24 +278,179 @@ func Clip(s string, limit int) string {
 	for cut > 0 && !isRuneStart(s[cut]) {
 		cut--
 	}
-	return s[:cut] + fmt.Sprintf("\n… (cut: %d more bytes)", len(s)-cut)
+	return s[:cut] + fmt.Sprintf("\n%s%d more bytes)", marker, len(s)-cut)
 }
 
 func isRuneStart(b byte) bool { return b&0xC0 != 0x80 }
 
-// Fence renders untrusted text (a script's output, its source) for a
-// card, a comment or a Slack message: clipped, control characters
-// dropped, and inside a code fence it cannot close.
+// hidden reports whether a rune can make text read differently from what
+// it is: a control character, a format character (bidirectional
+// overrides, zero-width joiners, the byte order mark) or a line or
+// paragraph separator.
+func hidden(r rune) bool {
+	return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r)
+}
+
+// CheckText refuses text that would not read on an approval card as what
+// it is: invalid UTF-8, a carriage return (Python ends a line at a bare
+// one; a card does not), any other control character, and invisible or
+// direction-changing characters. Line feed and tab are allowed when
+// lines is set.
+func CheckText(what, s string, lines bool) error {
+	if !utf8.ValidString(s) {
+		return fmt.Errorf("%s must be valid UTF-8 text", what)
+	}
+	line := 1
+	for _, r := range s {
+		if r == '\n' {
+			line++
+		}
+		if lines && (r == '\n' || r == '\t') {
+			continue
+		}
+		if !hidden(r) {
+			continue
+		}
+		name := fmt.Sprintf("the character U+%04X", r)
+		if r == '\r' {
+			name = "a carriage return (use plain line feeds)"
+		}
+		if lines {
+			return fmt.Errorf("%s has %s on line %d: control, invisible and direction-changing characters are not allowed, because a reviewer could not see them", what, name, line)
+		}
+		return fmt.Errorf("%s has %s: control, invisible and direction-changing characters are not allowed", what, name)
+	}
+	return nil
+}
+
+// CheckJSONText applies CheckText to every key and string inside a JSON
+// value.
+func CheckJSONText(what string, raw json.RawMessage, lines bool) error {
+	if len(raw) == 0 {
+		return nil
+	}
+	var v any
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return fmt.Errorf("%s is not valid JSON", what)
+	}
+	return checkJSONValue(what, v, lines)
+}
+
+func checkJSONValue(what string, v any, lines bool) error {
+	switch t := v.(type) {
+	case string:
+		return CheckText(what, t, lines)
+	case []any:
+		for _, e := range t {
+			if err := checkJSONValue(what, e, lines); err != nil {
+				return err
+			}
+		}
+	case map[string]any:
+		for k, e := range t {
+			if err := CheckText(what, k, false); err != nil {
+				return err
+			}
+			if err := checkJSONValue(what, e, lines); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// CheckSpec applies the text rules to everything in a spec that a person
+// approves. Sample arguments and sample files are data and may hold any
+// control character (a card shows those escaped), but nothing invisible.
+func CheckSpec(spec Spec) error {
+	if err := CheckText("description", spec.Description, false); err != nil {
+		return err
+	}
+	if err := CheckJSONText("input_schema", spec.InputSchema, true); err != nil {
+		return err
+	}
+	if err := CheckJSONText("output_schema", spec.OutputSchema, true); err != nil {
+		return err
+	}
+	for _, in := range spec.Inputs {
+		for what, s := range map[string]string{"an input's name": in.Name, "an input's arg": in.Arg, "an input's source": in.Source} {
+			if err := CheckText(what, s, false); err != nil {
+				return err
+			}
+		}
+	}
+	for _, o := range spec.Outputs {
+		if err := CheckText("an output's name", o, false); err != nil {
+			return err
+		}
+	}
+	if err := checkData("sample_args", string(spec.SampleArgs)); err != nil {
+		return err
+	}
+	for name, body := range spec.SampleFiles {
+		if err := checkData("sample file "+name, body); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkData is the rule for sample data: valid UTF-8 with no invisible
+// or direction-changing character.
+func checkData(what, s string) error {
+	if !utf8.ValidString(s) {
+		return fmt.Errorf("%s must be valid UTF-8 text", what)
+	}
+	for _, r := range s {
+		if unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r) {
+			return fmt.Errorf("%s has the character U+%04X: invisible and direction-changing characters are not allowed", what, r)
+		}
+	}
+	return nil
+}
+
+// Exact renders text for an approval card exactly as it is, in a code
+// fence longer than any run of backticks inside it. It never cuts and
+// never alters: text that CheckText would refuse is an error.
+func Exact(what, s string) (string, error) {
+	if err := CheckText(what, s, true); err != nil {
+		return "", err
+	}
+	longest, run := 0, 0
+	for _, r := range s {
+		if r == '`' {
+			run++
+			longest = max(longest, run)
+		} else {
+			run = 0
+		}
+	}
+	fence := strings.Repeat("`", max(3, longest+1))
+	return fence + "\n" + strings.TrimRight(s, "\n") + "\n" + fence, nil
+}
+
+// Fence renders untrusted text (a script's output) for a card, a comment
+// or a Slack message: clipped, control and invisible characters dropped,
+// and inside a code fence it cannot close.
 func Fence(s string, limit int) string {
+	return fenceClean(Clip(s, limit))
+}
+
+// FenceSample is Fence for the sample output on an approval card.
+func FenceSample(s string, limit int) string {
+	return fenceClean(ClipSample(s, limit))
+}
+
+func fenceClean(s string) string {
 	s = strings.Map(func(r rune) rune {
 		if r == '\n' || r == '\t' {
 			return r
 		}
-		if unicode.IsControl(r) {
+		if hidden(r) {
 			return -1
 		}
 		return r
-	}, Clip(s, limit))
+	}, s)
 	s = strings.ReplaceAll(s, "```", "'''")
 	return "```\n" + strings.TrimRight(s, "\n") + "\n```"
 }

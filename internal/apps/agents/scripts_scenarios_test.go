@@ -176,6 +176,12 @@ func ScenarioAgentRun(t *testing.T, f SandboxFactory) {
 	if !strings.Contains(listing, "greet.py") || !strings.Contains(listing, `"input_schema"`) || strings.Contains(listing, "kitchen-only") || strings.Contains(listing, "unapproved") {
 		t.Errorf("/workspace/scripts holds the wrong things: %s", listing)
 	}
+	// The run cannot write there as it stands (an advisory guard: the
+	// folder is the run's own and it could change the mode back; what
+	// run_script executes is Kit's pinned copy either way).
+	if !strings.Contains(listing, "rc=1") || !strings.Contains(listing, "Permission denied") {
+		t.Errorf("writing under /workspace/scripts did not fail: %s", listing)
+	}
 	if got := lastToolResult(t, calls[3]); !strings.Contains(got, "hello marketing") {
 		t.Errorf("run_script in the run = %q", got)
 	}

@@ -99,9 +99,18 @@ Tools, in Slack and over MCP: `list_kept_files`, `get_kept_file`, `put_kept_file
 
 A **library script** is a small Python program your team saves once and runs whenever it is needed, on your own sandbox runner: summarise a spreadsheet, check a list, build a weekly report. A script says what arguments it takes and which kept files it reads. Running one costs no AI usage.
 
-Tools, in Slack and over MCP: `save_script`, `list_scripts`, `run_script`, `approve_script`. Saving always makes a **draft**; nothing runs until a person approves it. `approve_script` puts a card in the stack showing what changed since the last approved version and the output of a test run, and the script that runs afterwards is exactly what that card showed. Editing an approved script makes a new draft, and the approved one keeps running until the draft is approved. Admins can approve anything; in a role, someone other than the person who wrote the draft can approve it. Agents can write drafts for themselves and their roles but can never approve one. `save_script` with `retire: true` stops a script and pauses its schedules.
+Tools, in Slack and over MCP: `save_script`, `list_scripts`, `run_script`, `approve_script`. Saving always makes a **draft**; nothing runs until a person approves it. `approve_script` puts a card in the stack showing who asked, who will be able to run the script, what it reads, the change since the last approved version, the whole script, and the output of a test run. Nothing on that card is ever cut short, and the script that runs afterwards is exactly what it showed. Editing an approved script makes a new draft, and the approved one keeps running until the draft is approved. `save_script` with `retire: true` stops a script and pauses its schedules.
 
-To run a script on a schedule, use `create_job` with `script` (or `script_id`), `script_args` and `output`: where the result goes, one of a card, a Slack channel, a task or a memory. A scheduled script runs as you, with your permissions. If it fails three times in a row Kit sends you one DM, and one more when it works again.
+Who can do what:
+
+| | Scripts everyone can run (workspace, or the `member` role) | A role's scripts |
+|---|---|---|
+| Save, ask for approval, retire | Admins | People in the role, admins |
+| Approve | Admins | Admins, or a second person in the role: not the one who wrote the draft and not the one who asked for the card |
+
+Agents can write drafts for themselves and the roles they hold, but can never approve, retire or schedule, and a draft an agent wrote needs an admin's approval. An admin can approve their own draft.
+
+To run a script on a schedule, use `create_job` with `script` (or `script_id`), `script_args` and `output`: where the result goes, one of a card, Slack, a task or a memory. Because a scheduled script runs with nobody watching, Kit first puts a card in your stack saying what will run, with what, when, and where the output goes; nothing is scheduled or changed until you confirm it yourself. Slack output goes to you as a DM unless you name a channel that is set up in Kit for you or one of your roles; a memory for the whole workspace needs an admin. A scheduled script runs as you, with your permissions. If it fails three times in a row Kit sends you one DM, and one more when it works again.
 
 ## Tasks
 

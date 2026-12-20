@@ -52,49 +52,74 @@ type runner struct{ d Deps }
 
 func (r *runner) JobType() string { return string(models.JobTypeScript) }
 
+// DeferFor is how long a job waits when its workspace already has as many
+// script runs in flight as it may.
+const DeferFor = 30 * time.Second
+
+// result is how one attempt at a script job ended.
+type result struct {
+	// failure is empty on success.
+	failure string
+	// retired: the script is gone and the job should stop.
+	retired bool
+	// deferred: nothing ran because the workspace was at its cap of
+	// script runs. The job is not at fault and runs again shortly.
+	deferred bool
+}
+
 // Run executes one script job and records how it went. A failure is the
 // job's last_error and a count toward the alert, never a retry loop: the
-// next run is the next time the schedule says.
+// next run is the next time the schedule says. A job that could not
+// start because the workspace's scripts were busy is put back to run in
+// a moment, which is neither a run nor a failure: without that, two
+// workspaces with slow scripts could hold every slot of the scheduler's
+// function lane (see scripts.MaxScheduledRuns).
 func (r *runner) Run(ctx context.Context, job *models.Job) error {
-	failure, retired := r.runOnce(ctx, job)
+	res := r.runOnce(ctx, job)
 	// Detached: the outcome is recorded even if the scheduler is stopping.
 	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
-	if retired {
-		if err := r.d.Svc.Scripts.PauseJob(dctx, job.TenantID, job.ID, failure); err != nil {
+	switch {
+	case res.deferred:
+		if err := r.d.Svc.Scripts.DeferJob(dctx, job.TenantID, job.ID, DeferFor); err != nil {
+			slog.Error("deferring script job", "job_id", job.ID, "error", err)
+		}
+		return nil
+	case res.retired:
+		if err := r.d.Svc.Scripts.PauseJob(dctx, job.TenantID, job.ID, res.failure); err != nil {
 			slog.Error("pausing script job", "job_id", job.ID, "error", err)
 		}
 		return nil
 	}
-	r.finish(dctx, job, failure)
-	r.alert(dctx, job, failure)
-	if failure != "" {
-		slog.Warn("script job failed", "job_id", job.ID, "tenant_id", job.TenantID, "error", failure)
+	r.finish(dctx, job, res.failure)
+	r.alert(dctx, job, res.failure)
+	if res.failure != "" {
+		slog.Warn("script job failed", "job_id", job.ID, "tenant_id", job.TenantID, "error", res.failure)
 	}
 	return nil
 }
 
-// runOnce runs the script and delivers its output. failure is empty on
-// success; retired is true when the script is gone and the job should
-// stop.
-func (r *runner) runOnce(ctx context.Context, job *models.Job) (failure string, retired bool) {
+// runOnce runs the script and delivers its output.
+func (r *runner) runOnce(ctx context.Context, job *models.Job) result {
 	tenant, owner, err := r.owner(ctx, job)
 	if err != nil {
-		return err.Error(), false
+		return result{failure: err.Error()}
 	}
 	sr, err := r.d.Svc.Scripts.RunScheduled(ctx, owner, job.ID)
 	switch {
+	case errors.Is(err, scripts.ErrScheduledBusy), errors.Is(err, scripts.ErrTooManyRuns):
+		return result{deferred: true}
 	case errors.Is(err, services.ErrScriptRetired):
-		return "the script this job ran was retired", true
+		return result{failure: "the script this job ran was retired", retired: true}
 	case err != nil:
-		return services.ScriptErrorText(err), false
+		return result{failure: services.ScriptErrorText(err)}
 	case !sr.Run.Outcome.OK():
-		return "the script failed: " + scripts.Clip(failureText(sr.Run.Outcome), 1500), false
+		return result{failure: "the script failed: " + scripts.Clip(failureText(sr.Run.Outcome), 1500)}
 	}
-	if err := r.deliver(ctx, tenant, owner, job, sr); err != nil {
-		return "the script ran, but its output could not be delivered: " + scripts.OneLine(err.Error(), 300), false
+	if err := r.deliver(ctx, tenant, owner, sr); err != nil {
+		return result{failure: "the script ran, but its output could not be delivered: " + scripts.OneLine(err.Error(), 300)}
 	}
-	return "", false
+	return result{}
 }
 
 func failureText(o *scripts.Outcome) string {

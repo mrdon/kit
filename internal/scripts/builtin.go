@@ -3,6 +3,7 @@ package scripts
 import (
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"sync"
@@ -76,6 +77,11 @@ func loadBuiltins() {
 			panic(fmt.Sprintf("built-in script %s: %v", d.name, err))
 		}
 		if spec.OutputSchema, err = ParseSchema(spec.OutputSchema, "output_schema"); err != nil {
+			panic(fmt.Sprintf("built-in script %s: %v", d.name, err))
+		}
+		// The same text rules as a saved script: a built-in is read by
+		// agents and shown to people too.
+		if err := errors.Join(CheckText("source", string(src), true), CheckSpec(spec)); err != nil {
 			panic(fmt.Sprintf("built-in script %s: %v", d.name, err))
 		}
 		sum, err := ContentHash(string(src), spec)

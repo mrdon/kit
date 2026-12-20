@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/mrdon/kit/internal/scripts"
 )
@@ -145,6 +144,9 @@ func (s *ScriptService) buildSpec(in SaveScriptInput) (scripts.Spec, error) {
 	if err := checkSource(in.Source); err != nil {
 		return spec, err
 	}
+	if err := scripts.CheckText("description", in.Description, false); err != nil {
+		return spec, invalidf("%s (one plain line)", err)
+	}
 	spec.Description = scripts.OneLine(in.Description, scripts.MaxDescriptionRunes)
 	if spec.Description == "" {
 		return spec, invalidf("description is required: one line saying what the script does")
@@ -171,7 +173,19 @@ func (s *ScriptService) buildSpec(in SaveScriptInput) (scripts.Spec, error) {
 	if spec.Outputs, err = cleanOutputs(in.Outputs); err != nil {
 		return spec, err
 	}
-	return spec, fillSample(&spec, in)
+	if err := fillSample(&spec, in); err != nil {
+		return spec, err
+	}
+	if err := scripts.CheckSpec(spec); err != nil {
+		return spec, invalidf("%s", err)
+	}
+	// The cap that keeps an approval card whole is on the declaration as
+	// a reviewer reads it, not on the compact JSON that is stored.
+	if n := len(specText(spec)); n > scripts.MaxDeclarationBytes {
+		return spec, invalidf("the script's declaration (description, schemas, inputs, outputs and sample) is %s as a reviewer reads it; the most is %s. Shorten the schemas or the sample",
+			FormatBytes(int64(n)), FormatBytes(scripts.MaxDeclarationBytes))
+	}
+	return spec, nil
 }
 
 func checkSource(src string) error {
@@ -180,8 +194,13 @@ func checkSource(src string) error {
 		return invalidf("source is required: the script's Python")
 	case len(src) > scripts.MaxSourceBytes:
 		return invalidf("source is %s; the most is %s", FormatBytes(int64(len(src))), FormatBytes(scripts.MaxSourceBytes))
-	case !utf8.ValidString(src) || strings.ContainsRune(src, 0):
-		return invalidf("source must be text")
+	case strings.Count(src, "\n") >= scripts.MaxSourceLines:
+		return invalidf("source has more than %d lines", scripts.MaxSourceLines)
+	}
+	// What a person approves is what they can read: nothing that makes
+	// the source look different on a card from what Python runs.
+	if err := scripts.CheckText("source", src, true); err != nil {
+		return invalidf("%s", err)
 	}
 	if what := secretIn("script.py", []byte(src)); what != "" {
 		return invalidf("the source looks like it holds a secret (%s). Kit does not keep secrets in scripts", what)
@@ -299,8 +318,8 @@ func (s *ScriptService) Retire(ctx context.Context, c *Caller, ref ScriptRef) (*
 	if t.Builtin != nil {
 		return nil, 0, invalidf("built-in scripts ship with Kit and can't be retired")
 	}
-	if !personWrite(c, t.Script.Scope) {
-		return nil, 0, ErrForbidden
+	if ok, err := s.mayWrite(ctx, c, t.Script.Scope); err != nil || !ok {
+		return nil, 0, errors.Join(err, ErrForbidden)
 	}
 	paused, err := s.store.Retire(ctx, c.TenantID, t.Script.ID, c.UserID)
 	if err != nil {

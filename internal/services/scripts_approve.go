@@ -10,10 +10,17 @@ package services
 //   - Kit writes the card itself, from the stored versions: the diff
 //     against the approved version, the spec, and a sample run it makes
 //     in an empty sandbox. The caller supplies only which draft.
+//   - The card shows everything that would be approved, whole: the full
+//     source and declaration, and the comparison with the approved
+//     version. Text is refused at save if it would not read on a card as
+//     what it is (scripts.CheckText), and a card that would have to be
+//     cut is not made (scripts_card.go).
 //   - The card is bound to the version it was built for (card_id), and
 //     the hash of its text is kept (review_sha256). Approve refuses any
-//     other card, a card whose text was edited, a draft that is no
-//     longer the newest, and content that no longer matches its hash.
+//     other card, a card whose text was edited, a card that no longer
+//     matches what Kit would write from the stored version, a draft that
+//     is no longer the newest, and content that no longer matches its
+//     hash.
 
 import (
 	"context"
@@ -22,8 +29,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -38,9 +45,11 @@ import (
 var ApproveScriptTool = ToolMeta{
 	Name: "approve_script",
 	Description: "Ask for a script's draft version to be approved so it can run. This never approves anything by itself: it files a decision card " +
-		"showing what changed since the approved version, the script's arguments and files, and the output of a sample run Kit makes in an empty sandbox. " +
-		"The version becomes the one that runs when a person who may approve it answers the card: an admin, or for a role's script another member of the role " +
-		"(not the person who wrote the draft, unless they are an admin). Needs a sandbox runner online, for the sample run.",
+		"showing who asked, who will be able to run the script, what it reads, what changed since the approved version, the complete source and declaration, " +
+		"and the output of a sample run Kit makes in an empty sandbox. The card is never cut: if it would be too large, no card is made. " +
+		"The version becomes the one that runs when a person who may approve it answers the card: an admin, or for a role's script a second member of the role " +
+		"(not the person who wrote the draft and not the one who asked for the card). A script everyone can run, and a draft an agent wrote, need an admin. " +
+		"Needs a sandbox runner online, for the sample run.",
 	Schema: propsReq(map[string]any{
 		"script_id": field("string", "The script's UUID from list_scripts. Use this, or script (and scope)."),
 		"script":    field("string", "The script's name."),
@@ -61,6 +70,13 @@ func refusef(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", ErrScriptApproval, fmt.Sprintf(format, args...))
 }
 
+// How an approval or a schedule was asked for. A chat with Kit is a
+// model acting for the person; over MCP it is the person's own harness.
+const (
+	ViaChat = "Kit chat"
+	ViaMCP  = "MCP"
+)
+
 // ScriptApprovalPlan is the card Kit will file for one draft version.
 type ScriptApprovalPlan struct {
 	Title string
@@ -73,6 +89,9 @@ type ScriptApprovalPlan struct {
 	Args json.RawMessage
 	// Bind ties the card, once created, to the version it was built for.
 	Bind func(ctx context.Context, cardID uuid.UUID) error
+	// Withdraw cancels the card when Bind failed, so none is left that
+	// could never approve anything.
+	Withdraw func(ctx context.Context, cardID uuid.UUID)
 }
 
 // draftFor finds the draft a caller named and checks it is the script's
@@ -105,8 +124,12 @@ func (s *ScriptService) draftFor(ctx context.Context, c *Caller, ref ScriptRef, 
 // PrepareApproval builds the approval card for a draft: it runs the
 // sample and writes the card's text. Nothing is approved. People only,
 // and only those who could save to the script's scope: the card is then
-// shown to the people who can approve it.
-func (s *ScriptService) PrepareApproval(ctx context.Context, c *Caller, ref ScriptRef, version int) (*ScriptApprovalPlan, error) {
+// shown to the people who can approve it. via says how it was asked for
+// (ViaChat, ViaMCP).
+//
+// The card shows the whole of what would be approved or it is not made:
+// nothing on it is ever cut.
+func (s *ScriptService) PrepareApproval(ctx context.Context, c *Caller, ref ScriptRef, version int, via string) (*ScriptApprovalPlan, error) {
 	if !scriptPerson(c) {
 		return nil, refusef("only a person can ask for a script to be approved. Say in your summary that the draft is ready for review")
 	}
@@ -114,43 +137,65 @@ func (s *ScriptService) PrepareApproval(ctx context.Context, c *Caller, ref Scri
 	if err != nil {
 		return nil, err
 	}
-	if !personWrite(c, sc.Scope) {
-		return nil, ErrForbidden
+	if ok, err := s.mayWrite(ctx, c, sc.Scope); err != nil || !ok {
+		return nil, errors.Join(err, ErrForbidden)
 	}
-	var prior *scripts.Version
-	if sc.ApprovedVersionID != nil {
-		if prior, err = s.store.Version(ctx, sc.TenantID, sc.ID, *sc.ApprovedVersionID); err != nil {
-			return nil, fmt.Errorf("loading the approved version: %w", err)
-		}
+	title, head, err := s.approvalHead(ctx, sc, v, &c.UserID, via)
+	if err != nil {
+		return nil, err
+	}
+	if n := len(head) + sampleRoom; n > scripts.MaxCardBytes {
+		return nil, refusef("the approval card for version %d of %q would be %s, more than the %s a card may hold, and Kit does not cut what a person approves. "+
+			"Make the change smaller: the card shows the whole source and declaration, and a line-by-line comparison with the approved version",
+			v.Number, sc.Name, FormatBytes(int64(n)), FormatBytes(int64(scripts.MaxCardBytes)))
 	}
 	out, err := s.sample(ctx, c, sc, v)
 	if err != nil {
 		return nil, fmt.Errorf("the approval card needs a sample run, and it could not be made: %w", err)
 	}
-	label := s.ScopeLabel(ctx, sc.TenantID, sc.Scope)
-	body := approvalBody(sc, v, prior, out, label, s.userName(ctx, sc.TenantID, v.CreatedBy))
-	scopes := []string{models.RoleAdmin}
-	if sc.Scope.Kind == scripts.ScopeRole {
-		names, err := s.files.RoleNames(ctx, sc.TenantID, []uuid.UUID{sc.Scope.ID})
-		if err != nil || names[sc.Scope.ID] == "" {
-			return nil, errors.Join(err, errors.New("the script's role could not be found"))
-		}
-		scopes = []string{names[sc.Scope.ID]}
+	body := head + sampleSection(v, out)
+	if strings.Contains(body, scripts.CutMarker) {
+		return nil, refusef("the script or its sample output contains the text Kit uses to mark cut output (%q), so a card for it could not be told from a cut one. Remove it", scripts.CutMarker)
 	}
-	title := fmt.Sprintf("Approve script %s (%s) version %d?", sc.Name, scripts.OneLine(label, 80), v.Number)
+	scopes, err := s.approverScopes(ctx, sc)
+	if err != nil {
+		return nil, err
+	}
 	cardArgs, err := json.Marshal(map[string]any{"script_id": sc.ID.String(), "version": v.Number})
 	if err != nil {
 		return nil, fmt.Errorf("encoding approval arguments: %w", err)
 	}
 	return &ScriptApprovalPlan{
-		Title:      title,
-		Body:       body,
-		RoleScopes: scopes,
-		Args:       cardArgs,
+		Title: title, Body: body, RoleScopes: scopes, Args: cardArgs,
 		Bind: func(ctx context.Context, cardID uuid.UUID) error {
-			return s.store.BindCard(ctx, sc.TenantID, sc.ID, v.ID, cardID, cardHash(title, body), c.UserID)
+			return s.store.BindCard(ctx, sc.TenantID, sc.ID, v.ID, cardID, cardHash(title, body), c.UserID, via)
+		},
+		Withdraw: func(ctx context.Context, cardID uuid.UUID) {
+			if err := s.store.WithdrawCard(ctx, sc.TenantID, cardID); err != nil {
+				slog.Warn("withdrawing an unbound approval card", "card_id", cardID, "error", err)
+			}
 		},
 	}, nil
+}
+
+// approverScopes is who sees an approval card: the script's role, or the
+// admins for a script that everyone, or one agent, can run. A role's
+// card goes to the role even when only an admin may answer it (an
+// agent's draft): admins see every card, the card says who may approve,
+// and a member asking could not file a card for a role they do not hold.
+func (s *ScriptService) approverScopes(ctx context.Context, sc *scripts.Script) ([]string, error) {
+	everyone, err := s.everyone(ctx, sc.TenantID, sc.Scope)
+	if err != nil {
+		return nil, err
+	}
+	if sc.Scope.Kind != scripts.ScopeRole || everyone {
+		return []string{models.RoleAdmin}, nil
+	}
+	names, err := s.files.RoleNames(ctx, sc.TenantID, []uuid.UUID{sc.Scope.ID})
+	if err != nil || names[sc.Scope.ID] == "" {
+		return nil, errors.Join(err, errors.New("the script's role could not be found"))
+	}
+	return []string{names[sc.Scope.ID]}, nil
 }
 
 // sample runs a draft once in a sandbox of its own, with the sample
@@ -177,62 +222,38 @@ func (s *ScriptService) sample(ctx context.Context, c *Caller, sc *scripts.Scrip
 	return ex.outcome, nil
 }
 
-func (s *ScriptService) userName(ctx context.Context, tenantID uuid.UUID, id *uuid.UUID) string {
-	if id == nil {
-		return "someone no longer here"
-	}
-	u, err := models.GetUserByID(ctx, s.pool, tenantID, *id)
-	if err != nil || u == nil || u.DisplayName == nil {
-		return "user " + ShortID(id.String())
-	}
-	name := scripts.OneLine(*u.DisplayName, 60)
-	if u.IsAgent {
-		name += " (an agent)"
-	}
-	return name
+// person is what a card says of a user.
+type person struct {
+	name    string
+	isAgent bool
+	gone    bool
 }
 
-// approvalBody is the text of the approval card. Everything a script
-// author wrote (source, description, schemas, sample) and everything the
-// sample run printed is shown inside code fences it cannot close.
-func approvalBody(sc *scripts.Script, v, prior *scripts.Version, out *scripts.Outcome, label, author string) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "Script `%s` (%s), draft version %d, written by %q.\nContent hash: `%s`\n\n", sc.Name, label, v.Number, author, v.SHA256)
-	spec := specText(v.Spec)
-	if prior == nil {
-		b.WriteString("This script has never been approved: everything below is new.\n\n")
-		fmt.Fprintf(&b, "**What it declares** (description, arguments, files, time limit, sample):\n%s\n\n", scripts.Fence(spec, 2*scripts.MaxSchemaBytes+scripts.MaxSampleBytes))
-		fmt.Fprintf(&b, "**Source:**\n%s\n\n", scripts.Fence(v.Source, scripts.MaxSourceBytes))
-	} else {
-		fmt.Fprintf(&b, "Version %d is approved and keeps running until this one is approved. Lines marked `-` are removed, `+` added.\n\n", prior.Number)
-		fmt.Fprintf(&b, "**What it declares, compared with version %d:**\n%s\n\n", prior.Number,
-			scripts.Fence(scripts.Diff(specText(prior.Spec), spec), 4*scripts.MaxSchemaBytes+2*scripts.MaxSampleBytes))
-		fmt.Fprintf(&b, "**Source, compared with version %d:**\n%s\n\n", prior.Number,
-			scripts.Fence(scripts.Diff(prior.Source, v.Source), 3*scripts.MaxSourceBytes))
+func (s *ScriptService) person(ctx context.Context, tenantID uuid.UUID, id *uuid.UUID) person {
+	if id == nil {
+		return person{name: "someone no longer here", gone: true}
 	}
-	b.WriteString("**Sample run** (made by Kit just now, in an empty sandbox with no network, given only the sample arguments and sample files above):\n")
-	if out.OK() {
-		fmt.Fprintf(&b, "Succeeded in %s.\n", out.Duration.Round(10*time.Millisecond))
-	} else {
-		fmt.Fprintf(&b, "FAILED: %s.\n", out.Failure())
+	u, err := models.GetUserByID(ctx, s.pool, tenantID, *id)
+	if err != nil || u == nil {
+		return person{name: "someone no longer here", gone: true}
 	}
-	const part = 4 << 10
-	if strings.TrimSpace(out.Stdout) != "" {
-		fmt.Fprintf(&b, "Printed:\n%s\n", scripts.Fence(out.Stdout, part))
+	p := person{name: "user " + ShortID(id.String()), isAgent: u.IsAgent}
+	if u.DisplayName != nil && scripts.OneLine(*u.DisplayName, 60) != "" {
+		p.name = scripts.OneLine(*u.DisplayName, 60)
 	}
-	if strings.TrimSpace(out.Stderr) != "" {
-		fmt.Fprintf(&b, "Errors printed:\n%s\n", scripts.Fence(out.Stderr, part))
+	if u.IsAgent {
+		p.name += " (an agent)"
 	}
-	if out.Result != "" {
-		fmt.Fprintf(&b, "Result (out/result.json):\n%s\n", scripts.Fence(out.Result, part))
+	return p
+}
+
+// askedBy is the line every approval and schedule card carries: who
+// asked, and whether a model did the asking for them.
+func askedBy(name, via string) string {
+	if via == ViaChat {
+		return fmt.Sprintf("Requested by Kit chat on behalf of %q. A model wrote this request: check it is what you meant.", name)
 	}
-	for _, name := range v.Spec.Outputs {
-		if body, ok := out.Outputs[name]; ok {
-			fmt.Fprintf(&b, "Wrote out/%s:\n%s\n", name, scripts.Fence(body, part))
-		}
-	}
-	b.WriteString("\nApproving makes exactly this version the one that runs for everyone who can see the script, and for any job scheduled on it.")
-	return b.String()
+	return fmt.Sprintf("Requested by %q (over %s).", name, scripts.OneLine(via, 20))
 }
 
 // cardHash is the hash kept of an approval card's text: its title and
@@ -256,7 +277,9 @@ func specText(spec scripts.Spec) string {
 // It is the operation behind a gated tool, so it guards itself: it runs
 // only on a context carrying the approval token that tools.Registry
 // attaches when a person has approved a decision card, and only for the
-// card PrepareApproval built for this exact version.
+// card PrepareApproval built for this exact version (the store checks
+// the binding in the transaction that approves). Before that it reads
+// the card back and checks it still shows, whole, what is stored.
 func (s *ScriptService) Approve(ctx context.Context, c *Caller, ref ScriptRef, version int) (string, error) {
 	cardID, token, ok := approval.FromCtx(ctx)
 	if !ok {
@@ -272,30 +295,67 @@ func (s *ScriptService) Approve(ctx context.Context, c *Caller, ref ScriptRef, v
 	if err != nil {
 		return "", err
 	}
-	if v.CardID == nil || *v.CardID != cardID {
-		return "", refusef("this card was not built by approve_script for version %d of %q, so it cannot approve it. Call approve_script to get the real card", version, sc.Name)
-	}
-	if !canApprove(c, sc.Scope, v.CreatedBy) {
-		if v.CreatedBy != nil && *v.CreatedBy == c.UserID {
-			return "", refusef("you wrote this draft, so someone else has to approve it: an admin, or another member of the role")
-		}
-		return "", refusef("you may not approve scripts in that scope")
-	}
-	title, body, err := s.store.CardText(ctx, sc.TenantID, cardID)
-	if err != nil {
-		return "", refusef("the approval card could not be read back")
-	}
-	if cardHash(title, body) != v.ReviewSHA256 {
-		return "", refusef("the card's text was changed after Kit wrote it, so it no longer shows what would be approved. Call approve_script again for a fresh card")
-	}
-	err = s.store.Approve(ctx, sc.TenantID, sc.ID, v.ID, cardID, v.SHA256, c.UserID, token)
-	if errors.Is(err, scripts.ErrStale) {
-		return "", refusef("a newer draft of %q was saved while this card waited. Call approve_script for the newest version", sc.Name)
-	}
+	everyone, err := s.everyone(ctx, sc.TenantID, sc.Scope)
 	if err != nil {
 		return "", err
 	}
+	author := s.person(ctx, sc.TenantID, v.CreatedBy)
+	r := review{everyone: everyone, author: v.CreatedBy, authorIsAgent: author.isAgent, requester: v.RequestedBy}
+	if author.gone {
+		r.author = nil
+	}
+	if ok, reason := canApprove(c, sc.Scope, r); !ok {
+		return "", refusef("%s", reason)
+	}
+	if err := s.checkCard(ctx, sc, v, cardID); err != nil {
+		return "", err
+	}
+	err = s.store.Approve(ctx, sc.TenantID, sc.ID, v.ID, v.SHA256, c.UserID)
+	switch {
+	case errors.Is(err, scripts.ErrStale):
+		return "", refusef("a newer draft of %q was saved while this card waited. Call approve_script for the newest version", sc.Name)
+	case errors.Is(err, scripts.ErrWrongCard):
+		return "", wrongCard(sc.Name, version)
+	case errors.Is(err, scripts.ErrNoApproval):
+		return "", ErrScriptNeedsApproval
+	case err != nil:
+		return "", err
+	}
 	return approvedText(sc.Name, v.Number, v.SHA256), nil
+}
+
+func wrongCard(name string, version int) error {
+	return refusef("this card was not built by approve_script for version %d of %q, so it cannot approve it. Call approve_script to get the real card", version, name)
+}
+
+// checkCard reads an approval card back and refuses it unless it is
+// still what Kit wrote for this version: the same text as when it was
+// filed, nothing cut, and the same as Kit would write now from what is
+// stored (the version, the approved version it is compared with, who
+// wrote it and who asked).
+func (s *ScriptService) checkCard(ctx context.Context, sc *scripts.Script, v *scripts.Version, cardID uuid.UUID) error {
+	fresh := "Call approve_script again for a fresh card"
+	title, body, err := s.store.CardText(ctx, sc.TenantID, cardID)
+	if err != nil {
+		return refusef("the approval card could not be read back")
+	}
+	if v.ReviewSHA256 == "" {
+		return wrongCard(sc.Name, v.Number)
+	}
+	if cardHash(title, body) != v.ReviewSHA256 {
+		return refusef("the card's text was changed after Kit wrote it, so it no longer shows what would be approved. %s", fresh)
+	}
+	if strings.Contains(body, scripts.CutMarker) {
+		return refusef("the card does not show the whole script. %s", fresh)
+	}
+	wantTitle, head, err := s.approvalHead(ctx, sc, v, v.RequestedBy, v.RequestedVia)
+	if err != nil {
+		return err
+	}
+	if title != wantTitle || !strings.HasPrefix(body, head) {
+		return refusef("the card no longer matches what is stored (the approved version, a name or a role changed since it was written). %s", fresh)
+	}
+	return nil
 }
 
 func approvedText(name string, version int, sha string) string {
@@ -328,11 +388,11 @@ func approvalArgs(args map[string]any) (ScriptRef, int, error) {
 
 // ApprovalToolPlan is approve_script before approval, for both tool
 // surfaces: the card to file. Its error is what the tool says.
-func (s *ScriptService) ApprovalToolPlan(ctx context.Context, c *Caller, args map[string]any) (*ScriptApprovalPlan, error) {
+func (s *ScriptService) ApprovalToolPlan(ctx context.Context, c *Caller, args map[string]any, via string) (*ScriptApprovalPlan, error) {
 	ref, version, err := approvalArgs(args)
 	if err == nil {
 		var plan *ScriptApprovalPlan
-		if plan, err = s.PrepareApproval(ctx, c, ref, version); err == nil {
+		if plan, err = s.PrepareApproval(ctx, c, ref, version, via); err == nil {
 			return plan, nil
 		}
 	}

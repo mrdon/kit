@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -220,12 +219,7 @@ type Def struct {
 	// dumping raw identifiers into the card title. Previews that don't
 	// need lookup ignore the ec arg.
 	GateCardPreview func(ec *ExecContext, args json.RawMessage) GateCardPreview
-
-	// GatePrepare, when set, builds this tool's approval card instead of
-	// GateCardPreview, for a tool whose card must be written from stored
-	// state and tied to it (approve_script). An error means no card is
-	// made; its text is the tool's answer.
-	GatePrepare func(ec *ExecContext, args json.RawMessage) (GatePlan, error)
+	GateHooks
 }
 
 // Registry holds all registered tools.
@@ -260,9 +254,7 @@ type GateCardPreview struct {
 	ApproveLabel string
 	// SkipLabel overrides the "Skip" button label. E.g. "Don't send".
 	SkipLabel string
-	// RoleScopes, when set, are the roles whose members see the card,
-	// in place of the run's GateRoleScopes.
-	RoleScopes []string
+	GateScopes
 }
 
 // GateCreator builds the decision card that wraps a PolicyGate tool
@@ -634,7 +626,7 @@ func (r *Registry) ExecuteWithResult(ec *ExecContext, name string, input json.Ra
 	}
 
 	forcedGate := ec.JobPolicy.ForcesGate(name)
-	shouldGate := def.DefaultPolicy == PolicyGate || callerRequested || forcedGate
+	shouldGate := def.gatesCall(ec, input) || callerRequested || forcedGate
 	if shouldGate {
 		_, _, approved := approval.FromCtx(ec.Ctx)
 		if !approved {
@@ -645,15 +637,7 @@ func (r *Registry) ExecuteWithResult(ec *ExecContext, name string, input json.Ra
 					Reason:   "force_gate on job policy",
 				})
 			}
-			out, err := r.createGateCard(ec, def, input)
-			var refused *GateRefused
-			if errors.As(err, &refused) {
-				return ExecResult{Output: refused.Reason}, nil
-			}
-			if err != nil {
-				return ExecResult{}, err
-			}
-			return ExecResult{Output: out, Halted: true}, nil
+			return r.gateResult(ec, def, input)
 		}
 		// Approval present — fall through to the normal handler. The
 		// handler is expected to honour the idempotency contract: dedupe
@@ -791,44 +775,16 @@ func (r *Registry) createGateCard(ec *ExecContext, def Def, input json.RawMessag
 	if currentGateCreator == nil {
 		return "", fmt.Errorf("gating is not configured for this process; tool %q cannot run", def.Name)
 	}
-	preview := defaultGateCardPreview(def.Name)
-	var plan GatePlan
-	if def.GatePrepare != nil {
-		var err error
-		if plan, err = def.GatePrepare(ec, input); err != nil {
-			return "", &GateRefused{Reason: err.Error()}
-		}
-		preview.RoleScopes = plan.Preview.RoleScopes
-		if len(plan.Args) > 0 {
-			input = plan.Args
-		}
-	}
-	if def.GateCardPreview != nil || def.GatePrepare != nil {
-		custom := plan.Preview
-		if def.GatePrepare == nil {
-			custom = def.GateCardPreview(ec, input)
-		}
-		if custom.Title != "" {
-			preview.Title = custom.Title
-		}
-		if custom.Body != "" {
-			preview.Body = custom.Body
-		}
-		if custom.ApproveLabel != "" {
-			preview.ApproveLabel = custom.ApproveLabel
-		}
-		if custom.SkipLabel != "" {
-			preview.SkipLabel = custom.SkipLabel
-		}
+	preview, input, plan, err := gatePlan(ec, def, input)
+	if err != nil {
+		return "", err
 	}
 	cardID, cardURL, err := currentGateCreator.CreateGateCard(ec.Ctx, ec, def.Name, input, preview)
 	if err != nil {
 		return "", fmt.Errorf("creating approval card for %q: %w", def.Name, err)
 	}
-	if plan.Bind != nil {
-		if err := plan.Bind(ec.Ctx, cardID); err != nil {
-			return "", fmt.Errorf("recording approval card for %q: %w", def.Name, err)
-		}
+	if err := plan.bind(ec.Ctx, def.Name, cardID); err != nil {
+		return "", err
 	}
 	urlClause := ""
 	if cardURL != "" {

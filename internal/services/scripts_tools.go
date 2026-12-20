@@ -31,7 +31,7 @@ var ScriptTools = []ToolMeta{
 		Schema: props(map[string]any{
 			"script_id":       field("string", "An existing script's UUID, to save a new draft of it."),
 			"name":            field("string", "The script's name: a lowercase slug such as weekly-sales. With scope, names a new script or an existing one."),
-			"scope":           field("string", `Where the script lives: "tenant" (everyone; admins save), a role name (that role's members), or for an agent "agent" (its own, the default for an agent).`),
+			"scope":           field("string", `Where the script lives: "tenant" (everyone; admins save), a role name (that role's members; the role everyone holds counts as "tenant" and only admins save there), or for an agent "agent" (its own, the default for an agent).`),
 			"description":     field("string", "One line (at most 200 characters) on what the script does. Shown in listings and to agents."),
 			"source":          field("string", "The script's Python source."),
 			"input_schema":    map[string]any{"type": "object", "description": "JSON Schema (type object) for the arguments. Supported: type, description, properties, required, additionalProperties, items, enum, minimum, maximum, minLength, maxLength, minItems, maxItems. Arguments not declared are refused."},

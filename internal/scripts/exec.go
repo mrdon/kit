@@ -133,7 +133,7 @@ func Execute(ctx context.Context, sess Session, inv Invocation) (*Outcome, error
 	}
 	out := &Outcome{
 		ExitCode: res.ExitCode, TimedOut: res.TimedOut, Killed: res.Killed,
-		Stdout: Clip(res.Stdout, MaxOutputBytes), Stderr: Clip(res.Stderr, MaxOutputBytes),
+		Stdout: ClipOutput(res.Stdout, MaxOutputBytes), Stderr: ClipOutput(res.Stderr, MaxOutputBytes),
 		Outputs: map[string]string{},
 	}
 	if out.OK() {
@@ -190,7 +190,7 @@ func collect(ctx context.Context, sess Session, inv Invocation, out *Outcome) er
 		if err != nil {
 			return fmt.Errorf("reading output %s: %w", clean, err)
 		}
-		out.Outputs[clean] = Clip(string(data), MaxOutputBytes)
+		out.Outputs[clean] = ClipOutput(string(data), MaxOutputBytes)
 	}
 	if len(inv.OutputSchema) == 0 {
 		return nil

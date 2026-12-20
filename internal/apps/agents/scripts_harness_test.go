@@ -153,21 +153,14 @@ func (sw *scriptWorld) save(c *services.Caller, name, scope, source string) uuid
 // Kit filed for it.
 func (sw *scriptWorld) requestApproval(requester *services.Caller, scriptID uuid.UUID, version int) uuid.UUID {
 	sw.t.Helper()
-	before := map[uuid.UUID]bool{}
-	for _, c := range sw.pendingCards() {
-		before[c.ID] = true
-	}
-	res := sw.tool(requester, "approve_script", map[string]any{"script_id": scriptID.String(), "version": version})
-	if !res.Halted {
+	var res tools.ExecResult
+	card := sw.newCard(func() {
+		res = sw.tool(requester, "approve_script", map[string]any{"script_id": scriptID.String(), "version": version})
+	})
+	if !res.Halted || card == uuid.Nil {
 		sw.t.Fatalf("approve_script did not file a card: %q", res.Output)
 	}
-	for _, c := range sw.pendingCards() {
-		if !before[c.ID] {
-			return c.ID
-		}
-	}
-	sw.t.Fatalf("approve_script halted but no new card is pending")
-	return uuid.Nil
+	return card
 }
 
 // approve gets a draft approved: requester asks, approver answers.
@@ -208,14 +201,79 @@ func (sw *scriptWorld) cardBody(id uuid.UUID) string {
 	return body
 }
 
-// schedule creates a script job as a person and returns its id.
+// newCard runs fn and returns the one card it filed, or uuid.Nil.
+func (sw *scriptWorld) newCard(fn func()) uuid.UUID {
+	sw.t.Helper()
+	before := map[uuid.UUID]bool{}
+	for _, c := range sw.pendingCards() {
+		before[c.ID] = true
+	}
+	fn()
+	for _, c := range sw.pendingCards() {
+		if !before[c.ID] {
+			return c.ID
+		}
+	}
+	return uuid.Nil
+}
+
+// ask calls create_job or update_job for a script job as a person and
+// returns the confirmation card Kit filed. Nothing has happened yet.
+func (sw *scriptWorld) ask(c *services.Caller, tool string, args map[string]any) uuid.UUID {
+	sw.t.Helper()
+	var res tools.ExecResult
+	card := sw.newCard(func() { res = sw.tool(c, tool, args) })
+	if !res.Halted || card == uuid.Nil {
+		sw.t.Fatalf("%s did not file a confirmation card: %q", tool, res.Output)
+	}
+	return card
+}
+
+// confirmed is ask, then the same person confirming the card.
+func (sw *scriptWorld) confirmed(c *services.Caller, tool string, args map[string]any) {
+	sw.t.Helper()
+	card := sw.ask(c, tool, args)
+	if _, err := cards.ServiceForGating().ResolveDecision(sw.ctx, c, card, "approve", noDM{}); err != nil {
+		sw.t.Fatalf("confirming %s: %v", tool, err)
+	}
+}
+
+// schedule creates a script job as a person, who confirms the card, and
+// returns the job's id.
 func (sw *scriptWorld) schedule(c *services.Caller, scriptID uuid.UUID, args, output map[string]any) uuid.UUID {
 	sw.t.Helper()
-	out := sw.must(c, "create_job", map[string]any{
-		"description": "Nightly script", "cron_expr": "0 3 * * *", "channel_id": "C0SCRIPTS",
+	sw.confirmed(c, "create_job", map[string]any{
+		"description": "Nightly script", "cron_expr": "0 3 * * *",
 		"script_id": scriptID.String(), "script_args": args, "output": output,
-	}, "Script job created")
-	return firstUUID(sw.t, out)
+	})
+	var id uuid.UUID
+	if err := sw.pool.QueryRow(sw.ctx, `
+		SELECT id FROM jobs WHERE tenant_id = $1 AND job_type = 'script' AND created_by = $2
+		ORDER BY created_at DESC, id LIMIT 1`, sw.tenant.ID, c.UserID).Scan(&id); err != nil {
+		sw.t.Fatalf("the confirmed card created no job: %v", err)
+	}
+	return id
+}
+
+// channel sets a Slack channel up in Kit for a role, the way
+// configure_slack_channel does.
+func (sw *scriptWorld) channel(slackID, role string) {
+	sw.t.Helper()
+	r, err := models.GetOrCreateRole(sw.ctx, sw.pool, sw.tenant.ID, role, role)
+	if err != nil {
+		sw.t.Fatalf("finding role %s: %v", role, err)
+	}
+	scope, err := models.GetOrCreateScope(sw.ctx, sw.pool, sw.tenant.ID, &r.ID, nil)
+	if err != nil {
+		sw.t.Fatalf("making scope: %v", err)
+	}
+	var id uuid.UUID
+	if err := sw.pool.QueryRow(sw.ctx, `
+		INSERT INTO app_slack_channels (tenant_id, slack_channel_id, channel_name) VALUES ($1, $2, $2) RETURNING id`,
+		sw.tenant.ID, slackID).Scan(&id); err != nil {
+		sw.t.Fatalf("setting up channel: %v", err)
+	}
+	sw.exec(`INSERT INTO app_slack_channel_scopes (tenant_id, channel_id, scope_id) VALUES ($1, $2, $3)`, sw.tenant.ID, id, scope)
 }
 
 // fire makes a job due and lets the scheduler run it.

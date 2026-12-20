@@ -14,6 +14,7 @@ import (
 	"github.com/mrdon/kit/internal/models"
 	"github.com/mrdon/kit/internal/scripts"
 	"github.com/mrdon/kit/internal/testdb"
+	"github.com/mrdon/kit/internal/tools/approval"
 )
 
 type side struct {
@@ -64,12 +65,18 @@ func approve(t *testing.T, pool *pgxpool.Pool, st *scripts.Store, s side, sc *sc
 	t.Helper()
 	ctx := context.Background()
 	c := card(t, pool, s)
-	if err := st.BindCard(ctx, s.tenant, sc.ID, v.ID, c, "hash", s.user); err != nil {
+	if err := st.BindCard(ctx, s.tenant, sc.ID, v.ID, c, "hash", s.user, "test"); err != nil {
 		t.Fatalf("binding card: %v", err)
 	}
-	if err := st.Approve(ctx, s.tenant, sc.ID, v.ID, c, v.SHA256, s.user, uuid.New()); err != nil {
+	if err := st.Approve(via(c), s.tenant, sc.ID, v.ID, v.SHA256, s.user); err != nil {
 		t.Fatalf("approving: %v", err)
 	}
+}
+
+// via is a context carrying the approval token of a resolved card, the
+// way cards.ResolveDecision hands one to the tool it runs.
+func via(cardID uuid.UUID) context.Context {
+	return approval.WithToken(context.Background(), approval.Mint(cardID, uuid.New()))
 }
 
 func notFound(t *testing.T, what string, err error) {
@@ -136,8 +143,8 @@ func TestStore_TenantIsolationOnEveryTable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	notFound(t, "BindCard", st.BindCard(ctx, b.tenant, sc.ID, v2.ID, card(t, pool, b), "h", b.user))
-	notFound(t, "Approve", st.Approve(ctx, b.tenant, sc.ID, v2.ID, uuid.New(), v2.SHA256, b.user, uuid.New()))
+	notFound(t, "BindCard", st.BindCard(ctx, b.tenant, sc.ID, v2.ID, card(t, pool, b), "h", b.user, "test"))
+	notFound(t, "Approve", st.Approve(via(uuid.New()), b.tenant, sc.ID, v2.ID, v2.SHA256, b.user))
 
 	// script_runs
 	if runs, _ := st.Runs(ctx, b.tenant, &sc.ID, "", 10); len(runs) != 0 {
@@ -206,16 +213,21 @@ func TestStore_ApproveOnlyTheBoundCurrentDraft(t *testing.T) {
 		t.Fatal(err)
 	}
 	c1 := card(t, pool, a)
-	if err := st.Approve(ctx, a.tenant, sc.ID, v1.ID, c1, v1.SHA256, a.user, uuid.New()); !errors.Is(err, scripts.ErrStale) {
+	if err := st.Approve(via(c1), a.tenant, sc.ID, v1.ID, v1.SHA256, a.user); !errors.Is(err, scripts.ErrWrongCard) {
 		t.Fatalf("approved through a card that was never bound: %v", err)
 	}
-	if err := st.BindCard(ctx, a.tenant, sc.ID, v1.ID, c1, "h", a.user); err != nil {
+	if err := st.BindCard(ctx, a.tenant, sc.ID, v1.ID, c1, "h", a.user, "test"); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.Approve(ctx, a.tenant, sc.ID, v1.ID, card(t, pool, a), v1.SHA256, a.user, uuid.New()); !errors.Is(err, scripts.ErrStale) {
+	// With no resolved card on the context there is no approval at all,
+	// whatever else the caller holds.
+	if err := st.Approve(ctx, a.tenant, sc.ID, v1.ID, v1.SHA256, a.user); !errors.Is(err, scripts.ErrNoApproval) {
+		t.Fatalf("approved with no approval token: %v", err)
+	}
+	if err := st.Approve(via(card(t, pool, a)), a.tenant, sc.ID, v1.ID, v1.SHA256, a.user); !errors.Is(err, scripts.ErrWrongCard) {
 		t.Fatalf("approved through a different card: %v", err)
 	}
-	if err := st.Approve(ctx, a.tenant, sc.ID, v1.ID, c1, "0000", a.user, uuid.New()); !errors.Is(err, scripts.ErrStale) {
+	if err := st.Approve(via(c1), a.tenant, sc.ID, v1.ID, "0000", a.user); !errors.Is(err, scripts.ErrStale) {
 		t.Fatalf("approved with the wrong content hash: %v", err)
 	}
 	// A newer draft replaces v1: its card approves nothing.
@@ -223,7 +235,7 @@ func TestStore_ApproveOnlyTheBoundCurrentDraft(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.Approve(ctx, a.tenant, sc.ID, v1.ID, c1, v1.SHA256, a.user, uuid.New()); !errors.Is(err, scripts.ErrStale) {
+	if err := st.Approve(via(c1), a.tenant, sc.ID, v1.ID, v1.SHA256, a.user); !errors.Is(err, scripts.ErrStale) {
 		t.Fatalf("approved a replaced draft: %v", err)
 	}
 	if got, _ := st.Get(ctx, a.tenant, sc.ID); got.Status != scripts.StatusDraft || got.ApprovedVersionID != nil {
@@ -296,5 +308,27 @@ func TestStore_ConcurrentRunCapAndPrune(t *testing.T) {
 	}
 	if status != "failed" || !strings.Contains(errText, "abandoned") {
 		t.Fatalf("stale running run: status %s, error %q", status, errText)
+	}
+}
+
+// A card Kit filed and could not bind is withdrawn: it stops being
+// pending, in its own tenant only.
+func TestStore_WithdrawCard(t *testing.T) {
+	pool := testdb.Open(t)
+	ctx := context.Background()
+	st := scripts.NewStore(pool)
+	a, b := newSide(t, pool), newSide(t, pool)
+	c := card(t, pool, a)
+	state := func() (s string) {
+		if err := pool.QueryRow(ctx, `SELECT state FROM app_cards WHERE tenant_id = $1 AND id = $2`, a.tenant, c).Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	if err := st.WithdrawCard(ctx, b.tenant, c); err != nil || state() != "pending" {
+		t.Fatalf("another tenant withdrew the card: %v, state %s", err, state())
+	}
+	if err := st.WithdrawCard(ctx, a.tenant, c); err != nil || state() != "cancelled" {
+		t.Fatalf("withdrawing: %v, state %s", err, state())
 	}
 }

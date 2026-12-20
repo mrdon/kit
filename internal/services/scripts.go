@@ -21,20 +21,24 @@ import (
 //
 // Who may do what, by the script's scope. "agent" below is a named agent
 // (users.is_agent); a scheduled job acts as the person who owns it.
+// "Everyone" scripts are the tenant scope and the role everyone holds
+// ("member"): both reach every person and agent in the business, so both
+// are the admins' alone to change.
 //
-//	          tenant script        role script                   agent script
-//	see, run  everyone             holders of the role, admins   that agent, admins
-//	save      admins               holders (people), admins;     that agent, admins
-//	                               agents holding the role,
-//	                               except "member"
-//	approve   admins               admins; a holder (person)     admins
-//	                               who did not write the draft
-//	retire    admins               admins, holders (people)      admins
-//	schedule  people who may run it; never a named agent
+//	          everyone script   role script                    agent script
+//	see, run  everyone          holders of the role, admins    that agent, admins
+//	save      admins            holders (people), admins;      that agent, admins
+//	                            agents holding the role
+//	approve   admins            admins; a holder (person) who  admins
+//	                            neither wrote the draft nor
+//	                            asked for the approval, and
+//	                            only if a person wrote it
+//	retire    admins            admins, holders (people)       admins
+//	schedule  people who may run it, confirmed on a card; never a named agent
 //
 // A named agent never approves, retires or schedules anything, and never
-// saves to the tenant scope or to "member", the role everyone holds: a
-// script there is offered to every agent in the business.
+// saves an everyone script. What an agent wrote, only an admin approves:
+// otherwise one person could ask for and approve code nobody else read.
 //
 // Saving only ever makes a draft. What runs is the approved version, and
 // approving goes through one gated tool whose card Kit builds itself
@@ -137,71 +141,118 @@ func scriptRead(c *Caller, sc scripts.Scope) bool {
 	return false
 }
 
+// everyone reports whether a scope reaches every person and agent in the
+// tenant: the tenant scope, or the role everyone holds.
+func (s *ScriptService) everyone(ctx context.Context, tenantID uuid.UUID, sc scripts.Scope) (bool, error) {
+	if sc.Kind != scripts.ScopeRole {
+		return sc.Kind == scripts.ScopeTenant, nil
+	}
+	member, err := ResolveRoleID(ctx, s.pool, tenantID, models.RoleMember)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("looking up the everyone role: %w", err)
+	}
+	return sc.ID == member, nil
+}
+
 // personWrite is who among people may save to, or retire in, a scope.
-func personWrite(c *Caller, sc scripts.Scope) bool {
-	if !scriptPerson(c) {
+// everyone is what ScriptService.everyone says of the scope.
+func personWrite(c *Caller, sc scripts.Scope, everyone bool) bool {
+	if !scriptPerson(c) || !scriptRead(c, sc) {
 		return false
 	}
+	if everyone {
+		return c.IsAdmin
+	}
 	switch sc.Kind {
-	case scripts.ScopeTenant:
-		return sc.ID == c.TenantID && c.IsAdmin
 	case scripts.ScopeRole:
 		return c.IsAdmin || slices.Contains(c.RoleIDs, sc.ID)
 	case scripts.ScopeAgent:
 		return c.IsAdmin
-	case scripts.ScopeBuiltin:
+	case scripts.ScopeTenant, scripts.ScopeBuiltin:
 		return false
 	}
 	return false
 }
 
-// canSave is the save rule. It needs the database for one thing: an
-// agent never saves to the role everyone holds.
+// mayWrite is personWrite with the lookup it needs.
+func (s *ScriptService) mayWrite(ctx context.Context, c *Caller, sc scripts.Scope) (bool, error) {
+	if c == nil {
+		return false, nil
+	}
+	everyone, err := s.everyone(ctx, c.TenantID, sc)
+	if err != nil {
+		return false, err
+	}
+	return personWrite(c, sc, everyone), nil
+}
+
+// canSave is the save rule: people by personWrite; a named agent to its
+// own scope and to a role it holds, never to an everyone scope.
 func (s *ScriptService) canSave(ctx context.Context, c *Caller, sc scripts.Scope) (bool, error) {
 	if !scriptUsable(c) {
 		return false, nil
 	}
+	everyone, err := s.everyone(ctx, c.TenantID, sc)
+	if err != nil {
+		return false, err
+	}
 	if !c.AgentUser {
-		return personWrite(c, sc), nil
+		return personWrite(c, sc, everyone), nil
 	}
 	switch sc.Kind {
 	case scripts.ScopeAgent:
 		return sc.ID == c.UserID, nil
 	case scripts.ScopeRole:
-		if !slices.Contains(c.RoleIDs, sc.ID) {
-			return false, nil
-		}
-		member, err := ResolveRoleID(ctx, s.pool, c.TenantID, models.RoleMember)
-		if errors.Is(err, ErrNotFound) {
-			return true, nil
-		}
-		if err != nil {
-			return false, err
-		}
-		return sc.ID != member, nil
+		return !everyone && slices.Contains(c.RoleIDs, sc.ID), nil
 	case scripts.ScopeTenant, scripts.ScopeBuiltin:
 		return false, nil
 	}
 	return false, nil
 }
 
-// canApprove is the approval rule: a person, never a named agent; an
-// admin, or for a role's script another holder of the role. The one who
-// wrote a draft does not approve it, unless they are an admin: a small
-// business often has a single admin, and without the exception nothing
-// that admin wrote could ever run. The card still puts the diff and a
-// sample run in front of them first.
-func canApprove(c *Caller, sc scripts.Scope, author *uuid.UUID) bool {
+// review is what the approval rule needs to know about a draft.
+type review struct {
+	// everyone is ScriptService.everyone of the script's scope.
+	everyone bool
+	// author wrote the draft; nil when that user is gone.
+	author *uuid.UUID
+	// authorIsAgent is set when a named agent wrote it.
+	authorIsAgent bool
+	// requester asked for the approval card.
+	requester *uuid.UUID
+}
+
+// canApprove is the approval rule. A person, never a named agent. An
+// admin may approve anything they can see, their own draft included: a
+// small business often has a single admin, and without the exception
+// nothing that admin wrote could ever run; the card still puts the whole
+// source and a sample run in front of them first. Anyone else approves
+// only a role's script, in a role they hold that is not the everyone
+// role, and only as a second person: not the one who wrote the draft,
+// not the one who asked for the card, and never when an agent (or
+// someone no longer here) wrote it, since then they would be the only
+// person in the chain. The reason is empty when they may.
+func canApprove(c *Caller, sc scripts.Scope, r review) (ok bool, reason string) {
 	if !scriptPerson(c) || !scriptRead(c, sc) {
-		return false
+		return false, "you may not approve scripts in that scope"
 	}
 	if c.IsAdmin {
-		return true
+		return true, ""
 	}
-	if sc.Kind != scripts.ScopeRole {
-		return false
+	switch {
+	case sc.Kind != scripts.ScopeRole || r.everyone:
+		return false, "only an admin can approve a script that everyone can run"
+	case r.author == nil || r.authorIsAgent:
+		return false, "an agent wrote this draft, so an admin has to approve it"
+	case *r.author == c.UserID:
+		return false, "you wrote this draft, so someone else has to approve it: an admin, or another member of the role"
+	case r.requester != nil && *r.requester == c.UserID:
+		return false, "you asked for this approval, so someone else has to give it: an admin, or another member of the role"
 	}
-	return author == nil || *author != c.UserID
+	return true, ""
 }
 
 // filterFor is the scopes a caller's listing covers.

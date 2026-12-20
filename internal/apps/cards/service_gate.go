@@ -80,17 +80,10 @@ func (s *CardService) CreateGateCard(
 		skipLabel = "Skip"
 	}
 
-	roleScopes := ec.GateRoleScopes
-	if len(preview.RoleScopes) > 0 {
-		roleScopes = preview.RoleScopes
-	}
 	in := CardCreateInput{
 		Kind:  CardKindDecision,
 		Title: title,
 		Body:  body,
-		// Empty keeps the tenant-wide default; a named agent's run scopes
-		// the card to the role that owns its task.
-		RoleScopes: roleScopes,
 		Decision: &DecisionCreateInput{
 			Priority:            DecisionPriorityHigh,
 			RecommendedOptionID: "approve",
@@ -115,6 +108,7 @@ func (s *CardService) CreateGateCard(
 		},
 	}
 
+	in.RoleScopes, in.UserScopes = gateScopes(ec, preview)
 	card, err := s.CreateDecision(ctx, caller, in)
 	if err != nil {
 		return uuid.Nil, "", fmt.Errorf("creating gate card: %w", err)
@@ -127,6 +121,17 @@ func (s *CardService) CreateGateCard(
 		cardURL = fmt.Sprintf("%s/%s/#cards:decision:%s", s.baseURL, ec.Tenant.Slug, card.ID)
 	}
 	return card.ID, cardURL, nil
+}
+
+// gateScopes is who sees a gate card. A tool that prepared its own card
+// may name them (tools.GateScopes); otherwise it is the run's
+// GateRoleScopes: empty keeps the tenant-wide default, and a named
+// agent's run scopes the card to the role that owns its task.
+func gateScopes(ec *tools.ExecContext, preview tools.GateCardPreview) ([]string, []uuid.UUID) {
+	if len(preview.RoleScopes) > 0 || len(preview.UserScopes) > 0 {
+		return preview.RoleScopes, preview.UserScopes
+	}
+	return ec.GateRoleScopes, nil
 }
 
 // CreateGateCardForCaller is the caller-centric entry point used by

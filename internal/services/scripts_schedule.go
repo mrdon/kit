@@ -12,6 +12,7 @@ import (
 
 	"github.com/mrdon/kit/internal/models"
 	"github.com/mrdon/kit/internal/scripts"
+	"github.com/mrdon/kit/internal/tools/approval"
 )
 
 const scriptJobDesc = "Name of an approved library script to run on this schedule instead of an agent prompt (see list_scripts). " +
@@ -22,13 +23,13 @@ func scriptOutputField() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"description": "For a script job: where each run's output goes. to is one of card (a decision card for you, or for a role), " +
-			"slack (a post in channel_id, default the job's channel), task (a new task in a role) or memory (saved under key). " +
-			"Delivery uses your own permissions.",
+			"slack (a post in channel_id: a channel set up in Kit for you or a role you hold; default a DM to you), task (a new task in a role) or memory (saved under key). " +
+			"Delivery uses your own permissions. Creating or changing a script job files a card for you to confirm first.",
 		"properties": map[string]any{
 			"to":         field("string", "card, slack, task or memory."),
-			"title":      field("string", "Title for the card or task. Defaults to the job's description."),
+			"title":      field("string", "Title for the card or task. Defaults to the job's description as it is when the job is created."),
 			"role":       field("string", "For card: the role whose members see it (default: only you). For task: the role that owns it (default: your primary role)."),
-			"channel_id": field("string", "For slack: the channel to post in. Defaults to the job's channel."),
+			"channel_id": field("string", "For slack: the channel to post in. Defaults to a DM to you."),
 			"scope":      field("string", "For memory: user (default), tenant, or a role name."),
 			"key":        field("string", "For memory: the key to save under, so each run replaces the last."),
 		},
@@ -86,11 +87,70 @@ func parseScriptOutput(raw any) (*ScriptOutput, error) {
 	return &out, nil
 }
 
+// CheckOutput decides whether a job owned by owner may send its output
+// there. It is asked when the job is set up, when it is changed, and
+// again before every delivery, since roles and channels change.
+//
+// Slack has no membership check in Kit, so a post goes only to the
+// owner's own DM or to a channel set up in Kit (configure_slack_channel)
+// for the owner, a role they hold, or everyone; an admin may use any
+// channel set up in Kit. A memory for the whole workspace is read into
+// everyone's context, so only an admin's job writes one.
+func (s *ScriptService) CheckOutput(ctx context.Context, owner *Caller, out ScriptOutput) error {
+	role := func(what string) error {
+		if out.Role == "" || owner.IsAdmin || hasRole(owner, out.Role) {
+			return nil
+		}
+		return jobErrf("output %s: you are not in role %q", what, out.Role)
+	}
+	switch out.To {
+	case OutputCard:
+		return role("card")
+	case OutputTask:
+		return role("task")
+	case OutputSlack:
+		if out.ChannelID == "" || (owner.Identity != "" && out.ChannelID == owner.Identity) {
+			if owner.Identity == "" {
+				return jobErrf("output to slack needs channel_id: you have no Slack account to DM")
+			}
+			return nil
+		}
+		ok, err := s.store.ChannelFor(ctx, owner.TenantID, owner.UserID, owner.RoleIDs, owner.IsAdmin, out.ChannelID)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return jobErrf("output to slack: channel %q is not one set up in Kit for you or a role you hold. Leave channel_id out for a DM to you, or have the channel set up (configure_slack_channel)",
+				scripts.OneLine(out.ChannelID, 40))
+		}
+		return nil
+	case OutputMemory:
+		switch out.Scope {
+		case "", string(models.ScopeTypeUser):
+			return nil
+		case string(models.ScopeTypeTenant):
+			if !owner.IsAdmin {
+				return jobErrf("output to a workspace-wide memory needs an admin: it is read into everyone's context. Use scope user or a role you hold")
+			}
+			return nil
+		}
+		if !owner.IsAdmin && !hasRole(owner, out.Scope) {
+			return jobErrf("output memory: you are not in role %q", out.Scope)
+		}
+		return nil
+	}
+	return jobErrf("output.to must be card, slack, task or memory")
+}
+
+// ErrScriptJobNeedsApproval is returned when a script job is created or
+// changed any other way than through its confirmed decision card.
+var ErrScriptJobNeedsApproval = errors.New("scheduling a script needs a confirmed decision card")
+
 // ScheduleInput is a create_job call that names a script.
 type ScheduleInput struct {
 	Ref         ScriptRef
 	Args        map[string]any
-	Output      any
+	Output      *ScriptOutput
 	Description string
 	CronExpr    string
 	Timezone    string
@@ -100,13 +160,26 @@ type ScheduleInput struct {
 	RunAt       *time.Time
 }
 
-// Schedule creates a job that runs a script on a schedule. People only:
-// a named agent schedules nothing. The caller must be able to run the
+// Schedule creates a job that runs a script on a schedule, with no
+// person and no model in the loop from then on. So it is the operation
+// behind a gated tool call and guards itself: it runs only on a context
+// carrying the approval token of a decision card the owner confirmed
+// (scripts_jobtool.go writes that card and checks it). People only: a
+// named agent schedules nothing. The caller must be able to run the
 // script, which must be approved now; the job then runs as the caller,
 // and every run checks again that they still may.
 func (s *ScriptService) Schedule(ctx context.Context, c *Caller, jobs *JobService, in ScheduleInput) (*models.Job, error) {
+	_, token, ok := approval.FromCtx(ctx)
+	if !ok {
+		return nil, ErrScriptJobNeedsApproval
+	}
 	if !scriptPerson(c) {
 		return nil, ErrForbidden
+	}
+	// A card resolved twice (a retry after a wedged resolve) finds the
+	// job it already made.
+	if id, err := s.store.JobByToken(ctx, c.TenantID, token); err == nil {
+		return models.GetJob(ctx, s.pool, c.TenantID, id)
 	}
 	t, err := s.resolve(ctx, c, in.Ref)
 	if err != nil {
@@ -120,24 +193,28 @@ func (s *ScriptService) Schedule(ctx context.Context, c *Caller, jobs *JobServic
 	if err != nil {
 		return nil, err
 	}
-	out, err := parseScriptOutput(in.Output)
-	if err != nil {
+	if in.Output == nil {
+		return nil, jobErrf("output is required for a script job")
+	}
+	if err := s.CheckOutput(ctx, c, *in.Output); err != nil {
 		return nil, err
 	}
-	if out.To == OutputSlack && out.ChannelID == "" && in.ChannelID == "" {
-		return nil, jobErrf("output to slack needs a channel: set channel_id")
-	}
-	outJSON, _ := json.Marshal(out)
+	outJSON, _ := json.Marshal(in.Output)
 	roleID, userID, err := jobs.resolveScope(ctx, c, in.Scope)
 	if err != nil {
 		return nil, err
 	}
-	link := scripts.Job{Args: string(argsJSON), Output: string(outJSON)}
+	link := scripts.Job{Args: string(argsJSON), Output: string(outJSON), ResolveToken: &token}
 	if t.Builtin != nil {
 		link.Builtin = t.Builtin.Name
 	} else {
 		link.ScriptID = &t.Script.ID
 	}
+	return s.createJob(ctx, c, in, link, roleID, userID)
+}
+
+// createJob writes the jobs row and what it runs in one transaction.
+func (s *ScriptService) createJob(ctx context.Context, c *Caller, in ScheduleInput, link scripts.Job, roleID, userID *uuid.UUID) (*models.Job, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("beginning: %w", err)
@@ -176,13 +253,17 @@ func checkArgs(spec scripts.Spec, args map[string]any) ([]byte, error) {
 	return argsJSON, nil
 }
 
-// Reschedule changes a script job's arguments or output routing. Only
-// the job's owner may: the job runs with the owner's permissions, so
-// anyone else choosing what it reads or where it sends would be using
-// them. Others who manage the job can still rename or delete it.
-func (s *ScriptService) Reschedule(ctx context.Context, c *Caller, job *models.Job, args map[string]any, output any) error {
-	if !scriptPerson(c) || job.CreatedBy != c.UserID {
-		return jobErrf("only the job's owner can change what a script job runs with or where its output goes")
+// Reschedule changes a script job's arguments or output routing. Like
+// Schedule it runs only with a confirmed card's approval token. Only the
+// job's owner may: the job runs with the owner's permissions, so anyone
+// else choosing what it reads or where it sends would be using them.
+// Others who manage the job can still rename or delete it.
+func (s *ScriptService) Reschedule(ctx context.Context, c *Caller, job *models.Job, args map[string]any, output *ScriptOutput) error {
+	if _, _, ok := approval.FromCtx(ctx); !ok {
+		return ErrScriptJobNeedsApproval
+	}
+	if err := ownsJob(c, job); err != nil {
+		return err
 	}
 	link, err := s.store.GetJob(ctx, c.TenantID, job.ID)
 	if err != nil {
@@ -205,17 +286,20 @@ func (s *ScriptService) Reschedule(ctx context.Context, c *Caller, job *models.J
 		argsJSON = string(data)
 	}
 	if output != nil {
-		out, err := parseScriptOutput(output)
-		if err != nil {
+		if err := s.CheckOutput(ctx, c, *output); err != nil {
 			return err
 		}
-		if out.To == OutputSlack && out.ChannelID == "" && job.ChannelID == "" {
-			return jobErrf("output to slack needs a channel: set channel_id")
-		}
-		data, _ := json.Marshal(out)
+		data, _ := json.Marshal(output)
 		outJSON = string(data)
 	}
 	return s.store.UpdateJob(ctx, c.TenantID, job.ID, argsJSON, outJSON)
+}
+
+func ownsJob(c *Caller, job *models.Job) error {
+	if !scriptPerson(c) || job.CreatedBy != c.UserID {
+		return jobErrf("only the job's owner can change what a script job runs with or where its output goes")
+	}
+	return nil
 }
 
 func linkRef(link *scripts.Job) ScriptRef {
@@ -263,6 +347,11 @@ func (s *ScriptService) RunScheduled(ctx context.Context, owner *Caller, jobID u
 			return nil, ErrScriptRetired
 		}
 	}
+	// Where the output may go is decided before anything runs, with the
+	// roles and channels the owner has now.
+	if err := s.CheckOutput(ctx, owner, out); err != nil {
+		return nil, err
+	}
 	run, err := s.Run(ctx, ScriptCall{Caller: owner, ScheduledJobID: &jobID}, linkRef(link), args)
 	if err != nil {
 		return nil, err
@@ -274,6 +363,12 @@ func (s *ScriptService) RunScheduled(ctx context.Context, owner *Caller, jobID u
 // consecutive-failure count before and after.
 func (s *ScriptService) JobOutcome(ctx context.Context, tenantID, jobID uuid.UUID, failed bool) (before, after int, err error) {
 	return s.store.RecordJobOutcome(ctx, tenantID, jobID, failed)
+}
+
+// DeferJob puts a claimed script job back to run again shortly, without
+// counting it as a run.
+func (s *ScriptService) DeferJob(ctx context.Context, tenantID, jobID uuid.UUID, delay time.Duration) error {
+	return s.store.DeferJob(ctx, tenantID, jobID, delay)
 }
 
 // PauseJob marks a script job inactive with a reason.

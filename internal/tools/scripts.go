@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/google/uuid"
+
 	"github.com/mrdon/kit/internal/services"
 )
 
@@ -80,24 +82,23 @@ func registerApproveScript(r *Registry) {
 		Description:   meta.Description,
 		Schema:        meta.Schema,
 		DefaultPolicy: PolicyGate,
-		GatePrepare: func(ec *ExecContext, input json.RawMessage) (GatePlan, error) {
+		GateHooks: GateHooks{GatePrepare: func(ec *ExecContext, input json.RawMessage) (GatePlan, error) {
 			args, err := scriptArgs(input)
 			if err != nil {
 				return GatePlan{}, err
 			}
-			plan, err := scriptsOf(ec).ApprovalToolPlan(ec.Ctx, ec.Caller(), args)
+			plan, err := scriptsOf(ec).ApprovalToolPlan(ec.Ctx, ec.Caller(), args, services.ViaChat)
 			if err != nil {
 				return GatePlan{}, err
 			}
 			return GatePlan{
 				Preview: GateCardPreview{
-					Title: plan.Title, Body: plan.Body, RoleScopes: plan.RoleScopes,
+					Title: plan.Title, Body: plan.Body, GateScopes: GateScopes{RoleScopes: plan.RoleScopes},
 					ApproveLabel: "Approve script", SkipLabel: "Don't approve",
 				},
-				Args: plan.Args,
-				Bind: plan.Bind,
+				Args: plan.Args, Bind: plan.Bind, Withdraw: plan.Withdraw,
 			}, nil
-		},
+		}},
 		Handler: func(ec *ExecContext, input json.RawMessage) (string, error) {
 			args, err := scriptArgs(input)
 			if err != nil {
@@ -110,20 +111,61 @@ func registerApproveScript(r *Registry) {
 	})
 }
 
-// scriptJobCall lets create_job and update_job schedule a library
-// script. handled is false for an ordinary agent job.
+// scriptJobDefaults is what this surface knows that a script-job call
+// may leave out.
+func scriptJobDefaults(ec *ExecContext) services.ScriptJobDefaults {
+	return services.ScriptJobDefaults{ChannelID: ec.Channel}
+}
+
+// scriptJobHooks gate the create_job and update_job calls that set up
+// or change a script job: such a job runs unattended from then on, so
+// each of those calls files a card for its owner to confirm, written by
+// services.ScriptService. Calls about ordinary jobs are not gated here
+// and keep the tool's own preview.
+func scriptJobHooks(name string) GateHooks {
+	plan := func(ec *ExecContext, input json.RawMessage) (services.ScriptJobPlan, bool, error) {
+		args, err := scriptArgs(input)
+		if err != nil {
+			// Not a call this gate understands; the handler reports it.
+			return services.ScriptJobPlan{}, false, nil //nolint:nilerr // see above
+		}
+		return scriptsOf(ec).ScriptJobGate(ec.Ctx, ec.Caller(), jobsOf(ec), name, args, scriptJobDefaults(ec), services.ViaChat)
+	}
+	return GateHooks{
+		GateWhen: func(ec *ExecContext, input json.RawMessage) bool {
+			_, gated, _ := plan(ec, input)
+			return gated
+		},
+		GatePrepare: func(ec *ExecContext, input json.RawMessage) (GatePlan, error) {
+			p, gated, err := plan(ec, input)
+			if err != nil || !gated {
+				return GatePlan{}, err
+			}
+			return GatePlan{
+				Preview: GateCardPreview{
+					Title: p.Title, Body: p.Body, GateScopes: GateScopes{UserScopes: []uuid.UUID{p.UserID}},
+					ApproveLabel: "Confirm", SkipLabel: "Don't",
+				},
+				Args: p.Args,
+			}, nil
+		},
+	}
+}
+
+// scriptJobCall carries out a create_job or update_job call about a
+// script job; handled is false for an ordinary agent job. Anything but a
+// rename gets here only as the replay of a confirmed card (see
+// scriptJobHooks), and the service checks that for itself.
 func scriptJobCall(ec *ExecContext, name string, input json.RawMessage) (string, bool, error) {
 	args, err := scriptArgs(input)
 	if err != nil {
 		return "", false, err
 	}
-	d := services.ScriptJobDefaults{ChannelID: ec.Channel}
-	if _, isCreate := args["script"]; isCreate || args["script_id"] != nil {
-		d.Timezone = resolveTimezone(ec)
-	}
-	out, handled, err := scriptsOf(ec).ScriptJobToolCall(ec.Ctx, ec.Caller(), jobsOf(ec), name, args, d)
+	out, handled, err := scriptsOf(ec).ScriptJobToolCall(ec.Ctx, ec.Caller(), jobsOf(ec), name, args, scriptJobDefaults(ec))
 	if err != nil {
-		return err.Error(), handled, nil
+		// As an error, so a refused replay puts the card back to pending
+		// with the reason instead of reading as done.
+		return "", handled, err
 	}
 	return out, handled, nil
 }

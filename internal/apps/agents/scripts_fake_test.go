@@ -89,3 +89,31 @@ func TestScripts_ApprovalNeedsARunnerAndShowsAFailedSample(t *testing.T) {
 func TestScripts_SubjectDataStaysOutOfTheRunLog(t *testing.T) {
 	agents.ScenarioSubjectStaysOut(t, fake)
 }
+
+func TestScripts_HiddenTextIsRefusedAtSave(t *testing.T) {
+	agents.ScenarioNothingHidden(t, fake)
+}
+
+func TestScripts_ApprovalCardShowsEverythingOrIsNotMade(t *testing.T) {
+	agents.ScenarioCardShowsEverything(t, fake)
+}
+
+func TestScripts_ApprovalCardIsRewrittenAndComparedAtResolve(t *testing.T) {
+	agents.ScenarioCardIsCheckedAgain(t, fake)
+}
+
+func TestScripts_EveryoneScopesAndAgentDraftsNeedAnAdmin(t *testing.T) {
+	agents.ScenarioReviewRules(t, fake)
+}
+
+func TestScripts_SchedulingNeedsTheOwnersConfirmedCard(t *testing.T) {
+	agents.ScenarioScheduleGate(t, fake)
+}
+
+func TestScripts_BusyWorkspaceDefersScheduledRunsWithoutFailing(t *testing.T) {
+	agents.ScenarioBusyDefers(t, fake)
+}
+
+func TestScripts_APanicUnderARunClosesItsRow(t *testing.T) {
+	agents.ScenarioPanicEndsTheRun(t, fake)
+}

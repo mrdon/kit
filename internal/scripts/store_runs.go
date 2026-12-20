@@ -22,6 +22,11 @@ const (
 // runs in flight as it may.
 var ErrTooManyRuns = errors.New("too many scripts are running for this workspace right now; try again shortly")
 
+// ErrScheduledBusy is returned to a scheduled run when the tenant already
+// has as many scheduled script runs in flight as it may. The job waits;
+// it has not failed.
+var ErrScheduledBusy = errors.New("this workspace's scheduled scripts are busy; the job will run shortly")
+
 // RunStart is what is known about a run before it executes.
 type RunStart struct {
 	TenantID   uuid.UUID
@@ -83,6 +88,18 @@ func (s *Store) StartRun(ctx context.Context, r RunStart) (uuid.UUID, error) {
 		WHERE tenant_id = $1 AND status = 'running' AND started_at > now() - $2::interval`,
 		r.TenantID, StaleRun.String()).Scan(&running); err != nil {
 		return uuid.Nil, fmt.Errorf("counting script runs: %w", err)
+	}
+	if r.Trigger == TriggerJob {
+		var scheduled int
+		if err := tx.QueryRow(ctx, `
+			SELECT count(*) FROM script_runs
+			WHERE tenant_id = $1 AND status = 'running' AND trigger = 'job' AND started_at > now() - $2::interval`,
+			r.TenantID, StaleRun.String()).Scan(&scheduled); err != nil {
+			return uuid.Nil, fmt.Errorf("counting scheduled script runs: %w", err)
+		}
+		if scheduled >= MaxScheduledRuns {
+			return uuid.Nil, ErrScheduledBusy
+		}
 	}
 	if running >= MaxConcurrentRuns {
 		return uuid.Nil, ErrTooManyRuns
@@ -173,18 +190,35 @@ type Job struct {
 	Args     string
 	Output   string
 	Failures int
+	// ResolveToken is the resolve token of the card that created the job.
+	ResolveToken *uuid.UUID
 }
 
 // LinkJobTx records what a new jobs row runs, in the transaction that
 // creates the row.
 func LinkJobTx(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, j Job) error {
 	_, err := tx.Exec(ctx, `
-		INSERT INTO script_jobs (tenant_id, job_id, script_id, builtin, args, output)
-		VALUES ($1, $2, $3, $4, $5, $6)`, tenantID, j.JobID, j.ScriptID, j.Builtin, j.Args, j.Output)
+		INSERT INTO script_jobs (tenant_id, job_id, script_id, builtin, args, output, resolve_token)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)`, tenantID, j.JobID, j.ScriptID, j.Builtin, j.Args, j.Output, j.ResolveToken)
 	if err != nil {
 		return fmt.Errorf("linking job to script: %w", err)
 	}
 	return nil
+}
+
+// JobByToken finds the job a confirmation card already created, by the
+// card's resolve token, or ErrNotFound.
+func (s *Store) JobByToken(ctx context.Context, tenantID, resolveToken uuid.UUID) (uuid.UUID, error) {
+	var id uuid.UUID
+	err := s.pool.QueryRow(ctx, `
+		SELECT job_id FROM script_jobs WHERE tenant_id = $1 AND resolve_token = $2`, tenantID, resolveToken).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return uuid.Nil, ErrNotFound
+	}
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("finding job by card: %w", err)
+	}
+	return id, nil
 }
 
 // GetJob returns what a scheduled job runs, or ErrNotFound.
@@ -243,6 +277,19 @@ func (s *Store) PauseJob(ctx context.Context, tenantID, jobID uuid.UUID, lastErr
 		WHERE tenant_id = $1 AND id = $2`, tenantID, jobID, lastError)
 	if err != nil {
 		return fmt.Errorf("pausing script job: %w", err)
+	}
+	return nil
+}
+
+// DeferJob puts a claimed job back on the queue to run again shortly. It
+// is not a run: last_run_at, last_error and the failure count are left
+// as they were.
+func (s *Store) DeferJob(ctx context.Context, tenantID, jobID uuid.UUID, delay time.Duration) error {
+	_, err := s.pool.Exec(ctx, `
+		UPDATE jobs SET status = 'active', claimed_at = NULL, next_run_at = now() + $3::interval
+		WHERE tenant_id = $1 AND id = $2 AND status IN ('active', 'running')`, tenantID, jobID, delay.String())
+	if err != nil {
+		return fmt.Errorf("deferring script job: %w", err)
 	}
 	return nil
 }

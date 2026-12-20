@@ -28,6 +28,9 @@ func registerJobTools(r *Registry, isAdmin bool) {
 		if meta.Name == "create_job" {
 			def.GateCardPreview = createJobGatePreview
 		}
+		if meta.Name == "create_job" || meta.Name == "update_job" {
+			def.GateHooks = scriptJobHooks(meta.Name)
+		}
 		r.Register(def)
 	}
 }

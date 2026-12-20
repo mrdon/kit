@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
@@ -51,12 +52,12 @@ func approveScriptMCP(svc *services.Services) mcpserver.ToolHandlerFunc {
 		if currentGateCreator == nil {
 			return mcp.NewToolResultError(name + " needs approval, and approval cards are not configured on this server."), nil
 		}
-		plan, err := svc.Scripts.ApprovalToolPlan(ctx, caller, mcpArgs(req))
+		plan, err := svc.Scripts.ApprovalToolPlan(ctx, caller, mcpArgs(req), services.ViaMCP)
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
 		preview := tools.GateCardPreview{
-			Title: plan.Title, Body: plan.Body, RoleScopes: plan.RoleScopes,
+			Title: plan.Title, Body: plan.Body, GateScopes: tools.GateScopes{RoleScopes: plan.RoleScopes},
 			ApproveLabel: "Approve script", SkipLabel: "Don't approve",
 		}
 		cardID, cardURL, err := currentGateCreator.CreateGateCardForCaller(ctx, caller, name, plan.Args, preview)
@@ -64,17 +65,21 @@ func approveScriptMCP(svc *services.Services) mcpserver.ToolHandlerFunc {
 			return nil, fmt.Errorf("creating approval card for %q: %w", name, err)
 		}
 		if err := plan.Bind(ctx, cardID); err != nil {
+			// A card that could never approve anything is not left behind.
+			plan.Withdraw(context.WithoutCancel(ctx), cardID)
 			return nil, fmt.Errorf("recording approval card for %q: %w", name, err)
 		}
-		urlClause := ""
-		if cardURL != "" {
-			urlClause = fmt.Sprintf(" Approve it here: %s.", cardURL)
-		}
-		return mcp.NewToolResultText(fmt.Sprintf(
-			"%s%s requires human approval. Decision card %s was created.%s Nothing has been approved yet; the version starts running when the card is approved.",
-			tools.HaltedPrefix, name, cardID, urlClause,
-		)), nil
+		return haltedMCP(name, cardID, cardURL, "Nothing has been approved yet; the version starts running when the card is approved."), nil
 	}
+}
+
+func haltedMCP(tool string, cardID uuid.UUID, cardURL, after string) *mcp.CallToolResult {
+	urlClause := ""
+	if cardURL != "" {
+		urlClause = fmt.Sprintf(" Approve it here: %s.", cardURL)
+	}
+	return mcp.NewToolResultText(fmt.Sprintf("%s%s requires human approval. Decision card %s was created.%s %s",
+		tools.HaltedPrefix, tool, cardID, urlClause, after))
 }
 
 // approveScriptServerTool registers approve_script, gated on every call.
@@ -90,8 +95,12 @@ func approveScriptServerTool(svc *services.Services) mcpserver.ServerTool {
 type llmHandler = func(string, *pgxpool.Pool, *services.Services, *anthropic.Client) mcpserver.ToolHandlerFunc
 
 // withScriptJobs lets create_job and update_job schedule a library
-// script: a call that concerns a script job is answered here, before
-// the ordinary handler (and its model call) is reached.
+// script. A call that sets up or changes a script job never does it
+// here: it files the confirmation card services.ScriptService writes,
+// for the caller alone, and returns HALTED; confirming the card runs the
+// tool through tools.Registry with the approval token. A rename is
+// carried out directly, and any other call goes to the ordinary handler
+// (and its model call) untouched.
 func withScriptJobs(next llmHandler) llmHandler {
 	return func(name string, pool *pgxpool.Pool, svc *services.Services, llm *anthropic.Client) mcpserver.ToolHandlerFunc {
 		inner := next(name, pool, svc, llm)
@@ -103,8 +112,15 @@ func withScriptJobs(next llmHandler) llmHandler {
 			if caller == nil {
 				return inner(ctx, req)
 			}
-			d := services.ScriptJobDefaults{Timezone: caller.Timezone}
-			out, handled, err := svc.Scripts.ScriptJobToolCall(ctx, caller, svc.Jobs, name, mcpArgs(req), d)
+			args, d := mcpArgs(req), services.ScriptJobDefaults{}
+			plan, gated, err := svc.Scripts.ScriptJobGate(ctx, caller, svc.Jobs, name, args, d, services.ViaMCP)
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			if gated {
+				return scriptJobCardMCP(ctx, caller, name, plan)
+			}
+			out, handled, err := svc.Scripts.ScriptJobToolCall(ctx, caller, svc.Jobs, name, args, d)
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
@@ -114,4 +130,19 @@ func withScriptJobs(next llmHandler) llmHandler {
 			return mcp.NewToolResultText(out), nil
 		}
 	}
+}
+
+func scriptJobCardMCP(ctx context.Context, caller *services.Caller, name string, plan services.ScriptJobPlan) (*mcp.CallToolResult, error) {
+	if currentGateCreator == nil {
+		return mcp.NewToolResultError("scheduling a script needs your confirmation, and approval cards are not configured on this server."), nil
+	}
+	preview := tools.GateCardPreview{
+		Title: plan.Title, Body: plan.Body, GateScopes: tools.GateScopes{UserScopes: []uuid.UUID{plan.UserID}},
+		ApproveLabel: "Confirm", SkipLabel: "Don't",
+	}
+	cardID, cardURL, err := currentGateCreator.CreateGateCardForCaller(ctx, caller, name, plan.Args, preview)
+	if err != nil {
+		return nil, fmt.Errorf("creating confirmation card for %q: %w", name, err)
+	}
+	return haltedMCP(name, cardID, cardURL, "Nothing has been scheduled or changed yet; it happens when you confirm the card."), nil
 }

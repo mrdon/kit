@@ -2,6 +2,7 @@ package scripts
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -132,5 +133,59 @@ func TestBuiltin_IsPinnedAndWellFormed(t *testing.T) {
 	}
 	if err := Validate(b.Spec.InputSchema, b.Spec.SampleArgs); err != nil {
 		t.Fatalf("built-in sample args are not valid for its schema: %v", err)
+	}
+}
+
+// A comparison too large for the table is still whole: every old line
+// removed, every new line added, the shared start and end kept.
+func TestDiff_LargeInputsFallBackToAFullListing(t *testing.T) {
+	var before, after strings.Builder
+	before.WriteString("same start\n")
+	after.WriteString("same start\n")
+	for i := range 4000 {
+		fmt.Fprintf(&before, "old %d\n", i)
+		fmt.Fprintf(&after, "new %d\n", i)
+	}
+	before.WriteString("same end\n")
+	after.WriteString("same end\n")
+	var got string
+	allocated := testing.AllocsPerRun(1, func() { got = Diff(before.String(), after.String()) })
+	lines := strings.Split(strings.TrimSuffix(got, "\n"), "\n")
+	if len(lines) != 8002 || lines[0] != "  same start" || lines[1] != "- old 0" || lines[4001] != "+ new 0" || lines[8001] != "  same end" {
+		t.Fatalf("%d lines, first %q, last %q", len(lines), lines[0], lines[len(lines)-1])
+	}
+	if allocated > 200 {
+		t.Errorf("a large diff made %v allocations; the fallback should build no table", allocated)
+	}
+}
+
+// Text a reviewer could not see as it is, is not text Kit keeps.
+func TestCheckText_RefusesWhatAReaderCannotSee(t *testing.T) {
+	for _, bad := range []string{"a\rb", "a\x00b", "a\x1bb", "a\u202eb", "a\u2066b", "a\u200bb", "a\ufeffb", "a\u2028b", "a\u00adb", "a\xffb"} {
+		if err := CheckText("source", bad, true); err == nil {
+			t.Errorf("CheckText accepted %q", bad)
+		}
+	}
+	if err := CheckText("source", "x = 'é ✓ 日本'\n\tprint(x)\n", true); err != nil {
+		t.Errorf("CheckText refused ordinary text: %v", err)
+	}
+	if err := CheckText("description", "two\nlines", false); err == nil {
+		t.Errorf("CheckText accepted a line break where one line is wanted")
+	}
+}
+
+// Exact never cuts, and what it quotes cannot close its own fence.
+func TestExact_ShowsAllOfItOrRefuses(t *testing.T) {
+	long := strings.Repeat("line\n", 50000)
+	got, err := Exact("the source", long+"x = '''```'''\n````\n")
+	if err != nil || !strings.Contains(got, long) || strings.Contains(got, CutMarker) {
+		t.Fatalf("Exact cut or refused plain text: %v", err)
+	}
+	fence := got[:strings.Index(got, "\n")]
+	if len(fence) < 5 || strings.Count(got, fence) != 2 {
+		t.Errorf("the fence %q can be closed from inside", fence)
+	}
+	if _, err := Exact("the source", "a\u202eb"); err == nil {
+		t.Errorf("Exact quoted text with a direction override")
 	}
 }

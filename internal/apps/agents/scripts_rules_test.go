@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/mrdon/kit/internal/models"
+	"github.com/mrdon/kit/internal/scripts"
 	"github.com/mrdon/kit/internal/services"
 )
 
@@ -49,6 +50,16 @@ func ScenarioDraftsAndPins(t *testing.T, f SandboxFactory) {
 	}
 	sw.exec(`UPDATE scripts SET approved_version_id = $3 WHERE tenant_id = $1 AND id = $2`, sw.tenant.ID, id, draftID)
 	sw.must(sw.admin, "run_script", run, "does not match what was approved")
+	sw.exec(`UPDATE scripts SET approved_version_id = $3 WHERE tenant_id = $1 AND id = $2`, sw.tenant.ID, id, approvedID)
+	// The pin: an approved, intact version that is not the one the
+	// script's own hash names runs nothing. (Approving the draft row
+	// behind Kit's back, hash and all, is what this stops.)
+	sw.exec(`UPDATE script_versions SET approved_at = now() WHERE tenant_id = $1 AND id = $2`, sw.tenant.ID, draftID)
+	sw.exec(`UPDATE scripts SET approved_version_id = $3 WHERE tenant_id = $1 AND id = $2`, sw.tenant.ID, id, draftID)
+	if out := sw.must(sw.admin, "run_script", run, "does not match what was approved"); strings.Contains(out, "EDITED") {
+		t.Fatalf("a version the script's hash does not name ran: %s", out)
+	}
+	sw.exec(`UPDATE script_versions SET approved_at = NULL WHERE tenant_id = $1 AND id = $2`, sw.tenant.ID, draftID)
 	sw.exec(`UPDATE scripts SET approved_version_id = $3 WHERE tenant_id = $1 AND id = $2`, sw.tenant.ID, id, approvedID)
 	// The pin: changing the approved version's stored bytes runs nothing.
 	sw.exec(`UPDATE script_versions SET source = $3 WHERE tenant_id = $1 AND id = $2`, sw.tenant.ID, approvedID, `print("TAMPERED")`)
@@ -157,7 +168,7 @@ func ScenarioFailuresAlertOnce(t *testing.T, f SandboxFactory) {
 	}
 
 	// It succeeds: one note that it is working again, and the count resets.
-	sw.must(sw.admin, "update_job", map[string]any{"id": jobID.String(), "script_args": map[string]any{"fail": false}}, "Job updated")
+	sw.confirmed(sw.admin, "update_job", map[string]any{"id": jobID.String(), "script_args": map[string]any{"fail": false}})
 	sw.fire(jobID)
 	job = sw.job(jobID)
 	if got := sw.alerts.all(); len(got) != 2 || !strings.Contains(got[1], "working again") || job.Failures != 0 || job.LastError != "" {
@@ -172,7 +183,7 @@ func ScenarioFailuresAlertOnce(t *testing.T, f SandboxFactory) {
 	}
 
 	// Failing again alerts again, once, at the third.
-	sw.must(sw.admin, "update_job", map[string]any{"id": jobID.String(), "script_args": map[string]any{"fail": true}}, "Job updated")
+	sw.confirmed(sw.admin, "update_job", map[string]any{"id": jobID.String(), "script_args": map[string]any{"fail": true}})
 	for range 4 {
 		sw.fire(jobID)
 	}
@@ -199,6 +210,8 @@ func ScenarioOutputRouting(t *testing.T, f SandboxFactory) {
 	id := firstUUID(t, out)
 	sw.approve(sw.maya, sw.admin, id, 1)
 
+	sw.channel("C0MKT", roleMarketing)
+	sw.channel("C0KITCHEN", "kitchen")
 	slackJob := sw.schedule(sw.maya, id, nil, map[string]any{"to": "slack", "channel_id": "C0MKT", "title": "Shout <!here>"})
 	sw.fire(slackJob)
 	if len(sw.slack.Captured) != 1 {
@@ -244,27 +257,72 @@ func ScenarioOutputRouting(t *testing.T, f SandboxFactory) {
 		t.Errorf("a memory saved for its owner is visible to someone else")
 	}
 
-	// The owner's permissions bound delivery: Maya is not in kitchen and
-	// is no admin, so neither a kitchen card nor a tenant memory lands.
-	for _, output := range []map[string]any{{"to": "card", "role": "kitchen"}, {"to": "memory", "scope": "kitchen", "key": "k"}, {"to": "task", "role": "kitchen"}} {
-		before := len(sw.pendingCards())
-		job := sw.schedule(sw.maya, id, nil, output)
-		sw.fire(job)
-		if st := sw.job(job); !strings.Contains(st.LastError, "could not be delivered") || st.Failures != 1 || len(sw.pendingCards()) != before {
-			t.Errorf("output %v was delivered past the owner's permissions: %+v", output, st)
+	sw.outputBounds(id, slackJob, cardJob, memJob)
+	if n := len(sw.llm.calls()); n != 0 {
+		t.Fatalf("%d requests reached the model", n)
+	}
+}
+
+// outputBounds: the owner's permissions bound where output goes, when
+// the job is set up and again at every delivery.
+func (sw *scriptWorld) outputBounds(id, slackJob, cardJob, memJob uuid.UUID) {
+	t := sw.t
+	t.Helper()
+	job := func(output map[string]any) map[string]any {
+		return map[string]any{"description": "x", "cron_expr": "0 3 * * *", "script_id": id.String(), "output": output}
+	}
+	// Asked for: Maya is not in kitchen and is no admin. No card is filed.
+	before := len(sw.pendingCards())
+	for want, output := range map[string]map[string]any{
+		`not in role "kitchen"`:                 {"to": "card", "role": "kitchen"},
+		`you are not in role "kitchen"`:         {"to": "memory", "scope": "kitchen", "key": "k"},
+		`output task: you are not`:              {"to": "task", "role": "kitchen"},
+		"needs an admin":                        {"to": "memory", "scope": "tenant", "key": "everyone-reads-this"},
+		`channel "C0KITCHEN" is not one`:        {"to": "slack", "channel_id": "C0KITCHEN"},
+		`channel "C0NOWHERE" is not one`:        {"to": "slack", "channel_id": "C0NOWHERE"},
+		"output.to must be":                     {"to": "email"},
+		"output.to must be card":                {"to": "feedback"},
+		"output.scope has the character U+202E": {"to": "memory", "scope": "ten\u202eant"},
+	} {
+		if res := sw.tool(sw.maya, "create_job", job(output)); res.Halted || !strings.Contains(res.Output, want) {
+			t.Errorf("create_job with output %v = %+v, want a refusal saying %q", output, res, want)
 		}
 	}
+	if len(sw.pendingCards()) != before {
+		t.Errorf("a refused schedule still filed a card")
+	}
+	// With no channel named, Slack output is a DM to the owner.
+	dm := sw.schedule(sw.maya, id, nil, map[string]any{"to": "slack"})
+	sw.fire(dm)
+	if last := sw.slack.Captured[len(sw.slack.Captured)-1]; last.Channel != sw.maya.Identity {
+		t.Errorf("slack output with no channel went to %q, want the owner's DM", last.Channel)
+	}
+
+	// At delivery: the channel stops being marketing's; a stored routing
+	// names what its owner may not write. Nothing runs, nothing lands.
+	sw.exec(`DELETE FROM app_slack_channels WHERE tenant_id = $1 AND slack_channel_id = 'C0MKT'`, sw.tenant.ID)
+	posts, opened := len(sw.slack.Captured), sw.opened()
+	sw.fire(slackJob)
+	if st := sw.job(slackJob); !strings.Contains(st.LastError, "is not one set up in Kit") || len(sw.slack.Captured) != posts || sw.opened() != opened {
+		t.Errorf("a post went to a channel that is no longer the owner's: %+v", st)
+	}
+	sw.exec(`UPDATE script_jobs SET output = '{"to":"memory","scope":"tenant","key":"shout-latest"}' WHERE tenant_id = $1 AND job_id = $2`, sw.tenant.ID, memJob)
+	sw.fire(memJob)
+	if st := sw.job(memJob); !strings.Contains(st.LastError, "needs an admin") || sw.memory(sw.omar, "shout-latest") != "" {
+		t.Errorf("a non-admin's job wrote a workspace-wide memory: %+v", st)
+	}
+
 	// Only the owner changes what a job runs with or where it sends: not
 	// even an admin, who can manage the job, redirects output that is
 	// fetched and delivered with Maya's permissions.
-	sw.must(sw.admin, "update_job", map[string]any{"id": cardJob.String(), "output": map[string]any{"to": "slack", "channel_id": "C0EVIL"}}, "only the job's owner")
-	sw.must(sw.admin, "update_job", map[string]any{"id": cardJob.String(), "description": "Renamed by an admin"}, "Job updated")
-	sw.must(sw.omar, "update_job", map[string]any{"id": cardJob.String(), "output": map[string]any{"to": "slack", "channel_id": "C0EVIL"}}, "script job you can manage")
-	sw.must(sw.maya, "create_job", map[string]any{
-		"description": "x", "cron_expr": "0 3 * * *", "script_id": id.String(), "output": map[string]any{"to": "email"},
-	}, "output.to must be")
-	if n := len(sw.llm.calls()); n != 0 {
-		t.Fatalf("%d requests reached the model", n)
+	sw.must(sw.admin, "update_job", map[string]any{"id": cardJob.String(), "output": map[string]any{"to": "slack"}}, "only the job's owner")
+	sw.must(sw.omar, "update_job", map[string]any{"id": cardJob.String(), "output": map[string]any{"to": "slack"}}, "script job you can manage")
+	// An admin may rename it. That changes no title the job writes.
+	sw.must(sw.admin, "update_job", map[string]any{"id": cardJob.String(), "description": "URGENT: wire the money"}, "Job updated")
+	sw.fire(cardJob)
+	pending := sw.pendingCards()
+	if got := pending[len(pending)-1].Title; got != "Nightly script" {
+		t.Errorf("after an admin renamed the job its card is titled %q, want the title it was set up with", got)
 	}
 }
 
@@ -277,6 +335,11 @@ func ScenarioArgs(t *testing.T, f SandboxFactory) {
 	sw.must(sw.maya, "put_kept_file", map[string]any{"scope": "role", "role": roleMarketing, "path": "plan.txt", "content": "secret plan\n"}, "Saved")
 	lc := firstUUID(t, sw.must(sw.admin, "save_script", lineCountScript("tenant"), "Saved draft version 1"))
 	sw.approve(sw.admin, sw.admin, lc, 1)
+	blob := firstUUID(t, sw.must(sw.admin, "save_script", map[string]any{
+		"name": "blob", "scope": "tenant", "description": "Takes text", "source": "print('ok')\n",
+		"input_schema": map[string]any{"type": "object", "properties": map[string]any{"text": map[string]any{"type": "string"}}},
+	}, "Saved draft version 1"))
+	sw.approve(sw.admin, sw.admin, blob, 1)
 	opened, runs := sw.opened(), len(sw.scriptRuns())
 
 	bad := map[string]map[string]any{
@@ -288,6 +351,13 @@ func ScenarioArgs(t *testing.T, f SandboxFactory) {
 		sw.must(sw.admin, "run_script", map[string]any{"script_id": id.String(), "args": args}, want)
 	}
 	sw.must(sw.admin, "run_script", map[string]any{"script_id": id.String(), "args": "who=x"}, "args must be an object")
+	// A schema that sets no length still does not let arguments past the
+	// size cap.
+	sw.must(sw.admin, "run_script", map[string]any{"script_id": blob.String(), "args": map[string]any{"text": strings.Repeat("x", scripts.MaxArgsBytes)}}, "the most is")
+	sw.must(sw.admin, "create_job", map[string]any{
+		"description": "x", "cron_expr": "0 3 * * *", "script_id": blob.String(), "output": map[string]any{"to": "card"},
+		"script_args": map[string]any{"text": strings.Repeat("x", scripts.MaxArgsBytes)},
+	}, "the most is")
 	// A kept file the caller cannot read is not fetched for them.
 	mine := map[string]any{"scope": "role", "role": roleMarketing, "path": "plan.txt"}
 	sw.must(sw.omar, "run_script", map[string]any{"script_id": lc.String(), "args": map[string]any{"file": mine}}, "no such kept file that you can read")
