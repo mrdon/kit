@@ -212,6 +212,17 @@ Today every task Triage creates lands in the subject's own role.
   reply is only "created" or "commented" plus the title the caller passed, never
   the other role's task content. A creation counts against the batch's task
   quota like `CreateForSubject`; a comment does not.
+- **Delegation changes two things.** If the target holds `mail.read` from the
+  subject (see docs/agents.md, "Delegations"), the routed task carries the
+  subject: `routeTask` copies it from the routing run's own caller, never from
+  an argument, and still puts the task in the target's role. Its runs are
+  subject runs (transcript and summary to that person only) and the agent may
+  read their mailbox; if it also holds `mail.send`, its `send_email` calls are
+  gated and the cards go to the person alone. Without the delegation nothing
+  changes. An optional `source_uid` names a message in the triage batch: code
+  looks it up and stores its Message-ID, From and Subject on the task, so a
+  `send_email` in a run on it threads under that message and its card reads
+  "Reply to <sender>, re: <subject>" (both quoted: they are the sender's words).
 - **Mail-built tasks** carry `from_mail` (and the person's id). A run on one may hold external tools, which are always gated (the stored policy is re-hardened each stretch), and every gate card opens with a banner naming whose mail it came from.
 - **The list** is `app_task_handoff_targets` (tenant, person, agent). Tools
   `list_handoff_targets`, `add_handoff_target`, `remove_handoff_target` on both

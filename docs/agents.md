@@ -122,6 +122,26 @@ about each person in a group is a personal kind that people opt in to.
 A run about one person (a triage batch) can use that person's mailbox and what the
 agent remembers about them, and nobody else's.
 
+## Delegations
+
+A person can let a named agent act on their own data. Two permissions today:
+`mail.read` (search and read the person's mail) and `mail.send` (send from their
+mailbox). Grant or revoke in Tasks settings, "Email intake", "Acting for you", or
+with `list_delegations`, `grant_delegation` and `revoke_delegation`. Only the person
+changes their own; admins and agents are refused. A delegation of an agent that is
+switched off or deleted does nothing, and comes back if the agent does.
+
+- A mail-intake agent that routes a request to an agent holding `mail.read` from that
+  person hands it over as a task about the person, so the agent can read their mail
+  for context. The transcript and summary of those runs open only for the person.
+- Every send waits on a card that only the person can see and approve (not the team,
+  not admins), opening with "Built from an email to you". If the task came from a
+  message, the card says "Reply to <sender>, re: <subject>" and the mail is sent in
+  reply to it.
+- Revoking `mail.send` cancels that agent's waiting send cards for the person.
+- Without `mail.read`, an agent in a run about someone has no mailbox; a person's own
+  Email intake run keeps reading their mail as before.
+
 ## Memory
 
 - An agent reads the memories of its roles and the workspace, and its own notes.
