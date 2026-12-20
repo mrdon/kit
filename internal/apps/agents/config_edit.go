@@ -3,7 +3,7 @@ package agents
 // Whole-configuration edits: the console's form (profile, roles and tools
 // saved together) and putting an old version back. Both are built from
 // the same per-part methods the tools call (Update, SetRoles, GrantTool,
-// RevokeTool and the schedule methods), so every check those make applies
+// RevokeTool), so every check those make applies
 // here, and both write exactly one version for the whole edit.
 
 import (

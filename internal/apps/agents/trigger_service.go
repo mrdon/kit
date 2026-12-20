@@ -8,6 +8,7 @@ package agents
 // opt-in. An agent can do none of it.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -138,9 +139,7 @@ func (s *AgentService) DeleteBinding(ctx context.Context, c *services.Caller, id
 	if err != nil {
 		return err
 	}
-	if known && kind.Deleted != nil {
-		kind.Deleted(ctx, b.hook())
-	}
+	runDeletedHooks(ctx, []TriggerBinding{*b})
 	return nil
 }
 
@@ -217,7 +216,11 @@ func (s *AgentService) applyBinding(ctx context.Context, c *services.Caller, b *
 	if len(in.Settings) == 0 {
 		in.Settings = json.RawMessage(`{}`)
 	}
-	if !json.Valid(in.Settings) {
+	if string(bytes.TrimSpace(in.Settings)) == "null" {
+		in.Settings = json.RawMessage(`{}`)
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(in.Settings, &obj); err != nil || obj == nil {
 		return errors.New("settings must be a JSON object")
 	}
 	if kind.Validate != nil {

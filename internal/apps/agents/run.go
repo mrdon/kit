@@ -229,14 +229,19 @@ func (a *AgentsApp) loadRun(ctx context.Context, job *models.Job) (*runCtx, erro
 // when it did.
 func (a *AgentsApp) preflight(ctx context.Context, rc *runCtx) (stop bool, err error) {
 	switch {
+	case rc.task == nil:
+		// Checked first: a running run with no task cannot be resumed
+		// (the prompt is built from the task), so it ends here.
+		if rc.run.Status == StatusRunning {
+			return true, a.failRun(ctx, rc, interruptedText)
+		}
+		return true, a.failRun(ctx, rc, "the task this run was for no longer exists")
 	case rc.run.Status == StatusRunning:
 		// Claimed while already running: resumed in its sandbox when
 		// that is safe, left alone when another stretch may still have
 		// it, ended as interrupted otherwise (run_recover.go).
 		return a.resumeOrEnd(ctx, rc)
-	case rc.task == nil:
-		return true, a.failRun(ctx, rc, "the task this run was for no longer exists")
-	case rc.task != nil && task.IsClosed(rc.task.Status):
+	case task.IsClosed(rc.task.Status):
 		_, err := endRun(ctx, a.pool, rc.tenant.ID, rc.run.ID, StatusCompleted,
 			"The task was already closed, so the agent did not run.", "")
 		return true, err

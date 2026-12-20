@@ -370,3 +370,17 @@ func RequeueJobForResumeTx(ctx context.Context, tx pgx.Tx, tenantID, jobID, resu
 	}
 	return nil
 }
+
+// RetireClaimedJob sets a job the caller holds the claim on inactive and
+// records why, so it is not claimed again.
+func RetireClaimedJob(ctx context.Context, pool *pgxpool.Pool, tenantID, jobID uuid.UUID, claim *uuid.UUID, reason string) error {
+	_, err := pool.Exec(ctx, `
+		UPDATE jobs SET status = $4, claimed_at = NULL, claim_token = NULL, last_error = $6
+		WHERE tenant_id = $1 AND id = $2 AND status = $5
+		  AND claim_token IS NOT DISTINCT FROM $3
+	`, tenantID, jobID, claim, JobStatusInactive, JobStatusRunning, reason)
+	if err != nil {
+		return fmt.Errorf("retiring a job with no runner: %w", err)
+	}
+	return nil
+}

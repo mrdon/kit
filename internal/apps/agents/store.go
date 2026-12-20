@@ -211,6 +211,9 @@ func removeAgentBindings(ctx context.Context, tx pgx.Tx, a *Agent) ([]TriggerBin
 // and mailbox rows). Best effort: the delete has already committed, so a
 // failure is logged, not returned.
 func runDeletedHooks(ctx context.Context, removed []TriggerBinding) {
+	// The request may be over by the time a slow cleanup finishes.
+	ctx, cancel := detached(ctx)
+	defer cancel()
 	for i := range removed {
 		kind, ok := agenthooks.TriggerKindByName(removed[i].Kind)
 		if !ok || kind.Deleted == nil {
