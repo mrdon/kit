@@ -5,6 +5,7 @@ package agents
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -541,6 +542,25 @@ func TestGrantDelegation_CardNamesTheResolvedAgentAndIsPrivate(t *testing.T) {
 	}
 	if out, err := m.loopTool(m.maya, "grant_delegation", map[string]any{"agent": "Nobody", "permission": delegations.MailRead}); err != nil || strings.Contains(out, "HALTED") {
 		t.Errorf("a grant for an unknown agent = %q, %v; want a refusal and no card", out, err)
+	}
+}
+
+// A pending card for a tool with a card of its own shows exactly what will
+// run, so nobody can edit its arguments afterwards.
+func TestGrantDelegation_CardArgumentsCannotBeRevised(t *testing.T) {
+	m, events := delegatedWorld(t)
+	if _, err := m.loopTool(m.maya, "grant_delegation", map[string]any{"agent": "Events", "permission": delegations.MailRead}); err != nil {
+		t.Fatal(err)
+	}
+	card, err := cards.ServiceForGating().Get(m.ctx, m.maya, m.cardIDs()[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, _ := json.Marshal(map[string]any{"agent": events.UserID.String(), "permission": delegations.MailSend})
+	raw := json.RawMessage(other)
+	_, err = cards.ServiceForGating().ReviseDecisionOption(m.ctx, m.maya, card.ID, card.Decision.Options[0].OptionID, &raw, nil)
+	if !errors.Is(err, cards.ErrOwnCardRevise) {
+		t.Fatalf("revising a grant card's arguments = %v, want ErrOwnCardRevise", err)
 	}
 }
 

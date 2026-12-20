@@ -179,6 +179,13 @@ func (f *fixture) keyUsed(tenantID uuid.UUID) string {
 // exercised in internal/apps/anthropickey.
 func (f *fixture) approvedClear(tenantID uuid.UUID) context.Context {
 	f.t.Helper()
+	return f.approvedClearBy(tenantID, true)
+}
+
+// approvedClearBy is approvedClear for a card the gate built or one a caller
+// wrote (builtByGate false), which approves nothing.
+func (f *fixture) approvedClearBy(tenantID uuid.UUID, builtByGate bool) context.Context {
+	f.t.Helper()
 	cardID, token := uuid.New(), uuid.New()
 	for _, q := range []struct {
 		sql  string
@@ -186,8 +193,8 @@ func (f *fixture) approvedClear(tenantID uuid.UUID) context.Context {
 	}{
 		{`INSERT INTO app_cards (id, tenant_id, kind, title, state) VALUES ($1, $2, 'decision', 'Remove the key?', 'resolving')`,
 			[]any{cardID, tenantID}},
-		{`INSERT INTO app_card_decisions (card_id, tenant_id, is_gate_artifact, resolved_option_id, resolve_token)
-		  VALUES ($1, $2, true, 'approve', $3)`, []any{cardID, tenantID, token}},
+		{`INSERT INTO app_card_decisions (card_id, tenant_id, is_gate_artifact, built_by_gate, resolved_option_id, resolve_token)
+		  VALUES ($1, $2, true, $4, 'approve', $3)`, []any{cardID, tenantID, token, builtByGate}},
 		{`INSERT INTO app_card_decision_options (card_id, tenant_id, option_id, sort_order, label, tool_name)
 		  VALUES ($1, $2, 'approve', 0, 'Remove key', $3)`, []any{cardID, tenantID, llmkeys.ToolClearKey}},
 	} {

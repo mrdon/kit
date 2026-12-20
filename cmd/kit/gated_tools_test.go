@@ -86,7 +86,7 @@ func TestSelfCreatedGatedCards_CannotBeCreatedOrSelfResolved(t *testing.T) {
 	policies, ownCard := snapshotTools(ctx)
 	svc.ConfigurePolicyLookup(toolPolicyLookup(policies))
 	svc.ConfigureOwnCardLookup(func(name string) bool { return ownCard[name] })
-	for _, tool := range []string{"send_email", "grant_delegation"} {
+	for _, tool := range []string{"send_email", "grant_delegation", "purge_kept_file"} {
 		if !ownCard[tool] {
 			t.Fatalf("%s is not among the tools that build their own card", tool)
 		}
@@ -102,9 +102,9 @@ func TestSelfCreatedGatedCards_CannotBeCreatedOrSelfResolved(t *testing.T) {
 	}
 	// A gated tool with no card of its own can still be named, but not self-resolved.
 	card, err := svc.CreateDecision(ctx, caller, cards.CardCreateInput{
-		Title: "Purge it", UserScopes: []uuid.UUID{user.ID},
+		Title: "Message it", UserScopes: []uuid.UUID{user.ID},
 		Decision: &cards.DecisionCreateInput{Options: []cards.DecisionOption{
-			{OptionID: "go", Label: "Go", ToolName: "purge_kept_file", ToolArguments: json.RawMessage(`{}`)},
+			{OptionID: "go", Label: "Go", ToolName: "dm_user", ToolArguments: json.RawMessage(`{}`)},
 		}},
 	})
 	if err != nil {

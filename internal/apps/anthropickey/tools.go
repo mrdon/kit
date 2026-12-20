@@ -147,6 +147,10 @@ func registerAgentTools(r *tools.Registry, isAdmin bool, a *App) {
 		case toolClearKey:
 			def.DefaultPolicy = tools.PolicyGate
 			def.GateCardPreview = func(*tools.ExecContext, json.RawMessage) tools.GateCardPreview { return clearPreview }
+			// Only the card the gate builds may approve a clear.
+			def.GatePrepare = func(*tools.ExecContext, json.RawMessage) (tools.GatePlan, error) {
+				return tools.GatePlan{Preview: clearPreview}, nil
+			}
 			def.Handler = func(ec *tools.ExecContext, _ json.RawMessage) (string, error) {
 				return a.clearKey(ec.Ctx, ec.Caller())
 			}

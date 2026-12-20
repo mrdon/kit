@@ -86,7 +86,7 @@ func requireApprovedClear(ctx context.Context, pool *pgxpool.Pool, tenantID uuid
 			  ON o.card_id = c.id AND o.tenant_id = c.tenant_id AND o.option_id = d.resolved_option_id
 			WHERE c.tenant_id = $1 AND c.id = $2
 			  AND c.state = 'resolving'
-			  AND d.is_gate_artifact
+			  AND d.is_gate_artifact AND d.built_by_gate
 			  AND d.resolve_token = $3
 			  AND o.tool_name = $4
 		)`, tenantID, cardID, resolveToken, ToolClearKey).Scan(&approved)

@@ -223,10 +223,8 @@ func ScenarioApprovalRules(t *testing.T, f SandboxFactory) {
 	// Refused at creation (a tool with a card of its own cannot be named by a
 	// card anyone writes); were one made some other way, approving it still
 	// approves nothing.
-	if err == nil {
-		if err := sw.resolve(sw.admin, handMade.ID); err == nil || sw.scriptStatus(id) != "draft" {
-			t.Fatalf("a hand-made card approved a script (err %v, status %s)", err, sw.scriptStatus(id))
-		}
+	if err == nil || !strings.Contains(err.Error(), "card of its own") {
+		t.Fatalf("a hand-made card naming approve_script was not refused for having a card of its own: %v (card %v)", err, handMade)
 	}
 	if sw.scriptStatus(id) != "draft" {
 		t.Fatalf("a hand-made card approved a script (status %s)", sw.scriptStatus(id))
@@ -297,11 +295,12 @@ func (sw *scriptWorld) tamperedCards(id uuid.UUID, mia *services.Caller) {
 	card = sw.requestApproval(sw.maya, id, v2)
 	swapped, _ := json.Marshal(map[string]any{"script_id": other.String(), "version": 1})
 	raw := json.RawMessage(swapped)
-	if _, err := cardSvc.ReviseDecisionOption(sw.ctx, sw.admin, card, "approve", &raw, nil); err != nil {
-		t.Fatalf("revising the card: %v", err)
+	// Kit's own card cannot be edited at all (the arguments are what it showed).
+	if _, err := cardSvc.ReviseDecisionOption(sw.ctx, sw.admin, card, "approve", &raw, nil); !errors.Is(err, cards.ErrOwnCardRevise) {
+		t.Fatalf("revising the card: %v, want ErrOwnCardRevise", err)
 	}
-	if err := sw.resolve(sw.admin, card); err == nil || sw.scriptStatus(other) != "draft" {
-		t.Errorf("a card re-pointed at another script approved it: %v", err)
+	if sw.scriptStatus(other) != "draft" {
+		t.Errorf("a re-pointing attempt approved another script")
 	}
 	// A newer draft saved while the card waited: the old card is dead.
 	card = sw.requestApproval(sw.maya, id, v2)

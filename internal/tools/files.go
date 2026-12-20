@@ -38,6 +38,11 @@ func registerPurgeFileTool(r *Registry, isAdmin bool) {
 		GateCardPreview: func(_ *ExecContext, input json.RawMessage) GateCardPreview {
 			return GateCardPreview{Title: "Purge a kept file for good?"}
 		},
+		// Preparing its own card marks the tool as one that only its
+		// own card may approve (Registry.OwnCardTools).
+		GateHooks: GateHooks{GatePrepare: func(_ *ExecContext, _ json.RawMessage) (GatePlan, error) {
+			return GatePlan{Preview: GateCardPreview{Title: "Purge a kept file for good?"}}, nil
+		}},
 		Handler: func(ec *ExecContext, input json.RawMessage) (string, error) {
 			args := map[string]any{}
 			if len(input) > 0 {

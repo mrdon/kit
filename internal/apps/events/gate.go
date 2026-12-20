@@ -17,7 +17,8 @@ import (
 // the console and chat already show them what they are changing.
 //
 // eventID reads the id of the event the call is about from its input; it
-// returns false when the call does not name one (the handler will say so).
+// returns false when the call does not name a readable one: the gate
+// then stays out of it and the handler refuses the call outright.
 func GateWhenPublished(eventID func(ec *tools.ExecContext, args json.RawMessage) (uuid.UUID, bool)) func(*tools.ExecContext, json.RawMessage) bool {
 	return func(ec *tools.ExecContext, args json.RawMessage) bool {
 		if ec == nil || ec.User == nil || !ec.User.IsAgent || ec.Tenant == nil {
@@ -25,9 +26,9 @@ func GateWhenPublished(eventID func(ec *tools.ExecContext, args json.RawMessage)
 		}
 		id, ok := eventID(ec, args)
 		if !ok {
-			// An id the gate cannot read is one the handler may still
-			// read differently: gate rather than guess.
-			return true
+			// The handler reads the id with the same parser and refuses
+			// one it cannot read, so nothing changes: no card to file.
+			return false
 		}
 		app := Instance()
 		return app == nil || app.svc.NeedsGate(ec.Ctx, ec.Tenant.ID, id)

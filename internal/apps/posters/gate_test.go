@@ -44,8 +44,8 @@ func TestSetPosterOnEvent_GatedForAnAgentOnAPublishedEvent(t *testing.T) {
 	if !f.app.gateWhenOnPublishedEvent(ec(f.ctx, true, f.tenant.ID), spaced) {
 		t.Error("a poster id with spaces around it skipped the gate")
 	}
-	if !f.app.gateWhenOnPublishedEvent(ec(f.ctx, true, f.tenant.ID), json.RawMessage(`{"poster_id":"nope"}`)) {
-		t.Error("a poster id that cannot be read was not gated")
+	if f.app.gateWhenOnPublishedEvent(ec(f.ctx, true, f.tenant.ID), json.RawMessage(`{"poster_id":"nope"}`)) {
+		t.Error("a poster id that cannot be read filed a card (the handler refuses it)")
 	}
 	dead, cancel := context.WithCancel(f.ctx)
 	cancel()

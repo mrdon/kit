@@ -16,11 +16,11 @@ func (a *App) gateWhenOnPublishedEvent(ec *tools.ExecContext, args json.RawMessa
 	}
 	var in setOnEventArg
 	if json.Unmarshal(args, &in) != nil {
-		return true // unreadable: gate rather than guess
+		return false // unreadable: the handler refuses it outright
 	}
 	pid, err := parseID(in.PosterID, "poster_id") // as the handler reads it
 	if err != nil {
-		return true
+		return false // as above: the handler's parse fails the same way
 	}
 	poster, _, err := a.loadPoster(ec.Ctx, ec.Tenant.ID, pid)
 	if errors.Is(err, ErrNotFound) {

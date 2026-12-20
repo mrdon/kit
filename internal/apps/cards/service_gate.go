@@ -215,6 +215,9 @@ func (s *CardService) ReviseDecisionOption(
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	if err := s.refuseReviseOwnCard(ctx, tx, c.TenantID, cardID, optionID, newToolArguments); err != nil {
+		return nil, err
+	}
 	opt, err := reviseDecisionOptionTx(ctx, tx, c.TenantID, cardID, optionID, newToolArguments, newPrompt)
 	if err != nil {
 		return nil, err
@@ -223,4 +226,27 @@ func (s *CardService) ReviseDecisionOption(
 		return nil, fmt.Errorf("committing revise: %w", err)
 	}
 	return opt, nil
+}
+
+// ErrOwnCardRevise is returned when someone tries to change the arguments
+// of an option that runs a tool with an approval card of its own.
+var ErrOwnCardRevise = errors.New("this card shows exactly what will happen, so its arguments cannot be edited: ask for a new one instead")
+
+// refuseReviseOwnCard stops a change to the arguments of an option that
+// runs send_email, grant_delegation or another tool that prepares its own
+// card. Such a card's text is rendered from its arguments when it is made,
+// and the approved call must match them exactly, so an edit would leave a
+// card that shows one thing and approves another.
+func (s *CardService) refuseReviseOwnCard(ctx context.Context, q querier, tenantID, cardID uuid.UUID, optionID string, newArgs *json.RawMessage) error {
+	if newArgs == nil || s.ownCard == nil {
+		return nil
+	}
+	opt, err := getDecisionOption(ctx, q, tenantID, cardID, optionID)
+	if err != nil {
+		return err
+	}
+	if opt != nil && opt.ToolName != "" && s.ownCard(opt.ToolName) {
+		return ErrOwnCardRevise
+	}
+	return nil
 }

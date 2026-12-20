@@ -31,7 +31,11 @@ func TestClearKey_IsGatedAndTheToolHandlerIsTheOnlyWayToTheDelete(t *testing.T) 
 		}
 	}
 
-	policies := tools.NewRegistry(w.ctx, &services.Caller{TenantID: w.tenant.ID, IsAdmin: true}, false).Policies()
+	reg := tools.NewRegistry(w.ctx, &services.Caller{TenantID: w.tenant.ID, IsAdmin: true}, false)
+	if !reg.OwnCardTools()[toolClearKey] {
+		t.Fatalf("%s is not among the tools only their own card may approve", toolClearKey)
+	}
+	policies := reg.Policies()
 	if policies[toolClearKey] != tools.PolicyGate {
 		t.Fatalf("%s policy = %q, want gate", toolClearKey, policies[toolClearKey])
 	}

@@ -86,9 +86,9 @@ func TestUpdateEvent_GatedForAnAgentOnlyWhenPublished(t *testing.T) {
 	if gate(ec(true, f.tenant.ID), spaced(draft.ID)) {
 		t.Error("a draft's id with spaces around it was gated")
 	}
-	// An id the gate cannot read is gated, not guessed at.
-	if !gate(ec(true, f.tenant.ID), json.RawMessage(`{"title":"x"}`)) || !gate(ec(true, f.tenant.ID), json.RawMessage(`{"event_id":"nope"}`)) {
-		t.Error("a call whose event id cannot be read was not gated")
+	// An id nobody can read files no card: the handler refuses it outright.
+	if gate(ec(true, f.tenant.ID), json.RawMessage(`{"title":"x"}`)) || gate(ec(true, f.tenant.ID), json.RawMessage(`{"event_id":"nope"}`)) {
+		t.Error("a call whose event id cannot be read filed a card")
 	}
 }
 

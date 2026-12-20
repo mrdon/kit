@@ -45,6 +45,10 @@ func TestClear_RefusedWithoutApprovalAndWithAForgedToken(t *testing.T) {
 	if got := f.keyUsed(tenant); got != keyA {
 		t.Fatalf("key should be untouched, calls used %q", got)
 	}
+	// A card some caller wrote (not built by the gate) is no approval.
+	if _, err := llmkeys.Clear(f.approvedClearBy(tenant, false), f.pool, tenant, admin, true); !errors.Is(err, llmkeys.ErrClearNeedsApproval) {
+		t.Fatalf("Clear with a card the gate did not build: err = %v, want ErrClearNeedsApproval", err)
+	}
 	// This tenant's own approved card is what opens it.
 	if removed, err := llmkeys.Clear(f.approvedClear(tenant), f.pool, tenant, admin, true); err != nil || !removed {
 		t.Fatalf("approved Clear = %v, %v", removed, err)

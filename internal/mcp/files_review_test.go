@@ -129,7 +129,11 @@ func TestPurgeIsGatedOnEverySurface(t *testing.T) {
 	if _, err := files.Purge(w.ctx, actor(w.admin), ref, false); !errors.Is(err, services.ErrNeedsApproval) {
 		t.Fatalf("Purge with no approval on the context = %v, want ErrNeedsApproval", err)
 	}
-	approved := approval.WithToken(w.ctx, approval.Mint(uuid.New(), uuid.New()))
+	approved := w.approvedPurge(true)
+	// A card some caller wrote (not built by the gate) approves nothing.
+	if _, err := files.Purge(w.approvedPurge(false), actor(w.admin), ref, false); !errors.Is(err, services.ErrNeedsApproval) {
+		t.Fatalf("a purge approved by a card the gate did not build = %v, want ErrNeedsApproval", err)
+	}
 	if _, err := files.Purge(approved, actor(w.member), ref, false); !errors.Is(err, services.ErrForbidden) {
 		t.Fatalf("an approved purge by a non-admin = %v, want forbidden", err)
 	}
@@ -287,7 +291,7 @@ func TestQuotaChargesHistoryToItsScope(t *testing.T) {
 	if err := put("third.txt", kb("y")); !errors.Is(err, services.ErrFileQuota) {
 		t.Fatalf("a deleted file stopped counting against its scope: %v", err)
 	}
-	approved := approval.WithToken(w.ctx, approval.Mint(uuid.New(), uuid.New()))
+	approved := w.approvedPurge(true)
 	if _, err := files.Purge(approved, actor, services.FileRef{FileID: f.ID.String()}, false); err != nil {
 		t.Fatalf("purging the deleted file: %v", err)
 	}
@@ -319,4 +323,27 @@ func TestDeletingARoleDeletesItsKeptFiles(t *testing.T) {
 	if err != nil || f.DeletedAt == nil {
 		t.Fatalf("the file should be soft-deleted, recoverable by id: %+v, %v", f, err)
 	}
+}
+
+// approvedPurge is a context carrying the approval of a purge_kept_file card,
+// as cards.ResolveDecision leaves it. builtByGate says whether the registry's
+// gate built the card (the only kind that counts) or a caller wrote it.
+func (w *fileWorld) approvedPurge(builtByGate bool) context.Context {
+	w.t.Helper()
+	cardID, token := uuid.New(), uuid.New()
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT INTO app_cards (id, tenant_id, kind, title, state) VALUES ($1, $2, 'decision', 'Purge?', 'resolving')`, []any{cardID, w.tenantID}},
+		{`INSERT INTO app_card_decisions (card_id, tenant_id, is_gate_artifact, built_by_gate, resolved_option_id, resolve_token)
+		  VALUES ($1, $2, true, $4, 'approve', $3)`, []any{cardID, w.tenantID, token, builtByGate}},
+		{`INSERT INTO app_card_decision_options (card_id, tenant_id, option_id, sort_order, label, tool_name)
+		  VALUES ($1, $2, 'approve', 0, 'Purge', $3)`, []any{cardID, w.tenantID, services.PurgeFileTool.Name}},
+	} {
+		if _, err := w.pool.Exec(w.ctx, q.sql, q.args...); err != nil {
+			w.t.Fatalf("writing the approved card: %v", err)
+		}
+	}
+	return approval.WithToken(w.ctx, approval.Mint(cardID, token))
 }

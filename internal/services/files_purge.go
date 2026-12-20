@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/mrdon/kit/internal/filestore"
+	"github.com/mrdon/kit/internal/gatecheck"
 	"github.com/mrdon/kit/internal/tools/approval"
 )
 
@@ -38,11 +39,17 @@ var ErrNeedsApproval = errors.New("purging a kept file needs an approved decisio
 // attaches when a person has approved the tool's decision card. A call
 // from anywhere else, an MCP handler or another package, is refused.
 func (s *FileService) Purge(ctx context.Context, a FileActor, ref FileRef, historyOnly bool) (string, error) {
-	if _, _, ok := approval.FromCtx(ctx); !ok {
+	cardID, _, ok := approval.FromCtx(ctx)
+	if !ok {
 		return "", ErrNeedsApproval
 	}
 	if !usable(a) || !a.Caller.IsAdmin || a.Caller.AgentUser {
 		return "", ErrForbidden
+	}
+	// Only the card the registry's gate built counts: not one a caller
+	// wrote with create_decision naming this tool.
+	if err := gatecheck.Built(ctx, s.pool, a.Caller.TenantID, cardID, PurgeFileTool.Name); err != nil {
+		return "", fmt.Errorf("%w: %w", ErrNeedsApproval, err)
 	}
 	if strings.TrimSpace(ref.FileID) != "" {
 		if id, err := uuid.Parse(strings.TrimSpace(ref.FileID)); err == nil {
