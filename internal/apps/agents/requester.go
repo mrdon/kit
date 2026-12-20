@@ -37,22 +37,20 @@ func (s *AgentService) recordRequester(ctx context.Context, tenantID, taskID, us
 
 // noteVoice records whose words the agent's work now rests on: the person
 // who assigned, commented on, reopened or edited the task. The last voice
-// wins, so an admin's later comment restores the admin. It fails closed:
-// when the voice is another agent, or Kit itself with no person behind it,
-// the requester becomes the task's agent, who is never an admin, so
-// AgentByGrant tools refuse until an admin speaks on the task again.
+// wins, so an admin's later comment restores the admin. Another agent's
+// voice fails closed: the requester becomes that agent, who is never an
+// admin, until an admin speaks on the task again. The task's own agent and
+// Kit itself (no person behind the event: an app opening a task, a trigger,
+// a wake-date reopen) change nothing, or a run would lose its admin by
+// writing its own progress comment.
 func (s *AgentService) noteVoice(ctx context.Context, t *task.Task, c *services.Caller) {
-	if t.AssigneeUserID == nil {
+	if t.AssigneeUserID == nil || c.UserID == uuid.Nil || c.UserID == *t.AssigneeUserID {
 		return
 	}
 	if a, err := getAgent(ctx, s.pool, t.TenantID, *t.AssigneeUserID); err != nil || a == nil {
 		return
 	}
-	who := c.UserID
-	if who == uuid.Nil {
-		who = *t.AssigneeUserID
-	}
-	if err := s.recordRequester(ctx, t.TenantID, t.ID, who); err != nil {
+	if err := s.recordRequester(ctx, t.TenantID, t.ID, c.UserID); err != nil {
 		slog.Error("recording the task's requester", "task_id", t.ID, "error", err)
 	}
 }
