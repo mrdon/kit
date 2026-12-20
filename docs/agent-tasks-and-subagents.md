@@ -373,8 +373,16 @@ push. Prompts go in `prompts/*.tmpl`.
   step is manual.
 - Graphic and PDF rendering on the runner (Chrome and fonts in the sandbox image).
 - Agent tools for Drive: download, replace in place, save to a folder (writes gated).
-- Can Kit's Square app reach the reporting API (`ProductMixReport`) from the
-  server? Not confirmed.
+- ~~Can Kit's Square app reach the reporting API from the server?~~ Yes: the
+  Square app's `LoadReport` already calls `/reporting/v1/load` with the
+  workspace's token (the `squaresales` sync uses it). The `square_sales_report`
+  tool now exposes it to agents: sales per day/month/total, item mix, day of
+  week by hour, discounts and comps. Admin-only for people; an agent needs a
+  `grant_agent_tool` grant (AdminOnly is a rule about people, so a named agent
+  passes it and its grants clamp the run). Not covered: taxes by jurisdiction
+  (the sales view's `tax` column is the total), customer ZIPs, the draft-pour
+  tap-days pull, and the catalog `modify_tax_basis` flag the sales-tax script
+  joins to discounts (needs the Catalog API, not Reporting).
 - QuickBooks: read first, then gated writes. Or a runner-local connector so the
   credentials never reach Kit.
 - Runner-local, never-synced files for sensitive data.

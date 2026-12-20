@@ -70,12 +70,13 @@ func (a *App) SystemPrompt() string { return "" }
 
 func (a *App) ToolMetas() []services.ToolMeta { return squareTools }
 
-// RegisterAgentTools registers the read tools only for admins with a
-// configured Square integration — an unconfigured tenant gets no tools and
-// routes through the configure_integration flow instead.
+// RegisterAgentTools registers the read tools for admins and for named
+// agents. Both tools are AdminOnly with AgentByGrant: an agent reaches one
+// only when an admin has granted it. An unconfigured workspace gets a "not
+// connected" answer from the tool itself.
 func (a *App) RegisterAgentTools(ctx context.Context, registerer any, caller *services.Caller, isAdmin bool) {
 	r, ok := registerer.(*tools.Registry)
-	if !ok || !isAdmin || caller == nil {
+	if !ok || caller == nil || (!isAdmin && !caller.AgentUser) {
 		return
 	}
 	registerSquareAgentTools(r, a)

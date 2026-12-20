@@ -462,3 +462,37 @@ func TestDefaultGateCardPreview(t *testing.T) {
 		t.Errorf("title = %q, want %q", p.Title, want)
 	}
 }
+
+// AdminOnly is a rule about people. A named agent is never an admin but an
+// admin grants it tools one by one, so a granted AdminOnly tool must be
+// visible to it; a plain person, and a non-admin's scheduled job, still
+// don't see it.
+func TestIsDefVisible_AdminOnlyForAgents(t *testing.T) {
+	d := Def{Name: "sales", AdminOnly: true, AgentByGrant: true}
+	agent := &services.Caller{AgentUser: true}
+	if !IsDefVisible(d, agent) {
+		t.Error("a named agent should see an AdminOnly tool (its grants clamp the registry)")
+	}
+	for name, c := range map[string]*services.Caller{
+		"person":        {},
+		"person's job":  {Kind: services.CallerAgent},
+		"device":        {Kind: services.CallerDevice},
+		"widget":        {Kind: services.CallerWidget},
+		"nil caller":    nil,
+		"role holder":   {Roles: []string{"bartender"}},
+		"system caller": {Kind: services.CallerSystem},
+	} {
+		if IsDefVisible(d, c) {
+			t.Errorf("%s sees an AdminOnly tool", name)
+		}
+	}
+	// Role gating still applies to an agent.
+	// Without AgentByGrant an AdminOnly tool stays hidden from agents.
+	if IsDefVisible(Def{Name: "purge", AdminOnly: true}, agent) {
+		t.Error("an agent sees an AdminOnly tool that does not opt in")
+	}
+	gated := Def{Name: "x", AdminOnly: true, AgentByGrant: true, VisibleToRoles: []string{"bartender"}}
+	if IsDefVisible(gated, agent) {
+		t.Error("an agent without the role sees a role-gated tool")
+	}
+}

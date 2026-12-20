@@ -194,11 +194,16 @@ type HandlerFunc func(ec *ExecContext, input json.RawMessage) (string, error)
 // to the roles their author chose (e.g. a "lookup" tool visible only to
 // "bartender"). Static Kit tools leave it empty.
 type Def struct {
-	Name           string
-	Description    string
-	Schema         map[string]any
-	Handler        HandlerFunc
-	AdminOnly      bool
+	Name        string
+	Description string
+	Schema      map[string]any
+	Handler     HandlerFunc
+	AdminOnly   bool
+	// AgentByGrant: AdminOnly is a rule about people. A tool that sets this
+	// is also visible to a named agent (services.Caller.AgentUser), which is
+	// never an admin; the run is clamped to the agent's grants, so the agent
+	// reaches the tool only after an admin grants it with grant_agent_tool.
+	AgentByGrant   bool
 	VisibleToRoles []string
 	Terminal       bool // if true, calling this tool ends the agent loop
 
@@ -510,7 +515,8 @@ func IsDefVisible(d Def, caller *services.Caller) bool {
 	if caller != nil && caller.IsAdmin {
 		return true
 	}
-	if d.AdminOnly {
+	agentByGrant := d.AgentByGrant && caller != nil && caller.AgentUser
+	if d.AdminOnly && !agentByGrant {
 		return false
 	}
 	if len(d.VisibleToRoles) > 0 {

@@ -10,19 +10,48 @@ import (
 )
 
 // squareTools is the shared ToolMeta list for the agent + MCP surfaces.
-// v1 ships one read-only verification tool; the calendar sync consumes the
-// same ListPublishedShifts primitive directly rather than via a tool.
+// Both tools are read-only. The calendar sync consumes ListPublishedShifts
+// directly rather than via a tool.
 var squareTools = []services.ToolMeta{
 	{
-		Name:        "square_list_shifts",
-		Description: "List published Square scheduled shifts in a date range (read-only). Verifies the Square connection and shows who is scheduled when. Dates are YYYY-MM-DD in your timezone; defaults to the next 14 days.",
-		AdminOnly:   true,
-		Effect:      services.EffectRead,
+		Name:         "square_list_shifts",
+		Description:  "List published Square scheduled shifts in a date range (read-only). Verifies the Square connection and shows who is scheduled when. Dates are YYYY-MM-DD in your timezone; defaults to the next 14 days.",
+		AdminOnly:    true,
+		AgentByGrant: true,
+		Effect:       services.EffectRead,
 		Schema: services.Props(map[string]any{
 			"start":            services.Field("string", "Start date (YYYY-MM-DD), inclusive. Defaults to today."),
 			"end":              services.Field("string", "End date (YYYY-MM-DD), exclusive. Defaults to 14 days after start."),
 			services.SaveToArg: services.SaveToField(),
 		}),
+	},
+	{
+		Name: "square_sales_report",
+		Description: "Read Square sales figures for a date range (read-only; admins, or an agent an admin has granted it to). " +
+			"Reports: sales (per location and day: gross, discounts, comps, returns, net, tax, tips, gift cards, orders; " +
+			"the month-end and sales-tax numbers), item_mix (units, gross and net per category/item/variation; the brew plan), " +
+			"dow_hour (day of week by hour over the range), discounts (by discount name), comps (by reason and person). " +
+			"Dates are YYYY-MM-DD in your timezone, start inclusive and end exclusive, at most 400 days; give neither for last month. " +
+			"Small results come back as a table with totals; for the full rows use save_to. Money is in dollars.",
+		AdminOnly:    true,
+		AgentByGrant: true,
+		Effect:       services.EffectRead,
+		Schema: services.PropsReq(map[string]any{
+			"report": map[string]any{
+				"type":        "string",
+				"enum":        reportKinds,
+				"description": "Which report: sales, item_mix, dow_hour, discounts or comps.",
+			},
+			"start": services.Field("string", "Start date (YYYY-MM-DD), inclusive. Omit both dates for the last full month."),
+			"end":   services.Field("string", "End date (YYYY-MM-DD), exclusive."),
+			"granularity": map[string]any{
+				"type":        "string",
+				"enum":        []string{granDay, granMonth, granTotal},
+				"description": "For sales and item_mix only: one row per day, per month, or one total. Defaults to day for sales, month for item_mix.",
+			},
+			"location_id":      services.Field("string", "Optional Square location id (the location_id column of a sales report). Omit for every location."),
+			services.SaveToArg: services.SaveToField(),
+		}, "report"),
 	},
 }
 

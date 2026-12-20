@@ -28,6 +28,8 @@ func squareMCPHandler(name string, a *App) mcpserver.ToolHandlerFunc {
 	switch name {
 	case "square_list_shifts":
 		return mcpListShifts(a)
+	case "square_sales_report":
+		return mcpSalesReport(a)
 	default:
 		return nil
 	}
@@ -53,5 +55,24 @@ func mcpListShifts(a *App) mcpserver.ToolHandlerFunc {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
 		return mcp.NewToolResultText(formatShifts(shifts)), nil
+	})
+}
+
+func mcpSalesReport(a *App) mcpserver.ToolHandlerFunc {
+	return mcpauth.WithCaller(func(ctx context.Context, req mcp.CallToolRequest, caller *services.Caller) (*mcp.CallToolResult, error) {
+		if req.GetString(services.SaveToArg, "") != "" {
+			return mcp.NewToolResultError(services.ErrSaveToMCP.Error()), nil
+		}
+		rep, err := a.SalesReport(ctx, caller, reportInput{
+			Report:      req.GetString("report", ""),
+			Start:       req.GetString("start", ""),
+			End:         req.GetString("end", ""),
+			Granularity: req.GetString("granularity", ""),
+			LocationID:  req.GetString("location_id", ""),
+		})
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return mcp.NewToolResultText(rep.Text()), nil
 	})
 }

@@ -12,11 +12,12 @@ import (
 func registerSquareAgentTools(r *tools.Registry, a *App) {
 	for _, meta := range squareTools {
 		r.Register(tools.Def{
-			Name:        meta.Name,
-			Description: meta.Description,
-			Schema:      meta.Schema,
-			AdminOnly:   meta.AdminOnly,
-			Handler:     squareAgentHandler(meta.Name, a),
+			Name:         meta.Name,
+			Description:  meta.Description,
+			Schema:       meta.Schema,
+			AdminOnly:    meta.AdminOnly,
+			AgentByGrant: meta.AgentByGrant,
+			Handler:      squareAgentHandler(meta.Name, a),
 		})
 	}
 }
@@ -25,6 +26,8 @@ func squareAgentHandler(name string, a *App) tools.HandlerFunc {
 	switch name {
 	case "square_list_shifts":
 		return handleListShifts(a)
+	case "square_sales_report":
+		return handleSalesReport(a)
 	default:
 		return func(_ *tools.ExecContext, _ json.RawMessage) (string, error) {
 			return "", fmt.Errorf("unknown square tool: %s", name)
@@ -72,4 +75,29 @@ func saveShifts(ec *tools.ExecContext, path string, shifts []EnrichedShift) (str
 		return "", fmt.Errorf("encoding shifts: %w", err)
 	}
 	return tools.SaveResult(ec, path, data, services.SaveFormatJSON)
+}
+
+func handleSalesReport(a *App) tools.HandlerFunc {
+	return func(ec *tools.ExecContext, input json.RawMessage) (string, error) {
+		var inp reportInput
+		if err := json.Unmarshal(input, &inp); err != nil {
+			return "", fmt.Errorf("parsing input: %w", err)
+		}
+		rep, err := a.SalesReport(ec.Ctx, ec.Caller(), inp)
+		if err != nil {
+			return "Error: " + err.Error(), nil
+		}
+		if inp.SaveTo == "" {
+			return rep.Text(), nil
+		}
+		data, err := rep.CSV()
+		if err != nil {
+			return "", err
+		}
+		summary, err := tools.SaveResult(ec, inp.SaveTo, data, services.SaveFormatCSV)
+		if err != nil {
+			return "", err
+		}
+		return rep.Header() + "\n" + summary + "\n" + rep.Totals(), nil
+	}
 }

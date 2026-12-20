@@ -95,10 +95,16 @@ func ResolveTimezone(userTZ, tenantTZ string) string {
 // this is the surface used by builder-exposed tools so a script published for
 // bartenders doesn't leak into the manager tool catalog.
 type ToolMeta struct {
-	Name           string
-	Description    string
-	Schema         map[string]any // JSON Schema for input
-	AdminOnly      bool
+	Name        string
+	Description string
+	Schema      map[string]any // JSON Schema for input
+	AdminOnly   bool
+	// AgentByGrant relaxes AdminOnly for named agents: AdminOnly is a rule
+	// about people, and an agent is never an admin, so without this a
+	// granted AdminOnly tool would be invisible to the agent it was granted
+	// to. With it, a named agent sees and calls the tool only after an
+	// admin grants it (grant_agent_tool); people still need the admin role.
+	AgentByGrant   bool
 	VisibleToRoles []string
 	// Effect says where the tool's result lands; see ToolEffect. Empty
 	// means unclassified, and an unclassified tool can't be granted to a

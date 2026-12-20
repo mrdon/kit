@@ -55,9 +55,18 @@ type reportingTimeDimension struct {
 type reportingQuery struct {
 	Measures       []string                 `json:"measures,omitempty"`
 	Dimensions     []string                 `json:"dimensions,omitempty"`
+	Segments       []string                 `json:"segments,omitempty"`
+	Filters        []reportingFilter        `json:"filters,omitempty"`
 	TimeDimensions []reportingTimeDimension `json:"timeDimensions,omitempty"`
 	Limit          int                      `json:"limit,omitempty"`
 	Offset         int                      `json:"offset,omitempty"`
+}
+
+// reportingFilter narrows a query to rows whose member matches.
+type reportingFilter struct {
+	Member   string   `json:"member"`
+	Operator string   `json:"operator"`
+	Values   []string `json:"values"`
 }
 
 // reportingRow is one result row: member name -> value. Values arrive as
