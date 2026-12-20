@@ -145,7 +145,9 @@ Every 15 minutes, for each binding and each opted-in person:
   (`last_scanned_at`), once: when a person is first placed by any binding of
   this kind, the cursor starts where the old intake stopped; with no old row,
   or when another binding already placed them, it starts at the end of the
-  mailbox. Nothing is replayed and nothing after that point is skipped. The
+  mailbox. Nothing is replayed and nothing after that point is skipped. The same first placement copies the old row's
+  `extra_instructions`, if any, into a standing instruction for the binding's
+  agent about that person (once; never duplicated). The
   Tasks-settings page is now the person's opt-in list for these bindings
   (`set_trigger_optin` is the same switch). The Inbox Triage built-in remains
   as a ready-made agent (charter and tools) to bind.

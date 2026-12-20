@@ -111,27 +111,32 @@ func (a *TaskApp) triagePlace(ctx context.Context, k triageKey) (triageMailbox, 
 		return mb, err
 	}
 	since := time.Time{}
-	if mark, err := a.legacyWatermark(ctx, k); err != nil {
+	old, err := a.legacyIntake(ctx, k)
+	if err != nil {
 		return mb, err
-	} else if mark != nil {
-		since = *mark
+	}
+	if old.Watermark != nil {
+		since = *old.Watermark
+	}
+	if err := a.copyIntakeNotes(ctx, k, old.Notes); err != nil {
+		return mb, err
 	}
 	return a.triagePlaceAt(ctx, k, since)
 }
 
-// legacyWatermark is how far the retired built-in intake had read, for a
-// person none of whose bindings has been placed yet.
-func (a *TaskApp) legacyWatermark(ctx context.Context, k triageKey) (*time.Time, error) {
+// legacyIntake is what the retired built-in intake left for a person none
+// of whose bindings has been placed yet; the zero value otherwise.
+func (a *TaskApp) legacyIntake(ctx context.Context, k triageKey) (models.EmailIntakeLegacy, error) {
 	var placed bool
 	if err := a.svc.pool.QueryRow(ctx, `
 		SELECT EXISTS (SELECT 1 FROM app_task_triage_mailboxes WHERE tenant_id = $1 AND user_id = $2 AND placed)`,
 		k.TenantID, k.UserID).Scan(&placed); err != nil {
-		return nil, fmt.Errorf("checking whether the person was placed: %w", err)
+		return models.EmailIntakeLegacy{}, fmt.Errorf("checking whether the person was placed: %w", err)
 	}
 	if placed {
-		return nil, nil //nolint:nilnil // another binding already reads them: start at the end
+		return models.EmailIntakeLegacy{}, nil
 	}
-	return models.EmailIntakeWatermark(ctx, a.svc.pool, k.TenantID, k.UserID)
+	return models.GetEmailIntakeLegacy(ctx, a.svc.pool, k.TenantID, k.UserID)
 }
 
 // triagePlaceAt puts the mailbox's place just before the first message

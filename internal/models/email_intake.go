@@ -11,21 +11,28 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// EmailIntakeWatermark is how far the retired email intake had read a
-// person's mailbox (app_task_email_intake.last_scanned_at), or nil if they
-// never used it. The table stays in place and nothing writes it any more;
-// the email.new_mail trigger reads this once, to start where the old intake
-// stopped.
-func EmailIntakeWatermark(ctx context.Context, pool *pgxpool.Pool, tenantID, userID uuid.UUID) (*time.Time, error) {
-	var mark *time.Time
+// EmailIntakeLegacy is what the retired email intake left for a person:
+// how far it had read their mailbox (last_scanned_at) and the standing
+// note they gave it (extra_instructions). The table stays in place and
+// nothing writes it any more; the email.new_mail trigger reads it once,
+// when a person is first placed.
+type EmailIntakeLegacy struct {
+	Watermark *time.Time
+	Notes     string
+}
+
+// GetEmailIntakeLegacy reads the old row; the zero value if they never
+// used the old intake.
+func GetEmailIntakeLegacy(ctx context.Context, pool *pgxpool.Pool, tenantID, userID uuid.UUID) (EmailIntakeLegacy, error) {
+	var out EmailIntakeLegacy
 	err := pool.QueryRow(ctx, `
-		SELECT last_scanned_at FROM app_task_email_intake WHERE tenant_id = $1 AND user_id = $2`,
-		tenantID, userID).Scan(&mark)
+		SELECT last_scanned_at, extra_instructions FROM app_task_email_intake WHERE tenant_id = $1 AND user_id = $2`,
+		tenantID, userID).Scan(&out.Watermark, &out.Notes)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil //nolint:nilnil // never used the old intake
+		return EmailIntakeLegacy{}, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("reading the old email intake watermark: %w", err)
+		return EmailIntakeLegacy{}, fmt.Errorf("reading the old email intake row: %w", err)
 	}
-	return mark, nil
+	return out, nil
 }
