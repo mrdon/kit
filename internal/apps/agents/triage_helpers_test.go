@@ -60,13 +60,13 @@ func newMailWorldBare(t *testing.T) *mailWorld {
 	m := &mailWorld{world: w, api: w.withKeys(), imap: emailtest.NewServer(t)}
 	enc := instance.enc
 	email.Configure(enc)
-	task.Configure(nil, nil, enc, nil, instance.agent)
+	task.Configure(nil, nil, enc, nil)
 	old := rewakeAfter
 	rewakeAfter = 0 // a run is woken again the moment a poll asks, not half an hour on
 	t.Cleanup(func() {
 		rewakeAfter = old
 		email.Configure(nil)
-		task.Configure(nil, nil, nil, nil, nil)
+		task.Configure(nil, nil, nil, nil)
 	})
 	return m
 }

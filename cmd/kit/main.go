@@ -220,10 +220,9 @@ func main() {
 	}
 	cards.ConfigureChat(app.Agent, enc, transcriber)
 
-	// The task app needs the signer (console routes), the encryptor + agent
-	// (email-intake sweep), the JobService and LLM (resolution chips). Wired
-	// here, after the agent and signer exist.
-	task.Configure(llm, svc.Jobs, enc, sessionSigner, app.Agent)
+	// The task app needs the signer (console routes), the encryptor (mail
+	// triage), the JobService and LLM (resolution chips).
+	task.Configure(llm, svc.Jobs, enc, sessionSigner)
 
 	// Square shift sync needs the signer for its admin Manage page.
 	squareshifts.Configure(enc, sessionSigner)

@@ -310,15 +310,29 @@ func returnRunQuota(ctx context.Context, pool *pgxpool.Pool, k triageKey, batch 
 }
 
 // renumbered reports whether triage has seen this mailbox under more
-// than one UIDVALIDITY, after which a bare UID no longer names one
+// than one UIDVALIDITY (counted across bindings: task dedup keys are shared), after which a bare UID no longer names one
 // message.
 func renumbered(ctx context.Context, pool *pgxpool.Pool, k triageKey) (bool, error) {
 	var n int
 	err := pool.QueryRow(ctx, `
 		SELECT count(DISTINCT uid_validity) FROM app_task_triage_mail
-		WHERE tenant_id = $1 AND binding_id = $2 AND user_id = $3`, k.TenantID, k.BindingID, k.UserID).Scan(&n)
+		WHERE tenant_id = $1 AND user_id = $2`, k.TenantID, k.UserID).Scan(&n)
 	if err != nil {
 		return false, fmt.Errorf("checking the mailbox's numbering: %w", err)
 	}
 	return n > 1, nil
+}
+
+// dropPendingBatch clears a batch in flight without moving the cursor or
+// counting anything against its mail, whatever was shown of it.
+func dropPendingBatch(ctx context.Context, pool *pgxpool.Pool, k triageKey, batch uuid.UUID) error {
+	if _, err := pool.Exec(ctx, `
+		UPDATE app_task_triage_mailboxes SET
+			pending_uid = NULL, pending_date = NULL, pending_batch_id = NULL, pending_count = NULL,
+			pending_shown = false, updated_at = now()
+		WHERE tenant_id = $1 AND binding_id = $2 AND user_id = $3 AND pending_batch_id = $4`,
+		k.TenantID, k.BindingID, k.UserID, batch); err != nil {
+		return fmt.Errorf("dropping the batch: %w", err)
+	}
+	return nil
 }

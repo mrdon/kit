@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
@@ -119,9 +120,21 @@ func (a *TaskApp) triagePlace(ctx context.Context, k triageKey) (triageMailbox, 
 		since = *old.Watermark
 	}
 	if err := a.copyIntakeNotes(ctx, k, old.Notes); err != nil {
+		// Best effort: the note is a convenience, mail must not wait on it.
+		slog.Warn("email.new_mail: copying the old intake note", "binding_id", k.BindingID, "user_id", k.UserID, "error", err)
+	}
+	mb, err = a.triagePlaceAt(ctx, k, since)
+	if err != nil {
 		return mb, err
 	}
-	return a.triagePlaceAt(ctx, k, since)
+	if old.Found {
+		// Used once: a binding made later (or this one made again) starts at
+		// the end of the mailbox, not at a watermark frozen since this deploy.
+		if err := models.DisableEmailIntakeLegacy(ctx, a.svc.pool, k.TenantID, k.UserID); err != nil {
+			slog.Warn("email.new_mail: switching off the old intake row", "user_id", k.UserID, "error", err)
+		}
+	}
+	return mb, nil
 }
 
 // legacyIntake is what the retired built-in intake left for a person none
@@ -136,8 +149,22 @@ func (a *TaskApp) legacyIntake(ctx context.Context, k triageKey) (models.EmailIn
 	if placed {
 		return models.EmailIntakeLegacy{}, nil
 	}
-	return models.GetEmailIntakeLegacy(ctx, a.svc.pool, k.TenantID, k.UserID)
+	old, err := models.GetEmailIntakeLegacy(ctx, a.svc.pool, k.TenantID, k.UserID)
+	if err != nil || !old.Found {
+		return old, err
+	}
+	if !old.Enabled {
+		return models.EmailIntakeLegacy{Found: true}, nil // switched off: nothing of it to carry over
+	}
+	if old.Watermark != nil && time.Since(*old.Watermark) > legacyWatermarkMaxAge {
+		old.Watermark = nil // frozen long ago: start at the mailbox end rather than replay it
+	}
+	return old, nil
 }
+
+// legacyWatermarkMaxAge is how old the old intake's watermark may be and
+// still start a cursor.
+const legacyWatermarkMaxAge = 7 * 24 * time.Hour
 
 // triagePlaceAt puts the mailbox's place just before the first message
 // dated after since, or at its end when since is zero.

@@ -66,20 +66,6 @@ func LoadAccount(ctx context.Context, pool *pgxpool.Pool, enc *crypto.Encryptor,
 	return acct, nil
 }
 
-// SearchSince returns envelope-only summaries in the given folder received
-// on/after since, newest-first up to limit. It is the discovery primitive
-// for scheduled callers (e.g. the task app's email-intake sweep) that own a
-// watermark and want the candidate set without pulling bodies. Returns
-// ErrNotConfigured when the user has no email integration, so callers can
-// skip that user cleanly.
-func SearchSince(ctx context.Context, pool *pgxpool.Pool, enc *crypto.Encryptor, tenantID, userID uuid.UUID, folder string, since time.Time, limit int) ([]Summary, error) {
-	acct, err := LoadAccount(ctx, pool, enc, tenantID, userID)
-	if err != nil {
-		return nil, err
-	}
-	return imapSearch(ctx, acct, "", folder, since, false, limit)
-}
-
 // sentFolderNames are the common IMAP sent-folder names, tried in order. IMAP
 // has no standard name for the sent mailbox, so the well-known variants are
 // probed until one selects (Gmail exposes "[Gmail]/Sent Mail", most others

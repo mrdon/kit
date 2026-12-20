@@ -54,7 +54,7 @@ func TestMailTrigger_FirstPollStartsWhereTheOldIntakeStopped(t *testing.T) {
 	}
 	mark := ago(24 * time.Hour)
 	if _, err := m.pool.Exec(m.ctx, `
-		INSERT INTO app_task_email_intake (tenant_id, user_id, enabled, last_scanned_at) VALUES ($1, $2, false, $3)`,
+		INSERT INTO app_task_email_intake (tenant_id, user_id, enabled, last_scanned_at) VALUES ($1, $2, true, $3)`,
 		m.tenant.ID, m.maya.UserID, mark); err != nil {
 		t.Fatal(err)
 	}

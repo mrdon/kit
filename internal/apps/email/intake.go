@@ -1,8 +1,6 @@
 package email
 
 // Reading a mailbox by UID, for a caller that keeps its own place in it.
-// SearchSince works from dates and returns the newest N, so a mailbox that
-// took in more than N messages between two reads loses the older ones.
 // These work from the UID after the last one read and return the oldest
 // N, so nothing is skipped however many arrived.
 
@@ -137,8 +135,9 @@ func StartingUID(ctx context.Context, pool *pgxpool.Pool, enc *crypto.Encryptor,
 	if since.IsZero() {
 		return sel.UIDValidity, top, nil
 	}
-	// SINCE works in whole days, so the exact cut is made on the dates.
-	recent, err := c.UIDSearch(&imap.SearchCriteria{Since: since}, nil).Wait()
+	// SINCE works in whole days in the server's own timezone, so search two
+	// days early and make the exact cut on the envelope dates.
+	recent, err := c.UIDSearch(&imap.SearchCriteria{Since: since.AddDate(0, 0, -2)}, nil).Wait()
 	if err != nil {
 		return 0, 0, fmt.Errorf("imap search since: %w", err)
 	}

@@ -133,7 +133,7 @@ func buildSystemPrompt(ctx context.Context, pool *pgxpool.Pool, baseURL string, 
 	parts = append(parts, services.BuildStableKnowledgeContext(ctx, pool, caller, tenant))
 	if !caller.AgentUser && taskCtx == nil && canSaveMemory {
 		// Only a conversation with a person takes standing instructions.
-		// A scheduled job or the email intake reads text nobody vetted
+		// A scheduled job reads text nobody vetted
 		// and has nobody to ask, and a named agent's run prompt covers
 		// memory itself.
 		parts = append(parts, mustRender("system_standing_instructions.tmpl", nil))

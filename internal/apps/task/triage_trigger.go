@@ -236,14 +236,21 @@ func (a *TaskApp) carryOn(ctx context.Context, in agenthooks.PollInput, k triage
 }
 
 // heldByAnother reports whether the batch's open task is assigned to
-// someone other than the binding's agent (the binding was repointed).
+// a different agent than the binding's (the binding was repointed).
 func (a *TaskApp) heldByAnother(ctx context.Context, in agenthooks.PollInput, k triageKey, batch uuid.UUID) bool {
 	var assignee *uuid.UUID
 	err := a.svc.pool.QueryRow(ctx, `
 		SELECT assignee_user_id FROM app_tasks
 		WHERE tenant_id = $1 AND dedup_key = $2 AND status NOT IN ('done', 'cancelled')`,
 		k.TenantID, "trigger:"+k.BindingID.String()+":"+batchDedupKey(batch)).Scan(&assignee)
-	return err == nil && assignee != nil && *assignee != in.Binding.AgentUserID
+	if err != nil || assignee == nil || *assignee == in.Binding.AgentUserID {
+		return false
+	}
+	// Only another agent means a repoint: the person who took the task for
+	// herself has not moved the binding.
+	var isAgent bool
+	err = a.svc.pool.QueryRow(ctx, `SELECT is_agent FROM users WHERE tenant_id = $1 AND id = $2`, k.TenantID, *assignee).Scan(&isAgent)
+	return err == nil && isAgent
 }
 
 // cancelPendingTask cancels the open task of one batch, found by its key.
@@ -287,7 +294,7 @@ func (a *TaskApp) dropOptedOut(ctx context.Context, in agenthooks.PollInput) {
 		if err := a.cancelPendingTask(ctx, k, h.batch, "The person turned this off, so their mail was not read."); err != nil {
 			slog.Warn("email.new_mail: cancelling an opted-out batch's task", "error", err)
 		}
-		if _, err := settleTriagePending(ctx, a.svc.pool, k, h.batch, agenthooks.OutcomeCompleted, triageBatchSize, false); err != nil {
+		if err := dropPendingBatch(ctx, a.svc.pool, k, h.batch); err != nil {
 			slog.Warn("email.new_mail: clearing an opted-out batch", "error", err)
 		}
 	}
@@ -295,6 +302,9 @@ func (a *TaskApp) dropOptedOut(ctx context.Context, in agenthooks.PollInput) {
 
 // mailDeleted drops what was kept for a binding that was deleted.
 func (a *TaskApp) mailDeleted(ctx context.Context, b agenthooks.Binding) {
+	if err := a.cancelBindingTasks(ctx, b); err != nil {
+		slog.Warn("email.new_mail: cancelling a deleted binding's batch tasks", "error", err)
+	}
 	for _, table := range []string{"app_task_triage_mailboxes", "app_task_triage_mail"} {
 		if _, err := a.svc.pool.Exec(ctx, "DELETE FROM "+table+" WHERE tenant_id = $1 AND binding_id = $2", b.TenantID, b.ID); err != nil {
 			slog.Warn("email.new_mail: dropping a deleted binding's rows", "table", table, "error", err)
@@ -331,6 +341,27 @@ func (a *TaskApp) supersedeTasks(ctx context.Context, k triageKey) error {
 	}
 	for _, id := range ids {
 		if err := a.cancelBatchTask(ctx, k.TenantID, id, "This batch was not finished; its mail is read again in a new task."); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// cancelBindingTasks cancels every open batch task of a binding.
+func (a *TaskApp) cancelBindingTasks(ctx context.Context, b agenthooks.Binding) error {
+	rows, err := a.svc.pool.Query(ctx, `
+		SELECT id FROM app_tasks
+		WHERE tenant_id = $1 AND dedup_key LIKE $2 AND status NOT IN ('done', 'cancelled')`,
+		b.TenantID, "trigger:"+b.ID.String()+":mail:%")
+	if err != nil {
+		return fmt.Errorf("finding a binding's batch tasks: %w", err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		return fmt.Errorf("reading a binding's batch tasks: %w", err)
+	}
+	for _, id := range ids {
+		if err := a.cancelBatchTask(ctx, b.TenantID, id, "The binding was deleted."); err != nil {
 			return err
 		}
 	}

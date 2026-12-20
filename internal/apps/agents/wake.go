@@ -367,9 +367,10 @@ func (s *AgentService) insertRunJob(ctx context.Context, tx pgx.Tx, tenant *mode
 		return nil, err
 	}
 	reply := replyTargetFor(a, t)
-	if _, subject, err := task.ScopeOwner(ctx, tenant.ID, t.ScopeID); err == nil && subject != uuid.Nil {
-		// A personal task is about one person's private data: nothing is
-		// posted to the agent's channel and there is no reply tool.
+	if _, subject, err := task.ScopeOwner(ctx, tenant.ID, t.ScopeID); err != nil || subject != uuid.Nil {
+		// A personal task is about one person's private data (and when that
+		// cannot be told, assume it is): nothing is posted to the agent's
+		// channel and there is no reply tool.
 		reply = replyTarget{}
 	}
 	runCfg := runJobConfig{

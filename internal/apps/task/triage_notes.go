@@ -19,8 +19,7 @@ const intakeNotesName = "email-intake-notes"
 // copyIntakeNotes turns the note a person gave the retired email intake
 // into a standing instruction for the binding's agent about that person,
 // the same kind they could write themselves, once: it does nothing for an
-// empty note or when the person already has that instruction (by name or
-// by text). The write is attributed to the person; the log carries no text.
+// empty note or when the person already has that instruction (by text) or a memory of any kind already has the name. The write is attributed to the person; the log carries no text.
 func (a *TaskApp) copyIntakeNotes(ctx context.Context, k triageKey, notes string) error {
 	notes = strings.TrimSpace(notes)
 	if notes == "" {
@@ -35,8 +34,8 @@ func (a *TaskApp) copyIntakeNotes(ctx context.Context, k triageKey, notes string
 	var have bool
 	if err := a.svc.pool.QueryRow(ctx, `
 		SELECT EXISTS (SELECT 1 FROM memories
-		 WHERE tenant_id = $1 AND agent_user_id = $2 AND subject_user_id = $3 AND kind = $4
-		   AND (name = $5 OR content = $6))`,
+		 WHERE tenant_id = $1 AND agent_user_id = $2 AND subject_user_id = $3
+		   AND ((kind = $4 AND content = $6) OR name = $5))`,
 		k.TenantID, agentID, k.UserID, models.MemoryKindFeedback, intakeNotesName, notes).Scan(&have); err != nil {
 		return fmt.Errorf("checking for an existing instruction: %w", err)
 	}

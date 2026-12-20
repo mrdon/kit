@@ -13,6 +13,7 @@ import (
 
 	"github.com/mrdon/kit/internal/apps/agents/agenthooks"
 	"github.com/mrdon/kit/internal/apps/email"
+	"github.com/mrdon/kit/internal/services"
 )
 
 // mailPayload builds the batch a run starts from: the mail, fenced as
@@ -181,9 +182,24 @@ func (a *TaskApp) cancelBatchTask(ctx context.Context, tenantID, taskID uuid.UUI
 	if err != nil || isClosed(t.Status) {
 		return err
 	}
-	cancelled := "cancelled"
-	if err := updateTask(ctx, a.svc.pool, tenantID, taskID, TaskUpdates{Status: &cancelled}); err != nil {
+	// Through the normal update, so the closed hooks run and a run waiting
+	// on this task ends; a queued or running one sees it closed for itself.
+	c, err := a.cancelCaller(ctx, t)
+	if err != nil {
 		return err
 	}
+	cancelled := "cancelled"
+	if _, err := a.svc.Update(ctx, c, taskID, UpdateInput{Status: &cancelled}); err != nil {
+		return fmt.Errorf("cancelling a batch task: %w", err)
+	}
 	return appendEvent(ctx, a.svc.pool, tenantID, taskID, nil, "comment", "Cancelled by Kit: "+why, "", "")
+}
+
+// cancelCaller is who Kit cancels a batch's task as: the person it is about,
+// who may always change it.
+func (a *TaskApp) cancelCaller(ctx context.Context, t *Task) (*services.Caller, error) {
+	if t.OnBehalfOf == nil {
+		return nil, fmt.Errorf("batch task %s has no person", t.ID)
+	}
+	return a.svc.subjectCaller(ctx, t.TenantID, *t.OnBehalfOf)
 }

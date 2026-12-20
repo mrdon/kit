@@ -14,7 +14,7 @@ import (
 func (m *mailWorld) oldIntake(who *uuid.UUID, notes string) {
 	m.t.Helper()
 	if _, err := m.pool.Exec(m.ctx, `
-		INSERT INTO app_task_email_intake (tenant_id, user_id, enabled, extra_instructions) VALUES ($1, $2, false, $3)`,
+		INSERT INTO app_task_email_intake (tenant_id, user_id, enabled, extra_instructions) VALUES ($1, $2, true, $3)`,
 		m.tenant.ID, *who, notes); err != nil {
 		m.t.Fatal(err)
 	}
