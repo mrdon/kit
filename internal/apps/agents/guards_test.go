@@ -79,7 +79,7 @@ func TestGuard_UnpricedModelIsChargedAtTheHighestRate(t *testing.T) {
 
 	run := w.onlyRun()
 	dearest := 0.0
-	for _, family := range []string{"haiku", "sonnet", "opus"} {
+	for _, family := range []string{"haiku", "sonnet", "opus", "fable", "mythos"} {
 		if c, ok := anthropic.EstimateCost(family, usage); ok && c > dearest {
 			dearest = c
 		}

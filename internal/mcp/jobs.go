@@ -65,18 +65,20 @@ func jobMCPHandler(name string, _ *pgxpool.Pool, svc *services.Services, llm *an
 			if desc != "" {
 				update.Description = &desc
 			}
-			if raw, ok := req.GetArguments()["skill_name"]; ok {
-				if s, ok := raw.(string); ok {
-					update.SkillName = &s
-				}
+			if s, ok := req.GetArguments()["skill_name"].(string); ok {
+				update.SkillName = &s
 			}
-			if policy != nil {
-				update.Policy = policy
+			update.Policy = policy
+			if cron := req.GetString("cron_expr", ""); cron != "" {
+				update.CronExpr = &cron
 			}
-			if update.Description == nil && update.SkillName == nil && update.Policy == nil {
-				return mcp.NewToolResultError("Provide description, skill_name, policy, or delete=true."), nil
+			if update.Empty() {
+				return mcp.NewToolResultError(services.JobUpdateNothing), nil
 			}
 			err = svc.Jobs.Update(ctx, caller, jobID, update)
+			if msg, refused := services.JobScheduleRefusal(err); refused {
+				return mcp.NewToolResultError(msg), nil
+			}
 			if errors.Is(err, services.ErrNotFound) {
 				if update.SkillName != nil && *update.SkillName != "" {
 					return mcp.NewToolResultError(fmt.Sprintf("Job not found, or skill %q not found.", *update.SkillName)), nil

@@ -294,17 +294,17 @@ func TestRouting_ThreadReplyFromSomeoneKitDoesNotKnowOrAGuestIsDropped(t *testin
 	}
 }
 
-// A bot's post that mentions Kit, or an edit that re-delivers a mention,
-// is not someone asking Kit something.
-func TestRouting_MentionsFromBotsAndEditsAreIgnored(t *testing.T) {
+// An edit re-delivers its mention and is not someone asking again.
+// Another app's post that mentions Kit (a Workflow Builder step that says
+// "@Kit ...") is a request, as it was before agents existed. Kit's own
+// posts, an agent's persona included, are dropped before they get here,
+// by the Slack handler, which has the envelope that says who Kit is
+// (internal/slack/handler_test.go).
+func TestRouting_EditedMentionsAreIgnoredAndOtherAppsAreAnswered(t *testing.T) {
 	w := newWorld(t)
 	w.useFakeSlack()
 	app := w.slackApp()
-	for _, extra := range []map[string]string{
-		{"bot_id": "B0KIT"},
-		{"subtype": "bot_message"},
-		{"subtype": "message_changed"},
-	} {
+	mention := func(extra map[string]string) {
 		ev := map[string]string{
 			"type": "app_mention", "user": w.slackID(w.maya.UserID), "channel": "C0ANY",
 			"ts": "1700000900." + uuid.NewString()[:6], "text": "<@U0KIT> hello",
@@ -312,8 +312,19 @@ func TestRouting_MentionsFromBotsAndEditsAreIgnored(t *testing.T) {
 		maps.Copy(ev, extra)
 		app.HandleSlackEvent(w.tenant.SlackTeamID, slackEventJSON(t, ev), "app_mention")
 	}
+	mention(map[string]string{"subtype": "message_changed"})
+	mention(map[string]string{"subtype": "message_deleted"})
 	if n := len(w.llm.calls()); n != 0 {
-		t.Errorf("mentions from bots or edits ran Kit's loop %d time(s)", n)
+		t.Fatalf("an edited or deleted mention ran Kit's loop %d time(s)", n)
+	}
+	for i, extra := range []map[string]string{
+		{"bot_id": "B0FLOW"},
+		{"bot_id": "B0FLOW", "subtype": "bot_message"},
+	} {
+		mention(extra)
+		if n := len(w.llm.calls()); n != i+1 {
+			t.Errorf("after %d mention(s) from another app Kit's loop had run %d time(s)", i+1, n)
+		}
 	}
 }
 

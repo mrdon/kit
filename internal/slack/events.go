@@ -9,6 +9,44 @@ type OuterEvent struct {
 	Type      string          `json:"type"`
 	Challenge string          `json:"challenge"`
 	Event     json.RawMessage `json:"event"`
+	// APIAppID is the app the event was delivered to, and Authorizations
+	// the installs it was delivered for: together, who "Kit" is in this
+	// workspace, without a lookup.
+	APIAppID       string          `json:"api_app_id"`
+	Authorizations []Authorization `json:"authorizations"`
+}
+
+// Authorization is one install an event was delivered for.
+type Authorization struct {
+	UserID string `json:"user_id"`
+	IsBot  bool   `json:"is_bot"`
+}
+
+// SentByThisApp reports whether the inner event is a post by Kit itself:
+// its bot user wrote it, or the post carries Kit's own app id (which a
+// post under an agent's persona does, whatever name it shows). Such a
+// post can mention Kit, and answering it would be Kit talking to itself.
+// Another app's post is not Kit's own, and is treated like a person's.
+func (o *OuterEvent) SentByThisApp() bool {
+	var ev struct {
+		User       string `json:"user"`
+		AppID      string `json:"app_id"`
+		BotProfile struct {
+			AppID string `json:"app_id"`
+		} `json:"bot_profile"`
+	}
+	if err := json.Unmarshal(o.Event, &ev); err != nil {
+		return false
+	}
+	if o.APIAppID != "" && (ev.AppID == o.APIAppID || ev.BotProfile.AppID == o.APIAppID) {
+		return true
+	}
+	for _, a := range o.Authorizations {
+		if a.IsBot && a.UserID != "" && a.UserID == ev.User {
+			return true
+		}
+	}
+	return false
 }
 
 // InnerEvent is the common fields across all Slack event types.
@@ -79,35 +117,28 @@ func (m *MessageEvent) ThreadTimestamp() string {
 	return m.Timestamp
 }
 
-// mentionDeniedSubtypes are the app_mention subtypes that are never a
-// person asking Kit something: a bot's post, and the re-delivery of an
-// edited or deleted message. Every other subtype is let through: a
-// mention that carries an upload arrives as "file_share" and a reply
-// also sent to the channel as "thread_broadcast", and both are ordinary
-// requests.
+// mentionDeniedSubtypes are the app_mention subtypes that are never
+// someone asking Kit something: the re-delivery of an edited or deleted
+// message. Every other subtype is let through: a mention that carries an
+// upload arrives as "file_share", a reply also sent to the channel as
+// "thread_broadcast", and another app's post (a Workflow Builder step
+// that says "@Kit ...") as "bot_message"; all are ordinary requests.
 var mentionDeniedSubtypes = map[string]bool{
-	"bot_message":     true,
 	"message_changed": true,
 	"message_deleted": true,
 }
 
 // DropReason says why a mention should not be processed, or "" when it
-// should. A bot's post can mention Kit too (an agent persona's text,
-// another app), and an edit re-delivers the mention; neither is someone
-// asking Kit something.
+// should. Kit's own posts are dropped earlier, by the handler, which has
+// the envelope that says who Kit is (OuterEvent.SentByThisApp).
 func (a *AppMentionEvent) DropReason() string {
-	switch {
-	case a.BotID != "":
-		return "posted by a bot"
-	case a.User == "":
-		return "no user"
-	case mentionDeniedSubtypes[a.SubType]:
+	if mentionDeniedSubtypes[a.SubType] {
 		return "subtype " + a.SubType
 	}
 	return ""
 }
 
-// ShouldProcess reports whether a mention came from a person.
+// ShouldProcess reports whether a mention should be processed.
 func (a *AppMentionEvent) ShouldProcess() bool {
 	return a.DropReason() == ""
 }

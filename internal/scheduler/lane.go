@@ -216,7 +216,7 @@ func (l *laneRunner) heartbeat(ctx context.Context, job *models.Job, lost contex
 	done := make(chan struct{})
 	// Read once, here: the goroutine below outlives the caller's defer by
 	// a moment, and tests change these between jobs.
-	hb := beatClock{every: heartbeatInterval, lostAfter: claimLostAfter(), lastOK: time.Now()}
+	hb := beatClock{every: heartbeatInterval, lostAfter: claimLostAfter(), goneGrace: claimGoneGrace, lastOK: time.Now()}
 	go func() {
 		ticker := time.NewTicker(hb.every)
 		defer ticker.Stop()
@@ -227,8 +227,20 @@ func (l *laneRunner) heartbeat(ctx context.Context, job *models.Job, lost contex
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				if l.beat(ctx, job, &hb) {
+				switch l.beat(ctx, job, &hb) {
+				case beatHeld:
 					continue
+				case beatGone:
+					// A job that has just recorded its own completion
+					// no longer holds the row either. Give it a moment
+					// to return before calling that a lost claim.
+					select {
+					case <-done:
+						return
+					case <-time.After(hb.goneGrace):
+					}
+					slog.Error("job claim is gone; stopping the job", "job_id", job.ID, "job_type", job.JobType)
+				case beatFailing:
 				}
 				lost(ErrClaimLost)
 				return
@@ -242,29 +254,56 @@ func (l *laneRunner) heartbeat(ctx context.Context, job *models.Job, lost contex
 type beatClock struct {
 	every     time.Duration
 	lostAfter time.Duration
+	goneGrace time.Duration
 	lastOK    time.Time
 }
 
+// claimGoneGrace is how long a job whose row is no longer under its claim
+// is given to return on its own, which it does when the row was released
+// by the job's own completion write. A variable so tests can shorten it.
+var claimGoneGrace = time.Second
+
+// releaseTimeout bounds a job's post-run bookkeeping writes.
+const releaseTimeout = 30 * time.Second
+
+// releaseCtx returns the context a job's completion is recorded on. It
+// outlives the job's own context, which is cancelled when the claim looks
+// lost and at shutdown: a job that ran to the end must still be able to
+// say so, or the row is recovered and the job runs again. The claim-token
+// fence on every such write is what makes that safe when the claim really
+// is gone.
+func releaseCtx(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), releaseTimeout)
+}
+
+// beatResult is what one heartbeat showed.
+type beatResult int
+
+const (
+	beatHeld    beatResult = iota // the claim stands (or nothing can be concluded)
+	beatGone                      // the row is no longer running under this claim
+	beatFailing                   // heartbeats have failed for too long to trust it
+)
+
 // beat sends one heartbeat and reports whether the claim still stands.
-func (l *laneRunner) beat(ctx context.Context, job *models.Job, hb *beatClock) bool {
+func (l *laneRunner) beat(ctx context.Context, job *models.Job, hb *beatClock) beatResult {
 	bctx, cancel := context.WithTimeout(ctx, min(heartbeatTimeout, hb.every))
 	defer cancel()
 	held, err := models.HeartbeatJob(bctx, l.s.pool, job.TenantID, job.ID, job.ClaimToken)
 	switch {
 	case ctx.Err() != nil:
-		return true // shutting down; nothing to conclude
+		return beatHeld // shutting down; nothing to conclude
 	case err != nil:
 		if time.Since(hb.lastOK) < hb.lostAfter {
 			slog.Warn("job heartbeat failed", "job_id", job.ID, "error", err)
-			return true
+			return beatHeld
 		}
 		slog.Error("job heartbeat failing for too long; giving up the claim",
 			"job_id", job.ID, "since", time.Since(hb.lastOK).Round(time.Second), "error", err)
-		return false
+		return beatFailing
 	case !held:
-		slog.Error("job claim is gone; stopping the job", "job_id", job.ID, "job_type", job.JobType)
-		return false
+		return beatGone
 	}
 	hb.lastOK = time.Now()
-	return true
+	return beatHeld
 }

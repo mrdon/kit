@@ -24,14 +24,21 @@ func TestParseMentionEvent_FileShareAndBroadcastAreProcessed(t *testing.T) {
 	}
 }
 
-func TestParseMentionEvent_BotMentionIsDropped(t *testing.T) {
+// An edit re-delivers the mention and is dropped. Another app's post is
+// not: a Workflow Builder step that posts "@Kit ..." is a request, as it
+// was before the filter existed. Kit's own posts never get this far (the
+// Slack handler drops them; see slack/handler_test.go).
+func TestParseMentionEvent_EditsAreDroppedAndOtherAppsAreNot(t *testing.T) {
+	if _, ok := parseMentionEvent(json.RawMessage(
+		`{"type":"app_mention","subtype":"message_changed","user":"U1","text":"<@UKIT> hi","ts":"10.1","channel":"C1"}`)); ok {
+		t.Error("an edited mention was processed")
+	}
 	for _, raw := range []string{
 		`{"type":"app_mention","bot_id":"B1","user":"UBOT","text":"<@UKIT> hi","ts":"10.1","channel":"C1"}`,
-		`{"type":"app_mention","subtype":"bot_message","text":"<@UKIT> hi","ts":"10.1","channel":"C1"}`,
-		`{"type":"app_mention","subtype":"message_changed","user":"U1","text":"<@UKIT> hi","ts":"10.1","channel":"C1"}`,
+		`{"type":"app_mention","subtype":"bot_message","bot_id":"B1","text":"<@UKIT> hi","ts":"10.1","channel":"C1"}`,
 	} {
-		if _, ok := parseMentionEvent(json.RawMessage(raw)); ok {
-			t.Errorf("processed %s", raw)
+		if _, ok := parseMentionEvent(json.RawMessage(raw)); !ok {
+			t.Errorf("dropped another app's mention: %s", raw)
 		}
 	}
 }

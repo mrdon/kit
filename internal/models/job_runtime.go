@@ -362,14 +362,16 @@ func RequeueJobForResumeTx(ctx context.Context, tx pgx.Tx, tenantID, jobID, resu
 	return nil
 }
 
-// ClearTaskResumeSession clears resume_session_id after the scheduler has
-// consumed it. Called by the scheduler after successful claim so a
-// subsequent cron tick doesn't accidentally resume into the same session.
-func ClearTaskResumeSession(ctx context.Context, pool *pgxpool.Pool, tenantID, jobID uuid.UUID) error {
+// ClearTaskResumeSession consumes the resume marker a run read when it was
+// claimed, so a later cron tick doesn't resume into the same session. It
+// clears only that marker: a card answered since the claim has set a new
+// one (and requeue_pending), and clearing that would requeue the job with
+// no session to resume, a run from scratch.
+func ClearTaskResumeSession(ctx context.Context, pool *pgxpool.Pool, tenantID, jobID, consumed uuid.UUID) error {
 	_, err := pool.Exec(ctx, `
 		UPDATE jobs SET resume_session_id = NULL
-		WHERE tenant_id = $1 AND id = $2
-	`, tenantID, jobID)
+		WHERE tenant_id = $1 AND id = $2 AND resume_session_id = $3
+	`, tenantID, jobID, consumed)
 	if err != nil {
 		return fmt.Errorf("clearing job resume session: %w", err)
 	}

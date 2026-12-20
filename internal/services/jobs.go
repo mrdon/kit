@@ -27,43 +27,14 @@ var JobTools = []ToolMeta{
 	{Name: "list_jobs", Description: "List scheduled jobs visible to the current user.", Schema: props(map[string]any{
 		"include_system": field("boolean", "Admins only: also list Kit's own infrastructure jobs (calendar syncs, sweeps, profile sync). Defaults to false — these are plumbing and would otherwise bury the jobs people created."),
 	})},
-	{Name: "update_job", Description: "Update or delete a scheduled job. Provide description to change it, skill_name to change which skill runs (empty string to clear and fall back to the description prompt), policy to replace its capability manifest, or set delete=true to remove the job. See the `creating-jobs` skill for policy shape.", Schema: propsReq(map[string]any{
+	{Name: "update_job", Description: "Update or delete a scheduled job. Provide description to change it, skill_name to change which skill runs (empty string to clear and fall back to the description prompt), policy to replace its capability manifest, cron_expr to change when a recurring job runs (this also restarts a job that was stopped because its schedule could not be read), or set delete=true to remove the job. See the `creating-jobs` skill for policy shape.", Schema: propsReq(map[string]any{
 		"id":          field("string", "The job UUID"),
 		"description": field("string", "New job description (optional)"),
 		"skill_name":  field("string", "New skill slug to run, or empty string to clear (optional)"),
 		"policy":      policyField(),
+		"cron_expr":   field("string", "New cron expression for a recurring job, in the job's own timezone (optional)"),
 		"delete":      field("boolean", "Set to true to delete the job (optional)"),
 	}, "id")},
-}
-
-// policyField returns the JSON-schema fragment describing the optional
-// job policy object. Kept as a nested object schema so MCP clients and
-// the agent's tool catalogue see the field exists, but the full
-// design guidance (when to allow-list vs force-gate vs pin) lives in
-// the `creating-jobs` builtin skill to avoid bloating every agent
-// turn's system prompt.
-func policyField() map[string]any {
-	return map[string]any{
-		"type":        "object",
-		"description": "Optional capability manifest constraining the scheduled agent. See the `creating-jobs` skill for full design guidance, examples, and gotchas.",
-		"properties": map[string]any{
-			"allowed_tools": map[string]any{
-				"type":        "array",
-				"description": "If present, only these tool names plus agent-infrastructure (load_skill, etc.) may run. Omit for no restriction; [] for infrastructure-only.",
-				"items":       map[string]any{"type": "string"},
-			},
-			"force_gate": map[string]any{
-				"type":        "array",
-				"description": "Tool names that always route through an approval card at fire time, even if the agent omitted require_approval.",
-				"items":       map[string]any{"type": "string"},
-			},
-			"pinned_args": map[string]any{
-				"type":                 "object",
-				"description":          "Map of tool_name → {arg_key: fixed_value}. Pinned values override whatever the agent supplied before the gate check.",
-				"additionalProperties": map[string]any{"type": "object"},
-			},
-		},
-	}
 }
 
 // JobService handles job operations with authorization.
@@ -408,6 +379,8 @@ type UpdateInput struct {
 	// Scope, when non-nil, re-scopes the job: "user", "tenant" (admin
 	// only), or a role name. Resolved through the same guards as Create.
 	Scope *string
+	// CronExpr, when non-nil, reschedules a recurring job (jobs_update.go).
+	CronExpr *string
 }
 
 // Update updates a job's description, linked skill and/or policy. The
@@ -454,7 +427,7 @@ func (s *JobService) Update(ctx context.Context, c *Caller, jobID uuid.UUID, in 
 			return err
 		}
 	}
-	return nil
+	return s.reschedule(ctx, c, jobID, in.CronExpr)
 }
 
 // Delete deletes a job the caller is allowed to manage (canManage): admins

@@ -39,7 +39,13 @@ func newRegistryFixture(t *testing.T) *registryFixture {
 	if err != nil {
 		t.Fatalf("creating tenant: %v", err)
 	}
-	t.Cleanup(func() { _, _ = pool.Exec(ctx, "DELETE FROM tenants WHERE id = $1", tenant.ID) })
+	t.Cleanup(func() {
+		// Not swallowed: a tenant that cannot be deleted (a row the test
+		// left behind that does not cascade) leaks one per run.
+		if _, err := pool.Exec(ctx, "DELETE FROM tenants WHERE id = $1", tenant.ID); err != nil {
+			t.Errorf("deleting the fixture's tenant: %v", err)
+		}
+	})
 
 	if _, err := models.GetOrCreateUser(ctx, pool, tenant.ID, "U_"+uuid.NewString()[:8], "Registry Tester", ""); err != nil {
 		t.Fatalf("creating user: %v", err)
@@ -324,7 +330,13 @@ func TestRegistryCreator_NeverPicksAnAgent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("creating tenant: %v", err)
 	}
-	t.Cleanup(func() { _, _ = pool.Exec(ctx, "DELETE FROM tenants WHERE id = $1", tenant.ID) })
+	t.Cleanup(func() {
+		// Not swallowed: a tenant that cannot be deleted (a row the test
+		// left behind that does not cascade) leaks one per run.
+		if _, err := pool.Exec(ctx, "DELETE FROM tenants WHERE id = $1", tenant.ID); err != nil {
+			t.Errorf("deleting the fixture's tenant: %v", err)
+		}
+	})
 	s := &Scheduler{pool: pool}
 
 	// The agent is the tenant's first (and only) user.

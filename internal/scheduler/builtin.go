@@ -93,6 +93,8 @@ func (s *Scheduler) ExecuteBuiltinTask(ctx context.Context, job models.Job) {
 		s.notifyJobOutcome(ctx, job, lastErr)
 	}
 
+	ctx, cancel := releaseCtx(ctx)
+	defer cancel()
 	nextRun, err := models.NextCronRun(job.CronExpr, job.Timezone, time.Now())
 	if err != nil {
 		slog.Error("computing next run for registered job", "job_id", job.ID, "error", err)

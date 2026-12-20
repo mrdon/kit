@@ -72,7 +72,7 @@ func (s *Scheduler) executeAgentTask(ctx context.Context, job models.Job) {
 		} else if err != nil {
 			slog.Warn("loading resume session for job, falling back to fresh", "job_id", job.ID, "error", err)
 		}
-		if err := models.ClearTaskResumeSession(ctx, s.pool, tenant.ID, job.ID); err != nil {
+		if err := models.ClearTaskResumeSession(ctx, s.pool, tenant.ID, job.ID, *job.ResumeSessionID); err != nil {
 			slog.Warn("clearing resume_session_id", "job_id", job.ID, "error", err)
 		}
 	}
@@ -155,6 +155,8 @@ func (s *Scheduler) finishAgentJob(ctx context.Context, job models.Job, lastErro
 		rel models.JobRelease
 		err error
 	)
+	ctx, cancel := releaseCtx(ctx)
+	defer cancel()
 	if job.RunOnce {
 		rel, err = models.CompleteTask(ctx, s.pool, job.TenantID, job.ID, job.ClaimToken, lastError)
 	} else {

@@ -36,6 +36,10 @@ const cacheWriteMultiple = 1.25
 // modelRates is keyed by model id; a dated snapshot of an id
 // (claude-haiku-5-5-20261001) is priced as the id.
 var modelRates = map[string]rate{
+	"claude-fable-5-2":  {input: 8, output: 40, cacheRead: 0.025},
+	"claude-mythos-5-2": {input: 8, output: 40, cacheRead: 0.025},
+	"claude-fable-5-1":  {input: 10, output: 50, cacheRead: 0.025},
+	"claude-mythos-5-1": {input: 10, output: 50, cacheRead: 0.025},
 	"claude-opus-5-5":   {input: 4, output: 20, cacheRead: 0.05},
 	"claude-sonnet-5-5": {input: 2, output: 10, cacheRead: 0.05},
 	"claude-sonnet-5":   {input: 2, output: 10, cacheRead: 0.1},
@@ -45,10 +49,15 @@ var modelRates = map[string]rate{
 	},
 }
 
-// familyRates prices every other model of a family: the 4.x generations
-// and Opus 5 at their list price, and a generation this table has not
-// caught up with at the same, dearest, rate.
+// familyRates prices every other model of a family: the 4.x generations,
+// Opus 5, Fable 5 and Mythos 5 at their list price, and a generation this
+// table has not caught up with at the same, dearest, rate. (The retired
+// Opus 4 and 4.1 listed higher; Kit cannot call them.) Fable and Mythos
+// are the dearest rows here, so they are also what a model of no known
+// family is charged at by EstimateCostOrMax.
 var familyRates = map[string]rate{
+	"fable":  {input: 10, output: 50, cacheRead: 0.1},
+	"mythos": {input: 10, output: 50, cacheRead: 0.1},
 	"haiku":  {input: 1, output: 5, cacheRead: 0.1},
 	"sonnet": {input: 3, output: 15, cacheRead: 0.1},
 	"opus":   {input: 5, output: 25, cacheRead: 0.1},
@@ -62,7 +71,7 @@ func rateFor(model string) (rate, bool) {
 	if r, ok := modelRates[snapshotSuffix.ReplaceAllString(model, "")]; ok {
 		return r, true
 	}
-	for _, family := range []string{"haiku", "sonnet", "opus"} {
+	for _, family := range []string{"haiku", "sonnet", "opus", "fable", "mythos"} {
 		if strings.Contains(model, family) {
 			return familyRates[family], true
 		}

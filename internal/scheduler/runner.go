@@ -116,6 +116,8 @@ func (s *Scheduler) dispatchTask(ctx context.Context, job *models.Job) {
 // not wedged in 'running' until the stuck-row sweep finds it
 // (models.JobStaleAfter).
 func (s *Scheduler) returnClaimedTaskToActive(ctx context.Context, job models.Job) {
+	ctx, cancel := releaseCtx(ctx)
+	defer cancel()
 	if err := models.UnclaimJob(ctx, s.pool, job.TenantID, job.ID, job.ClaimToken); err != nil {
 		slog.Error("returning unclaimed job to active", "job_id", job.ID, "error", err)
 	}

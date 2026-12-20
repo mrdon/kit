@@ -224,7 +224,7 @@ func (a *AgentsApp) preflight(ctx context.Context, rc *runCtx) (stop bool, err e
 // openSession continues the session a run was parked in, or starts one.
 func (a *AgentsApp) openSession(ctx context.Context, rc *runCtx) error {
 	if rc.job.ResumeSessionID != nil {
-		if err := models.ClearTaskResumeSession(ctx, a.pool, rc.tenant.ID, rc.job.ID); err != nil {
+		if err := models.ClearTaskResumeSession(ctx, a.pool, rc.tenant.ID, rc.job.ID, *rc.job.ResumeSessionID); err != nil {
 			slog.Warn("clearing resume_session_id", "job_id", rc.job.ID, "error", err)
 		}
 	}

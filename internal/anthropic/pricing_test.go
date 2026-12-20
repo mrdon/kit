@@ -19,6 +19,13 @@ func TestEstimateCost_ListPricesByModel(t *testing.T) {
 		model                string
 		in, write, read, out float64
 	}{
+		{"claude-fable-5-2", 8, 10, 0.20, 40},
+		{"claude-mythos-5-2", 8, 10, 0.20, 40},
+		{"claude-fable-5-1", 10, 12.50, 0.25, 50},
+		{"claude-mythos-5-1", 10, 12.50, 0.25, 50},
+		{"claude-fable-5", 10, 12.50, 1, 50},
+		{"claude-mythos-5", 10, 12.50, 1, 50},
+		{"claude-fable-6", 10, 12.50, 1, 50},
 		{"claude-opus-5-5", 4, 5, 0.20, 20},
 		{"claude-opus-5", 5, 6.25, 0.50, 25},
 		{"claude-opus-4-8", 5, 6.25, 0.50, 25},
@@ -85,8 +92,19 @@ func TestEstimateCostOrMax(t *testing.T) {
 		}
 	}
 	got, ok := EstimateCostOrMax("claude-mystery-9", u)
-	if ok || got != dearest || got < 30 {
+	if ok || got != dearest {
 		t.Errorf("an unknown model: $%v known=%v, want $%v and not known", got, ok, dearest)
+	}
+	// Today that is Fable 5 and Mythos 5 at $10 in, $50 out. No listed
+	// model may cost more than the fallback, with or without caching.
+	if !near(got, 60) {
+		t.Errorf("an unknown model: $%v, want the Fable 5 list price $60", got)
+	}
+	for _, id := range []string{"claude-fable-5", "claude-fable-5-1", "claude-fable-5-2", "claude-mythos-5", "claude-opus-5", "claude-opus-5-5"} {
+		listed, _ := EstimateCost(id, millionEach)
+		if fallback, _ := EstimateCostOrMax("claude-mystery-9", millionEach); listed > fallback {
+			t.Errorf("%s costs $%v, more than the unknown-model fallback $%v", id, listed, fallback)
+		}
 	}
 	if free, _ := EstimateCost("claude-mystery-9", u); free != 0 {
 		t.Errorf("EstimateCost itself still reports an unknown model as unpriced, got $%v", free)
