@@ -226,7 +226,7 @@ when the run ends, so the agent never manages the sandbox's lifetime.
 | `/workspace/keep/role/<role>/` | Shared with the role's members, people and agents | Saved as new versions |
 | `/workspace/keep/role/member/` | The everyone role: read by all, written by people | Read-only to agents |
 | `/workspace/keep/tenant/` | Shared across the business; written by people | Read-only to agents |
-| `/workspace/scripts/` | Approved library scripts (section 5) | Read-only |
+| `/workspace/scripts/` | Approved library scripts (section 5) | Read-only by file mode (advisory); `run_script` runs Kit's pinned copy, never these |
 
 - **Next run sees an index, not contents:** each kept file's path, note, size and the
   run that last changed it goes into the prompt. The agent reads a file only when it
@@ -334,11 +334,12 @@ when the run ends, so the agent never manages the sandbox's lifetime.
   - `save_script` (creates a draft)
   - `run_script` (approved versions only; args validated against the schema)
   - `list_scripts`
-  - `approve_script` (`PolicyGate`; the card shows the diff, the schema and a sample
-    run)
+  - `approve_script` (`PolicyGate`; the card shows the diff, the complete source and
+    declaration, and a sample run, and is never cut)
 - **Scheduled scripts**: a job with `script_id` + args runs in the `function` lane: it
   starts a sandbox and runs the script with no LLM call. Output goes to a card, Slack, a
-  task or a memory. **Alert after N consecutive failures.**
+  task or a memory. **Alert after N consecutive failures.** Setting one up or changing
+  it files a card its owner confirms (as built: `docs/agent-sandbox-operations.md`).
 
 ## 6. Tables (all with `tenant_id`, additive)
 

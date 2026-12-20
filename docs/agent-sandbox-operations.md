@@ -299,7 +299,7 @@ as "unknown".
 A library script is a small Python program a team saves once and then runs
 many times: by a person (`run_script`, Slack or MCP), by an agent inside
 its run, or on a schedule with no model call. Tables: `scripts`,
-`script_versions`, `script_runs`, `script_jobs` (migration 164). Code:
+`script_versions`, `script_runs`, `script_jobs` (migrations 164, 165). Code:
 `internal/scripts/` (store, schema checking, diff, the executor, built-ins)
 and `internal/services/scripts*.go` (`ScriptService`, which holds every
 permission check); `internal/scripts/scriptjobs/` runs scheduled ones.
@@ -311,27 +311,58 @@ it, and every run re-checks that the version is the pinned one, was
 approved, and still hashes to that value (source, schemas, declared inputs
 and outputs, timeout). A mismatch runs nothing.
 
-**Approval** is `approve_script`, a gated tool on both surfaces. Calling it
-only files a decision card. Kit writes the card from the stored versions:
-the diff against the approved version, the schema, and the output of a
-sample run it makes there and then in a sandbox holding only the draft's
-own sample arguments and sample files. The card is bound to the draft (its
-id and a hash of its title and body are stored on the version), so a
-hand-made card, an edited or retitled card, a card pointed at other
-arguments, and a card for a draft that has since been replaced all approve
-nothing. No sample run (no runner online), no card.
+**Nothing hidden.** Source, name, description, schema strings and declared
+file names are refused at save if they hold a carriage return, any control
+character but newline and tab, or a Unicode format character (bidirectional
+overrides and isolates, zero-width characters, the byte order mark, line
+and paragraph separators); source must be valid UTF-8. Python ends a line
+at a bare carriage return and a card would show one line, so such text
+could run something a reviewer never saw. Built-ins are held to the same
+check when Kit starts.
 
-| | tenant script | role script | an agent's own script |
+**Approval** is `approve_script`, a gated tool on both surfaces. Calling it
+only files a decision card. Kit writes the card from the stored versions,
+in this order: who asked (and whether a Kit chat asked for them) and who
+wrote the draft; who can approve it; who will be able to run it; what it
+reads and writes and its time limit; the line-by-line change against the
+approved version; the complete declaration; the complete source; and the
+output of a sample run Kit makes there and then in a sandbox holding only
+the draft's own sample arguments and sample files.
+
+A card is never cut. If the whole of it would pass `scripts.MaxCardBytes`
+(400 KB) the tool answers with a refusal saying so and files nothing; the
+save-time limits (32 KB and 1,200 lines of source, a 48 KB declaration)
+keep any script that can be saved inside it. Only the sample output may be
+shortened, and it says so in its own words.
+
+The card is bound to the draft (its id and a hash of its title and body are
+stored on the version). When it is answered, Kit reads it back and refuses
+unless the hash still matches, the body carries no cut marker, and the card
+is what Kit would write again now from what is stored. So a hand-made card,
+an edited or retitled card, a card pointed at other arguments, a card for a
+draft that has since been replaced, and a card whose approved-version
+comparison has gone stale all approve nothing. The store's `Approve` reads
+the approval token itself and checks the card id in the transaction that
+approves. No sample run (no runner online), no card.
+
+"Everyone" below means the workspace scope and the role everyone holds
+(`member`): the two are treated alike.
+
+| | everyone script | role script | an agent's own script |
 |---|---|---|---|
 | See, run | everyone | role holders, admins | that agent, admins |
-| Save a draft | admins (people) | people in the role, admins; an agent holding the role, except `member` | that agent, admins |
-| Approve | admins | admins; a person in the role who did not write the draft | admins |
+| Save a draft | admins (people) | people in the role, admins; an agent holding the role | that agent, admins |
+| Ask for the approval card | admins | people in the role, admins | admins |
+| Approve | admins | admins; a person in the role who neither wrote the draft nor asked for the card, and only when a person wrote it | admins |
 | Retire | admins | people in the role, admins | admins |
-| Schedule | people who can run it | people who can run it | admins |
+| Schedule (confirm the card) | the person who will own the job, if they can run it | the same | admins |
 
-An agent never approves, retires or schedules, and `approve_script` cannot
-be granted to one. An admin may approve their own draft (a business with one
-admin would otherwise have no way to approve anything); a non-admin may not.
+An agent never approves, retires, asks for a card or schedules, and
+`approve_script` cannot be granted to one. A draft an agent wrote is
+approved by an admin only: otherwise the one member who asked would be the
+only person in the chain. An admin may approve their own draft (a business
+with one admin would otherwise have no way to approve anything); a
+non-admin may not, and may not approve a card they asked for either.
 Built-in scripts (`internal/scripts/builtins/`, compiled in; `csv-summary`
 is the one shipped) are always approved, readable by everyone, and cannot
 be edited.
@@ -350,31 +381,67 @@ exist today.
 
 Outside an agent run Kit opens a sandbox session of its own and closes it
 when the script ends. Inside an agent run the script uses that run's
-sandbox, and the approved scripts the agent can see are also on disk,
-read-only, under `/workspace/scripts/` (`builtin/`, `tenant/`,
-`role/<role>/`, `agent/`), with a short list of names and one-line
-descriptions in its prompt.
+sandbox, and the approved scripts the agent can see are also on disk under
+`/workspace/scripts/` (`builtin/`, `tenant/`, `role/<role>/`, `agent/`),
+with a short list of names and one-line descriptions in its prompt. Those
+copies are for reading. They are made read-only with file modes, which is
+advisory: the folder belongs to the run and it could change the modes back.
+Nothing depends on it, because `run_script` never executes them. It writes
+its own copy of the pinned approved bytes from the database for every run.
 
 With no runner online, or none free, the run fails with that error and is
 recorded as failed. Nothing runs on Kit's own machine.
 
 **Scheduled scripts** are `jobs` rows of type `script` in the `function`
 lane, created with `create_job` (`script` or `script_id`, `script_args`,
-`output`). The job runs as its owner: inputs are read and output is
-delivered with the owner's permissions, and only the owner can change its
-arguments or destination. Output goes to one of a decision card, a Slack
-channel, a task or a memory, always fenced and marked as script output.
+`output`). A scheduled script runs with nobody watching, so setting one up,
+and changing its arguments or destination with `update_job`, is gated on
+both surfaces (`tools.GateHooks.GateWhen`; ordinary jobs are not affected).
+The call files a card for the one person who would own the job, saying who
+asked, the script and its approved version, the arguments, the schedule and
+exactly where output goes. Only that person confirming it does anything,
+and Kit writes the card again from the arguments it is about to act on and
+refuses one that differs. `ScriptService.Schedule` and `Reschedule` refuse
+a context without the approval token. Renaming or deleting a script job is
+not gated; a rename never changes the title its output carries, which is
+fixed when the job is set up.
+
+The job runs as its owner: inputs are read and output is delivered with the
+owner's permissions, and only the owner can change its arguments or
+destination. Output goes to one of a decision card, Slack, a task or a
+memory, always fenced and marked as script output. Where it may go is
+checked when the job is set up, when it is changed, before each run and
+again at delivery (`ScriptService.CheckOutput`):
+
+- Slack: a DM to the owner (the default), or a channel set up in Kit
+  (`configure_slack_channel`) for the owner, a role they hold, or everyone.
+  Kit has no Slack membership lookup, so this stands in for "a channel the
+  owner is in". An admin's job may use any channel set up in Kit.
+- Card, task: for the owner, or a role the owner holds.
+- Memory: the owner's own or a role they hold. A workspace-wide memory is
+  read into everyone's context, so only an admin's job writes one.
+
 After 3 failures in a row the owner gets one Slack DM; nothing more is sent
 until a run succeeds, which sends one "working again". Retiring a script
 pauses its jobs.
 
-**Limits** (`internal/scripts/model.go`): source 32 KB; arguments 64 KB; an
-input file 10 MB, 10 inputs; stdout, stderr and each output file cut at
-64 KB; 2 minutes a run by default, 10 at most (`timeout_seconds`), 1 minute
-for a sample run; 4 script runs in flight per tenant (a fifth is refused,
-not queued); 500 scripts per tenant. `script_runs` rows are pruned after
-90 days by the `sandbox.prune` task. A run made by an agent working for one
-person keeps no arguments or output in `script_runs`.
+A workspace runs at most 2 scheduled scripts at once
+(`scripts.MaxScheduledRuns`), so slow scripts in one or two workspaces
+cannot hold the whole function lane. A job that finds the slots taken, or
+the workspace at its overall cap, is put back to run 30 seconds later. That
+is not a run and not a failure: it leaves `last_error` and the failure
+count alone and never alerts.
+
+**Limits** (`internal/scripts/model.go`): source 32 KB and 1,200 lines; a
+declaration 48 KB; arguments 64 KB; an input file 10 MB, 10 inputs; stdout,
+stderr and each output file cut at 64 KB; 2 minutes a run by default, 10 at
+most (`timeout_seconds`), 1 minute for a sample run; 4 script runs in
+flight per tenant, of which at most 2 scheduled (a person's run past the
+cap is refused, not queued); 500 scripts per tenant. `script_runs` rows are
+pruned after 90 days by the `sandbox.prune` task. A run made by an agent
+working for one person keeps no arguments or output in `script_runs`, and
+if it fails the row says only `failed: details withheld (run about one
+person)`.
 
 ## Local development
 
