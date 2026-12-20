@@ -172,7 +172,7 @@ func ScenarioKeptFiles(t *testing.T, f SandboxFactory) {
 	}
 	_, events := w.taskNow(first.ID)
 	notes := strings.Join(commentsBy(events, a.UserID), "\n")
-	for _, want := range []string{"keep/agent/link was not kept", "symbolic link", "keep/agent/big.bin was not kept", "cap for one file"} {
+	for _, want := range []string{`"keep/agent/link" was not kept`, "symbolic link", `"keep/agent/big.bin" was not kept`, "cap for one file"} {
 		if !strings.Contains(notes, want) {
 			t.Errorf("the task should say what was not kept (%q); comments:\n%s", want, notes)
 		}
@@ -215,7 +215,7 @@ func ScenarioKeptFiles(t *testing.T, f SandboxFactory) {
 // ScenarioLazyAndClosedOnEveryExit: a run that never calls a workspace
 // tool opens no sandbox; one that does opens exactly one, and it is
 // closed, with its kept files saved, however the run ends: without
-// finish_task_run, and cut off by Kit shutting down.
+// finish_task_run, and with its context cancelled under it.
 func ScenarioLazyAndClosedOnEveryExit(t *testing.T, f SandboxFactory) {
 	w := newWorld(t)
 	sut := w.start(f)
@@ -254,14 +254,17 @@ func ScenarioLazyAndClosedOnEveryExit(t *testing.T, f SandboxFactory) {
 		t.Errorf("note = %q, want the default %q", early.Note, createdByNote(runs[1].ID))
 	}
 
-	// Cut off by a shutdown.
+	// Cut off: the run's context is cancelled under it, which is what a
+	// shutdown does to a run. The files are saved because this process
+	// lives on to save them; a real deploy that kills the process is
+	// phase R3's to survive, and nothing here claims it.
 	w.assign("Interrupted", a.UserID)
 	ctx, cancel := context.WithCancel(w.ctx)
 	defer cancel()
 	before := len(w.llm.calls())
 	w.llm.onCall = func(n int) {
 		if n == before+2 {
-			cancel() // "Kit is shutting down", after the write landed
+			cancel() // after the write landed
 		}
 	}
 	w.llm.script(callTool(toolWriteFile, map[string]any{"path": "keep/agent/cut.txt", "content": "saved anyway"}))
@@ -272,7 +275,7 @@ func ScenarioLazyAndClosedOnEveryExit(t *testing.T, f SandboxFactory) {
 		t.Fatalf("interrupted run = %s / %q", runs[2].Status, runs[2].Error)
 	}
 	if sut.Opened() != 2 || sut.Live() != 0 {
-		t.Errorf("after a shutdown: %d opened, %d live; want 2 and 0", sut.Opened(), sut.Live())
+		t.Errorf("after a cancelled run: %d opened, %d live; want 2 and 0", sut.Opened(), sut.Live())
 	}
 	if w.kept()["agent:cut.txt"] != "saved anyway" {
 		t.Errorf("an interrupted run's kept file must still be saved; got %v", keys(w.kept()))

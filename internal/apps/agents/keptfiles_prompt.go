@@ -4,6 +4,8 @@ import (
 	"context"
 	"log/slog"
 	"slices"
+	"strings"
+	"unicode"
 
 	"github.com/mrdon/kit/internal/services"
 )
@@ -11,7 +13,7 @@ import (
 // fileNotesSchema is finish_task_run's files argument.
 var fileNotesSchema = map[string]any{
 	"type":        "array",
-	"description": "A one-line note for each file you kept or changed under keep/, so the next run knows what it is for.",
+	"description": "A one-line note (at most 200 characters) for each file this run kept or changed under keep/, so the next run knows what it is for. Notes for files this run did not save are ignored.",
 	"items": map[string]any{
 		"type": "object",
 		"properties": map[string]any{
@@ -33,9 +35,27 @@ type filesPromptData struct {
 	// run with a subject user.
 	SubjectDir  string
 	SubjectName string
-	RoleDirs    []string
+	// RoleDirs are the role folders the agent may write;
+	// ReadOnlyRoleDirs those it may only read (the everyone role).
+	RoleDirs         []string
+	ReadOnlyRoleDirs []string
 	// Index lists the kept files the run can see, one per line.
 	Index string
+}
+
+// safeName makes a display name fit to sit in a sentence of the system
+// prompt: one line, no markup, not long.
+func safeName(name string) string {
+	name = strings.Map(func(r rune) rune {
+		if r == '`' || r == '<' || r == '>' || r == '#' || unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, name)
+	if r := []rune(name); len(r) > 80 {
+		name = string(r[:80])
+	}
+	return strings.TrimSpace(name)
 }
 
 // filesPrompt builds the kept-files part of a run's system prompt: the
@@ -59,7 +79,14 @@ func (s *AgentService) filesPrompt(ctx context.Context, run *Run) filesPromptDat
 		return filesPromptData{}
 	}
 	d.Show = true
-	d.SubjectDir, d.SubjectName, d.RoleDirs = l.subjectDir, l.subjectName, l.roleDirs()
+	d.SubjectDir, d.SubjectName = l.subjectDir, safeName(l.subjectName)
+	for _, dir := range l.roleDirs() {
+		if l.readOnlyRoles[dir] {
+			d.ReadOnlyRoleDirs = append(d.ReadOnlyRoleDirs, dir)
+		} else {
+			d.RoleDirs = append(d.RoleDirs, dir)
+		}
+	}
 	if d.Index, err = s.work.keptFilesIndex(ctx, actor, l); err != nil {
 		slog.Error("run prompt: kept-file index", "run_id", run.ID, "error", err)
 	}

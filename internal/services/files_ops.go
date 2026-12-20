@@ -139,45 +139,68 @@ func notFound(err error) error {
 // List returns the live files the actor can read: all of them, or with a
 // scope in ref, that scope's.
 func (s *FileService) List(ctx context.Context, a FileActor, ref FileRef) ([]KeptFile, error) {
+	files, _, err := s.ListPage(ctx, a, ref, 0, 0)
+	return files, err
+}
+
+// ListPage is List from offset on, at most limit files (zero: all of
+// them). more says whether there are files past the page.
+func (s *FileService) ListPage(ctx context.Context, a FileActor, ref FileRef, offset, limit int) (page []KeptFile, more bool, err error) {
 	if !usable(a) {
-		return nil, ErrForbidden
+		return nil, false, ErrForbidden
 	}
 	var scopes []filestore.Scope
 	if strings.TrimSpace(ref.Scope) == "" {
-		var err error
 		if scopes, err = s.VisibleScopes(ctx, a); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	} else {
 		sc, err := s.resolveScope(ctx, a, ref)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if read, _ := access(a, sc); !read {
-			return nil, ErrForbidden
+			return nil, false, ErrForbidden
 		}
 		scopes = []filestore.Scope{sc}
 	}
-	files, err := s.store.List(ctx, a.Caller.TenantID, scopes)
+	fetch := limit
+	if limit > 0 {
+		fetch = limit + 1 // one more, to know whether there is a next page
+	}
+	files, err := s.store.ListPage(ctx, a.Caller.TenantID, scopes, offset, fetch)
 	if err != nil {
-		return nil, err
+		return nil, false, err
+	}
+	if limit > 0 && len(files) > limit {
+		files, more = files[:limit], true
 	}
 	names := s.newNamer(a.Caller.TenantID)
 	out := make([]KeptFile, 0, len(files))
 	for _, f := range files {
 		out = append(out, KeptFile{File: f, ScopeLabel: names.scope(ctx, f.Scope)})
 	}
-	return out, nil
+	return out, more, nil
 }
 
-// Get returns a file and the bytes of its current version, or of the
-// version named.
-func (s *FileService) Get(ctx context.Context, a FileActor, ref FileRef, versionID string) (*KeptFile, []byte, error) {
+// FileChunk is part of one version of a file.
+type FileChunk struct {
+	Data   []byte
+	Offset int64
+	// Size and SHA256 are the whole version's.
+	Size   int64
+	SHA256 string
+}
+
+// GetRange returns a file and at most limit bytes of its current
+// version, or of the version named, from offset on. The rest of the file
+// is never loaded.
+func (s *FileService) GetRange(ctx context.Context, a FileActor, ref FileRef, versionID string, offset, limit int64) (*KeptFile, *FileChunk, error) {
 	f, err := s.find(ctx, a, ref, false)
 	if err != nil {
 		return nil, nil, err
 	}
-	sum := f.SHA256
+	chunk := &FileChunk{Offset: max(offset, 0), Size: f.Size, SHA256: f.SHA256}
 	if v := strings.TrimSpace(versionID); v != "" {
 		id, err := uuid.Parse(v)
 		if err != nil {
@@ -187,16 +210,15 @@ func (s *FileService) Get(ctx context.Context, a FileActor, ref FileRef, version
 		if err != nil {
 			return nil, nil, notFound(err)
 		}
-		sum = ver.SHA256
+		chunk.Size, chunk.SHA256 = ver.Size, ver.SHA256
 	}
-	if sum == "" {
+	if chunk.SHA256 == "" {
 		return nil, nil, ErrNotFound
 	}
-	data, err := s.store.Read(ctx, f.TenantID, sum)
-	if err != nil {
+	if chunk.Data, err = s.store.ReadRange(ctx, f.TenantID, chunk.SHA256, chunk.Offset, limit); err != nil {
 		return nil, nil, notFound(err)
 	}
-	return &KeptFile{File: *f, ScopeLabel: s.newNamer(f.TenantID).scope(ctx, f.Scope)}, data, nil
+	return &KeptFile{File: *f, ScopeLabel: s.newNamer(f.TenantID).scope(ctx, f.Scope)}, chunk, nil
 }
 
 // ReadCurrent returns the bytes of a listed file's current version, after
@@ -219,39 +241,59 @@ func (s *FileService) Put(ctx context.Context, a FileActor, ref FileRef, data []
 	if err != nil {
 		return nil, err
 	}
-	path, err := s.checkWrite(ctx, a, sc, ref.Path, data)
+	path, err := s.checkWrite(ctx, a, sc, ref.Path, data, note)
 	if err != nil {
 		return nil, err
 	}
-	return s.store.Write(ctx, filestore.WriteInput{
+	res, err := s.store.Write(ctx, filestore.WriteInput{
 		TenantID: a.Caller.TenantID, Scope: sc, Path: path, Data: data, Note: note,
 		RunID: a.RunID, CreatedBy: &a.Caller.UserID,
 	})
+	return res, pathErr(err)
+}
+
+// pathErr marks a store error about the path as a refusal.
+func pathErr(err error) error {
+	if errors.Is(err, filestore.ErrPathClash) {
+		return fmt.Errorf("%w: %w", ErrFilePath, err)
+	}
+	return err
 }
 
 // SaveFromRun is Put for an agent run's sync-back: the scope is already
 // resolved, and the save is checked against the version the run started
-// from. If the file moved meanwhile, the bytes are kept beside it as
-// <path><conflictSuffix>; see filestore.WriteInput.
+// from. If the file moved or was deleted meanwhile, the bytes are kept
+// beside it; see filestore.WriteInput.
 func (s *FileService) SaveFromRun(ctx context.Context, a FileActor, sc filestore.Scope, path string, data []byte, base *uuid.UUID, conflictSuffix string) (*filestore.WriteResult, error) {
 	if !usable(a) || a.RunID == nil {
 		return nil, ErrForbidden
 	}
-	clean, err := s.checkWrite(ctx, a, sc, path, data)
+	clean, err := s.checkWrite(ctx, a, sc, path, data, nil)
 	if err != nil {
 		return nil, err
 	}
-	return s.store.Write(ctx, filestore.WriteInput{
+	res, err := s.store.Write(ctx, filestore.WriteInput{
 		TenantID: a.Caller.TenantID, Scope: sc, Path: clean, Data: data,
 		RunID: a.RunID, CreatedBy: &a.Caller.UserID,
 		CheckBase: true, BaseVersionID: base, ConflictSuffix: conflictSuffix,
 	})
+	return res, pathErr(err)
 }
 
-// SetNote replaces the note on a file the actor may write.
-func (s *FileService) SetNote(ctx context.Context, a FileActor, sc filestore.Scope, path, note string) error {
-	if _, write := access(a, sc); !write {
+// ErrNotThisRuns is returned by SetRunNote for a file the run did not
+// save.
+var ErrNotThisRuns = errors.New("this run did not save that file")
+
+// SetRunNote sets the note on a file an agent run saved a version of. A
+// run describes its own work: it cannot put words on a file it only
+// read, where the next agent to see that file would take them for the
+// author's.
+func (s *FileService) SetRunNote(ctx context.Context, a FileActor, sc filestore.Scope, path, note string) error {
+	if !usable(a) || a.RunID == nil {
 		return ErrForbidden
+	}
+	if _, write, err := s.canWrite(ctx, a, sc); err != nil || !write {
+		return errors.Join(ErrForbidden, err)
 	}
 	clean, err := filestore.CleanPath(path)
 	if err != nil {
@@ -261,7 +303,13 @@ func (s *FileService) SetNote(ctx context.Context, a FileActor, sc filestore.Sco
 	if err != nil {
 		return notFound(err)
 	}
-	return notFound(s.store.SetNote(ctx, f.TenantID, f.ID, strings.TrimSpace(note)))
+	if ok, err := s.store.RunSavedFile(ctx, f.TenantID, f.ID, *a.RunID); err != nil || !ok {
+		return errors.Join(ErrNotThisRuns, err)
+	}
+	if what := secretInText(note); what != "" {
+		return fmt.Errorf("%w (%s)", ErrFileSecret, what)
+	}
+	return notFound(s.store.SetNote(ctx, f.TenantID, f.ID, note, &a.Caller.UserID))
 }
 
 // NoteNewFiles gives note to the files the actor's run created and left
@@ -270,7 +318,7 @@ func (s *FileService) NoteNewFiles(ctx context.Context, a FileActor, note string
 	if !usable(a) || a.RunID == nil {
 		return nil, ErrForbidden
 	}
-	return s.store.NoteNewFiles(ctx, a.Caller.TenantID, *a.RunID, note)
+	return s.store.NoteNewFiles(ctx, a.Caller.TenantID, *a.RunID, note, &a.Caller.UserID)
 }
 
 // History returns a file (deleted or not) and its versions, newest first.
@@ -293,7 +341,9 @@ func (s *FileService) Delete(ctx context.Context, a FileActor, ref FileRef) (*Ke
 	if err != nil {
 		return nil, err
 	}
-	if _, write := access(a, f.Scope); !write {
+	if _, write, err := s.canWrite(ctx, a, f.Scope); err != nil {
+		return nil, err
+	} else if !write {
 		return nil, fmt.Errorf("%s files are %w for you", f.Scope.Kind, ErrFileReadOnly)
 	}
 	if err := s.store.Delete(ctx, f.TenantID, f.ID, &a.Caller.UserID); err != nil {

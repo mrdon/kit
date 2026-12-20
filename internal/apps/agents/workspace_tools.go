@@ -9,7 +9,6 @@ package agents
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -122,44 +121,6 @@ func registerWorkspaceTools(r *tools.Registry, caller *services.Caller, svc *Age
 	}
 }
 
-func workspaceHandler(name string, svc *AgentService) tools.HandlerFunc {
-	return func(ec *tools.ExecContext, input json.RawMessage) (string, error) {
-		args := toolArgs{}
-		if len(input) > 0 {
-			if err := json.Unmarshal(input, &args); err != nil {
-				return "", fmt.Errorf("parsing input: %w", err)
-			}
-		}
-		w, err := svc.workspaceFor(ec)
-		if err != nil {
-			return "", err
-		}
-		w.mu.Lock()
-		defer w.mu.Unlock()
-		sess, err := svc.work.session(ec.Ctx, w)
-		if errors.Is(err, ErrNoRunner) {
-			svc.blockNoRunner(ec.Ctx, w)
-			return "", errors.New(ErrNoRunner.Error() + ": this task has been blocked until one is back. Nothing was run")
-		}
-		if err != nil {
-			return "", err
-		}
-		out, err := callWorkspaceTool(ec.Ctx, w, sess, name, args)
-		if errors.Is(err, ErrSandboxLost) {
-			svc.work.lose(ec.Ctx, w)
-			return "", errors.New("the sandbox was lost (its runner disconnected). Files in tmp/ and unsaved changes under keep/ are gone. " +
-				"Your next call opens a fresh sandbox with your kept files as they were last saved")
-		}
-		if err != nil {
-			return "", err
-		}
-		if w.notice != "" {
-			out, w.notice = out+"\n\n"+w.notice, ""
-		}
-		return out, nil
-	}
-}
-
 // workspaceFor finds the live workspace of the run a tool call belongs to.
 func (s *AgentService) workspaceFor(ec *tools.ExecContext) (*workspace, error) {
 	notInRun := errors.New("the workspace tools only work inside an agent's run")
@@ -183,7 +144,7 @@ func (s *AgentService) workspaceFor(ec *tools.ExecContext) (*workspace, error) {
 func callWorkspaceTool(ctx context.Context, w *workspace, sess SandboxSession, name string, args toolArgs) (string, error) {
 	switch name {
 	case toolBash:
-		return wsBash(ctx, sess, args)
+		return wsBash(ctx, w, sess, args)
 	case toolReadFile:
 		return wsRead(ctx, sess, args)
 	case toolWriteFile:
@@ -196,7 +157,7 @@ func callWorkspaceTool(ctx context.Context, w *workspace, sess SandboxSession, n
 	return "", fmt.Errorf("unknown workspace tool: %s", name)
 }
 
-func wsBash(ctx context.Context, sess SandboxSession, args toolArgs) (string, error) {
+func wsBash(ctx context.Context, w *workspace, sess SandboxSession, args toolArgs) (string, error) {
 	cmd, _ := args["command"].(string)
 	if strings.TrimSpace(cmd) == "" {
 		return "", errors.New("command is required")
@@ -212,6 +173,7 @@ func wsBash(ctx context.Context, sess SandboxSession, args toolArgs) (string, er
 		}
 		return "", fmt.Errorf("the command could not be run in the sandbox: %w", err)
 	}
+	w.diskFull = res.Killed == SandboxKilledDisk
 	return formatExec(res, timeout), nil
 }
 
@@ -243,14 +205,14 @@ func readError(p string, err error) error {
 // checkWritable refuses a write to a read-only folder and returns a note
 // for a path under keep/ that will not be saved.
 func checkWritable(w *workspace, p string) (string, error) {
-	if readOnlyPath(p) {
-		return "", fmt.Errorf("%s is read-only: keep/tenant/ and scripts/ can't be written from a run", p)
+	if w.layout.readOnlyPath(p) {
+		return "", fmt.Errorf("%s is read-only: keep/tenant/, keep/role/member/ and scripts/ can't be written from a run", p)
 	}
 	if p != dirKeep && !strings.HasPrefix(p, dirKeep+"/") {
 		return "", nil
 	}
 	if _, _, err := w.layout.resolve(p); err != nil {
-		return "\nNote: this file will NOT be kept after the run (" + syncPathReason(err) + ").", nil
+		return "\nNote: this file will NOT be kept after the run (" + err.Error() + ").", nil
 	}
 	return "", nil
 }

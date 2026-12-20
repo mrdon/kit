@@ -6,6 +6,7 @@ package agents
 //	keep/agent/                 the agent's own files
 //	keep/agent/users/<user>/    its files about the run's subject user
 //	keep/role/<role>/           shared with a role the agent holds
+//	keep/role/member/           the role everyone holds; read-only to agents
 //	keep/tenant/                shared with everyone; read-only to agents
 //	scripts/                    library scripts (phase R4); read-only
 //	tmp/                        scratch, thrown away with the sandbox
@@ -44,6 +45,9 @@ type layout struct {
 	subjectName string
 	// roles maps a folder name under keep/role/ to its role scope.
 	roles map[string]filestore.Scope
+	// readOnlyRoles are the role folders an agent may read but not write:
+	// the role everyone holds.
+	readOnlyRoles map[string]bool
 }
 
 // errNotKept marks a path under keep/ that is in no kept folder.
@@ -52,6 +56,17 @@ var errNotKept = errors.New("not in a kept folder")
 // errReadOnlyDir marks a path the agent can read but never write.
 var errReadOnlyDir = errors.New("read-only")
 
+// readOnlyError is errReadOnlyDir with the reason for one folder.
+type readOnlyError struct{ why string }
+
+func (e *readOnlyError) Error() string        { return e.why }
+func (e *readOnlyError) Is(target error) bool { return target == errReadOnlyDir }
+
+var (
+	errTenantReadOnly = &readOnlyError{"keep/tenant/ is read-only to agents; tenant files are written by people"}
+	errMemberReadOnly = &readOnlyError{"keep/role/member/ is read-only to agents: it is shared with everyone, and only people write there"}
+)
+
 // buildLayout works out the folders for an actor: its own, its subject's,
 // one per role it holds, and the tenant's.
 func (ws *workspaces) buildLayout(ctx context.Context, a services.FileActor) (*layout, error) {
@@ -59,7 +74,7 @@ func (ws *workspaces) buildLayout(ctx context.Context, a services.FileActor) (*l
 	l := &layout{
 		agent:  filestore.Scope{Kind: filestore.ScopeAgent, ID: c.UserID},
 		tenant: filestore.Scope{Kind: filestore.ScopeTenant, ID: c.TenantID},
-		roles:  map[string]filestore.Scope{},
+		roles:  map[string]filestore.Scope{}, readOnlyRoles: map[string]bool{},
 	}
 	if a.SubjectUserID != nil {
 		l.subject = &filestore.Scope{Kind: filestore.ScopeAgentUser, ID: c.UserID, SubjectUserID: a.SubjectUserID}
@@ -85,6 +100,9 @@ func (ws *workspaces) buildLayout(ctx context.Context, a services.FileActor) (*l
 			dir += "-" + services.ShortID(id.String())
 		}
 		l.roles[dir] = filestore.Scope{Kind: filestore.ScopeRole, ID: id}
+		if name == models.RoleMember {
+			l.readOnlyRoles[dir] = true
+		}
 	}
 	return l, nil
 }
@@ -142,7 +160,8 @@ func (l *layout) workspacePath(f *filestore.File) (string, bool) {
 // resolve maps a workspace path under keep/ to the scope it belongs to
 // and the file's path within that scope. The path must already be clean
 // (see cleanWorkspacePath). It returns errNotKept for a path in no kept
-// folder, and errReadOnlyDir (with the scope) for a tenant file.
+// folder, and an errReadOnlyDir (with the scope) for a file in a folder
+// agents only read: the tenant's, and the everyone role's.
 func (l *layout) resolve(p string) (filestore.Scope, string, error) {
 	rest, ok := strings.CutPrefix(p, dirKeep+"/")
 	if !ok {
@@ -158,12 +177,15 @@ func (l *layout) resolve(p string) (filestore.Scope, string, error) {
 		if !ok || file == "" {
 			return filestore.Scope{}, "", fmt.Errorf("%w: keep/role/%s is not a role you hold", errNotKept, dir)
 		}
+		if l.readOnlyRoles[dir] {
+			return sc, file, errMemberReadOnly
+		}
 		return sc, file, nil
 	case "tenant":
 		if rest == "" {
 			return filestore.Scope{}, "", errNotKept
 		}
-		return l.tenant, rest, errReadOnlyDir
+		return l.tenant, rest, errTenantReadOnly
 	}
 	return filestore.Scope{}, "", fmt.Errorf("%w: files are kept only under keep/agent/ and keep/role/<role>/", errNotKept)
 }
@@ -209,10 +231,22 @@ func cleanWorkspacePath(p string) (string, error) {
 	return clean, nil
 }
 
+// readOnlyDirs are the workspace folders this run may read but not
+// write, for the chmod that tells its code so and for refusing a write.
+func (l *layout) readOnlyDirs() []string {
+	dirs := []string{dirTenant, dirScripts}
+	for _, d := range l.roleDirs() {
+		if l.readOnlyRoles[d] {
+			dirs = append(dirs, dirRole+"/"+d)
+		}
+	}
+	return dirs
+}
+
 // readOnlyPath reports whether a workspace path is in a folder the agent
 // may not write.
-func readOnlyPath(p string) bool {
-	for _, dir := range []string{dirTenant, dirScripts} {
+func (l *layout) readOnlyPath(p string) bool {
+	for _, dir := range l.readOnlyDirs() {
 		if p == dir || strings.HasPrefix(p, dir+"/") {
 			return true
 		}

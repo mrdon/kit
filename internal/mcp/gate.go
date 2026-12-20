@@ -84,6 +84,43 @@ func gatedMCP(toolName string, inner mcpserver.ToolHandlerFunc) mcpserver.ToolHa
 	}
 }
 
+// alwaysGatedMCP is the MCP side of a tools.PolicyGate tool: every call
+// creates the tool's decision card and returns HALTED. It never runs
+// the operation. When a person approves the card, the cards app runs the
+// tool through tools.Registry with the approval token, the same single
+// entry point the agent surface has, so there is no MCP path around the
+// gate.
+func alwaysGatedMCP(toolName string, adminOnly bool, preview tools.GateCardPreview) mcpserver.ToolHandlerFunc {
+	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		caller := auth.CallerFromContext(ctx)
+		if caller == nil {
+			return mcp.NewToolResultError("not signed in"), nil
+		}
+		if adminOnly && !caller.IsAdmin {
+			return mcp.NewToolResultError(toolName + " is for admins only."), nil
+		}
+		if currentGateCreator == nil {
+			return mcp.NewToolResultError(toolName + " needs approval, and approval cards are not configured on this server."), nil
+		}
+		argsJSON, err := argsWithoutRequireApproval(req)
+		if err != nil {
+			return nil, fmt.Errorf("re-marshaling args for gate card: %w", err)
+		}
+		cardID, cardURL, err := currentGateCreator.CreateGateCardForCaller(ctx, caller, toolName, argsJSON, preview)
+		if err != nil {
+			return nil, fmt.Errorf("creating approval card for %q: %w", toolName, err)
+		}
+		urlClause := ""
+		if cardURL != "" {
+			urlClause = fmt.Sprintf(" Approve it here: %s.", cardURL)
+		}
+		return mcp.NewToolResultText(fmt.Sprintf(
+			"%s%s requires human approval. Decision card %s was created.%s Nothing has been done yet; it happens when the card is approved.",
+			tools.HaltedPrefix, toolName, cardID, urlClause,
+		)), nil
+	}
+}
+
 // argsWithoutRequireApproval re-marshals the request's arguments with
 // the require_approval field stripped so the card's tool_arguments
 // match what a plain call would look like.

@@ -46,6 +46,10 @@ type Sandbox struct {
 	// Oversize and can't be read or written. Zero means 25 MB, the real
 	// runner's cap.
 	MaxFileBytes int64
+	// MaxListedFiles is how many files one listing returns before it is
+	// cut short (the last entry then has More set). Zero means 5000, the
+	// real runner's cap.
+	MaxListedFiles int
 
 	// root is where session directories are made. Set only by New, so a
 	// zero Sandbox (one not made in a test) can't open anything.
@@ -82,6 +86,13 @@ func (f *Sandbox) maxFile() int64 {
 		return f.MaxFileBytes
 	}
 	return 25 << 20
+}
+
+func (f *Sandbox) maxListed() int {
+	if f.MaxListedFiles > 0 {
+		return f.MaxListedFiles
+	}
+	return 5000
 }
 
 // makeWritable gives the owner back write access to every directory
@@ -266,7 +277,19 @@ func (s *session) ChangedFiles(_ context.Context, dir string) ([]agents.SandboxF
 	if err != nil {
 		return nil, fmt.Errorf("listing %s: %w", dir, err)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
+	// As the real runner does: shallowest folders first, by name within
+	// a depth, and no more than the cap, saying so on the last entry.
+	sort.Slice(out, func(i, j int) bool {
+		di, dj := strings.Count(out[i].Path, "/"), strings.Count(out[j].Path, "/")
+		if di != dj {
+			return di < dj
+		}
+		return out[i].Path < out[j].Path
+	})
+	if limit := s.owner.maxListed(); len(out) > limit {
+		out = out[:limit]
+		out[limit-1].More = true
+	}
 	return out, nil
 }
 

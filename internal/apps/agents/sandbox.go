@@ -65,6 +65,12 @@ type SandboxSession interface {
 	Close(ctx context.Context) error
 }
 
+// SandboxKilledDisk is SandboxExecResult.Killed for a command stopped
+// (or refused) because the workspace is over its disk limits. A session
+// in that state runs nothing more; the caller saves what it wants from
+// it and closes it.
+const SandboxKilledDisk = "disk budget exceeded"
+
 // SandboxExecResult keeps stdout and stderr separate.
 type SandboxExecResult struct {
 	ExitCode int

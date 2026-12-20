@@ -12,8 +12,9 @@ import (
 )
 
 const (
-	// VersionRetention is how long a superseded version is kept, and how
-	// long a deleted file is kept before it is removed for good.
+	// VersionRetention is how long a version is kept after it stopped
+	// being the current one, and how long a deleted file is kept before
+	// it is removed for good.
 	VersionRetention = 90 * 24 * time.Hour
 	// blobGrace keeps a blob with no version for a day: a save stores the
 	// blob before the version that points at it.
@@ -31,15 +32,20 @@ type PruneResult struct {
 func (r PruneResult) Any() bool { return r.Versions+r.Files+r.Blobs > 0 }
 
 // Prune is one tenant's housekeeping (docs/agent-sandbox.md, section 7):
-// versions older than the retention are dropped, except each file's
-// current one; files deleted that long ago go entirely; then blobs no
-// version references are deleted.
+// versions that stopped being current longer ago than the retention are
+// dropped; files deleted that long ago go entirely; then blobs no version
+// references are deleted.
+//
+// Retention runs from when a version was superseded, not from when it
+// was written: a file last saved a year ago and overwritten today keeps
+// the year-old version for the full 90 days, because that is the only
+// copy of what was there this morning.
 func (s *Store) Prune(ctx context.Context, tenantID uuid.UUID, now time.Time) (PruneResult, error) {
 	var res PruneResult
 	cutoff := now.Add(-VersionRetention)
 	tag, err := s.pool.Exec(ctx, `
 		DELETE FROM file_versions v
-		WHERE v.tenant_id = $1 AND v.created_at < $2
+		WHERE v.tenant_id = $1 AND v.superseded_at IS NOT NULL AND v.superseded_at < $2
 		  AND NOT EXISTS (SELECT 1 FROM files f
 		                  WHERE f.tenant_id = v.tenant_id AND f.current_version_id = v.id)`,
 		tenantID, cutoff)
@@ -61,7 +67,7 @@ func (s *Store) Prune(ctx context.Context, tenantID uuid.UUID, now time.Time) (P
 }
 
 // pruneBlobs deletes the tenant's blobs that no version references and
-// that were stored before the cutoff.
+// that were last stored before the cutoff.
 func (s *Store) pruneBlobs(ctx context.Context, tenantID uuid.UUID, before time.Time) (int64, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT b.sha256 FROM file_blobs b
@@ -87,10 +93,12 @@ func (s *Store) pruneBlobs(ctx context.Context, tenantID uuid.UUID, before time.
 	}
 	var deleted int64
 	for _, sum := range sums {
-		err := s.blobs.Delete(ctx, tenantID, sum)
+		// A blob stored again since the listing has a newer created_at
+		// and is left; one a version started pointing at fails on the
+		// foreign key.
+		err := s.blobs.DeleteUnused(ctx, tenantID, sum, before)
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23503" {
-			// A version started pointing at it since the listing.
 			slog.Debug("blob gained a reference while pruning", "tenant_id", tenantID)
 			continue
 		}

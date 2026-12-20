@@ -36,6 +36,10 @@ func offlineFake(t *testing.T, pool *pgxpool.Pool, admin *services.Caller) agent
 func realRunner(t *testing.T, pool *pgxpool.Pool, admin *services.Caller) agents.SandboxUnderTest {
 	st := sandboxtest.Start(t, pool, admin)
 	t.Logf("RAN AGAINST A REAL RUNNER: bubblewrap sandbox, presence via Redis: %v", st.Redis)
+	return underTest(t, pool, admin, st)
+}
+
+func underTest(t *testing.T, pool *pgxpool.Pool, admin *services.Caller, st *sandboxtest.Stack) agents.SandboxUnderTest {
 	count := func(where string) func() int {
 		return func() int {
 			var n int
@@ -91,4 +95,27 @@ func TestWorkspace_BashTimeoutAndOutputCap_Fake(t *testing.T) {
 
 func TestWorkspace_BashTimeoutAndOutputCap_RealRunner(t *testing.T) {
 	agents.ScenarioBashOutput(t, realRunner)
+}
+
+func TestWorkspace_KeepOverflowSavesWhatWasListed_Fake(t *testing.T) {
+	agents.ScenarioKeepOverflow(t, fake)
+}
+
+func TestWorkspace_KeepOverflowSavesWhatWasListed_RealRunner(t *testing.T) {
+	agents.ScenarioKeepOverflow(t, realRunner)
+}
+
+// realRunnerWithLimits is realRunner with per-session limits required:
+// every command runs in a systemd user scope with memory, task and CPU
+// caps, as a production runner does. The other real-runner tests run
+// with limits off. It skips, saying so, where user scopes are not
+// available.
+func realRunnerWithLimits(t *testing.T, pool *pgxpool.Pool, admin *services.Caller) agents.SandboxUnderTest {
+	st := sandboxtest.StartWith(t, pool, admin, sandboxtest.Options{Limits: true})
+	t.Logf("RAN AGAINST A REAL RUNNER WITH LIMITS REQUIRED: bubblewrap in systemd user scopes, presence via Redis: %v", st.Redis)
+	return underTest(t, pool, admin, st)
+}
+
+func TestWorkspace_KeptFileSurvivesToTheNextRun_RealRunnerWithLimits(t *testing.T) {
+	agents.ScenarioKeptFiles(t, realRunnerWithLimits)
 }

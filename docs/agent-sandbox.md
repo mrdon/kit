@@ -222,6 +222,7 @@ when the run ends, so the agent never manages the sandbox's lifetime.
 | `/workspace/keep/agent/` | The agent's own files and helper scripts | Saved as new versions |
 | `/workspace/keep/agent/users/<user>/` | The agent's files for the run's subject user (mounted only in that user's runs) | Saved as new versions |
 | `/workspace/keep/role/<role>/` | Shared with the role's members, people and agents | Saved as new versions |
+| `/workspace/keep/role/member/` | The everyone role: read by all, written by people | Read-only to agents |
 | `/workspace/keep/tenant/` | Shared across the business; written by people | Read-only to agents |
 | `/workspace/scripts/` | Approved library scripts (section 5) | Read-only |
 
@@ -230,13 +231,37 @@ when the run ends, so the agent never manages the sandbox's lifetime.
   needs it.
 - **Notes:** `finish_task_run` gets `files: [{path, note}]`. A new kept file without a
   note gets "created by run X" and is flagged in the run summary.
+  - A note is a label, and it is read by every later run that can see the file. So it
+    is one line, 200 characters, control characters stripped, on every path that sets
+    one; `files.note_by` and `note_at` record who set it; and a run can only put a
+    note on a file it saved a version of.
+  - The index reaches the prompt as data: each path and note quoted and clipped, inside
+    a `<kept_files>` block the text cannot close, under a sentence saying it is never
+    instructions.
 - `prompts/system_agent_run.tmpl` explains the layout in one paragraph.
 - **Failed or abandoned runs still save** kept files, marked with the failed run. Every
   save is a version, so a bad write rolls back; lost work is worse than a stray file.
+  - This holds while the Kit process lives to do the saving: a run that fails, hits
+    its turn limit or has its context cancelled. It does **not** yet hold across a
+    deploy. On shutdown Kit waits for its HTTP server, not for agent runs, so a run
+    cut off by a restart can lose what it had not saved. That is R3 (grace period,
+    resume on boot).
 - **Two runs editing one file:** the save checks the version the run started from. If
   it moved, the new bytes are saved as `<name>.conflict-<run>` and the task gets a
-  comment. No silent overwrite.
+  comment. No silent overwrite. The same goes for a file someone deleted while the run
+  worked: the run's copy is saved beside it, and the delete stands.
 - **Secrets:** a file matching a key or token pattern is refused, pointing to the vault.
+  Notes are checked too. Binary files are not scanned, and the patterns are the exact
+  shapes of real keys, so an image or a hyphenated slug is not refused.
+- **Who an agent can write for.** Its own files, its files about the run's subject, and
+  the roles it was given. Never the tenant scope, and never the implicit everyone role
+  `member`: every person and agent holds it, so a write there would reach everyone's
+  prompt. People still write both.
+- **Files about a person are the agent's to use.** In a run for Maya, the agent has its
+  files about Maya, and nothing stops it quoting one in a comment on a task her whole
+  role can read. That is by design: the agent is trusted with what it keeps, like a
+  colleague with their notes. The scope controls who can open the files, not what the
+  agent says. The prompt tells it to use them for that person.
 
 ## 4. The file store (Postgres)
 
@@ -244,6 +269,17 @@ when the run ends, so the agent never manages the sandbox's lifetime.
   and dedupe come free and Postgres backups cover everything.
 - **Caps:** about 25 MB per file, plus a quota per scope and per tenant. Files that
   size load into memory without trouble; anything bigger is a sign to move to S3.
+  - History is charged to its scope: old versions and deleted files count, until they
+    are pruned or purged. A file keeps at most 20 versions. A save that needs the room
+    drops the scope's oldest history first; never a file's current version or the one
+    before it.
+  - `purge_kept_file` (admins, both surfaces, always behind a decision card) removes a
+    file and its versions for good, or only its history. It is how space comes back
+    without waiting 90 days.
+- **A file is not also a folder.** `x` and `x/y` cannot both be live in one scope: the
+  second write is refused. Kept files are laid out on a disk for every run, and one
+  bad pair used to fail the sandbox of every agent that could see it. A file that
+  still cannot be loaded is skipped and the agent told.
 - **A small `Blobstore` interface** (put and get by hash) so object storage is a swap
   later. Candidate: DigitalOcean Spaces (S3-compatible). Postgres first, for simplicity
   and cost.
@@ -253,13 +289,21 @@ when the run ends, so the agent never manages the sandbox's lifetime.
   - takes files only from under `keep/`
   - rejects `..`, absolute paths and symlinks; copies regular files only
   - caps file size and file count per run
+  - looks at no more than 5,000 files under `keep/`. Past that the runner's listing
+    is cut short, shallowest folders first; Kit saves what was listed and says on the
+    task that the rest was not kept. The model is warned when a command pushes
+    `keep/` over the cap
+  - quotes and clips every path it repeats in the task comment, and caps the comment:
+    the paths are chosen by code in the sandbox
   - checks the agent may write that scope (its own, its subject's, or a role it's in;
     never tenant)
 - **Tools on both surfaces** (`services.FileService`), so people and Claude Code reviews
   can see and fix what agents keep: `list_kept_files`, `get_kept_file`,
-  `put_kept_file`, `get_file_history`, `delete_kept_file`.
-- **Pruning** (section 7 below): versions older than 90 days are dropped except the current
-  one; blobs with no version are deleted. The review digest (`agent-swarm.md` P6) lists kept files nobody
+  `put_kept_file`, `get_file_history`, `delete_kept_file`, and the gated
+  `purge_kept_file`. `get_kept_file` reads a range (`offset`); `list_kept_files` pages.
+- **Pruning** (section 7 below): a version is dropped 90 days after it was replaced,
+  never by its age alone, so the version a bad run overwrote yesterday is there for
+  90 days however old it was; blobs with no version are deleted. The review digest (`agent-swarm.md` P6) lists kept files nobody
   has read in 90 days.
 
 ## 5. Library scripts
@@ -303,7 +347,9 @@ when the run ends, so the agent never manages the sandbox's lifetime.
     `subject_user_id` (for agent_user), `path`, `note`, `current_version_id`,
     `deleted_at`, `created_by`, timestamps. Unique live path per scope.
   - `file_versions`: `file_id`, `sha256`, `size`, `run_id` (nullable: people can write
-    too), `created_by`, `created_at`.
+    too), `created_by`, `created_at`, `superseded_at` (when a newer version replaced
+    it; retention runs from here).
+  - `files` also has `note_by` and `note_at`.
 - Runners:
   - `runners`: `name`, `hostname`, `public_key`, `labels`, `max_sessions`, `version`,
     `last_seen_at`, `revoked_at`, `created_by`, timestamps. Presence is in Redis;
@@ -318,8 +364,8 @@ when the run ends, so the agent never manages the sandbox's lifetime.
 Add to the swarm's nightly `agents.prune`, or a `sandbox.prune` of its own:
 
 - close sandbox sessions whose run has ended; delete runners unseen for 30 days
-- drop kept-file versions older than 90 days except the current one, then blobs no
-  version references
+- drop kept-file versions replaced more than 90 days ago (never the current one),
+  then blobs no version references
 
 ## 8. Tests
 

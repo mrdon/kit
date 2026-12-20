@@ -83,7 +83,13 @@ type workspace struct {
 	told map[string]bool
 	// notice is told to the model once, on its next tool result.
 	notice string
-	ended  bool
+	// diskFull is set by a command the sandbox stopped for disk: the
+	// session takes no more work and is replaced after this call.
+	diskFull bool
+	// keepWarned is set once the model has been told keep/ holds more
+	// files than a run saves.
+	keepWarned bool
+	ended      bool
 }
 
 // baseFile is the version of a kept file a workspace started from.
@@ -116,9 +122,14 @@ func (ws *workspaces) begin(ctx context.Context, run *Run, caller *services.Call
 			ws.mu.Lock()
 			delete(ws.byRun, run.ID)
 			ws.mu.Unlock()
-			// Detached: a run that ended because Kit is shutting down, or
-			// because its context was cancelled, still saves its files
-			// and gives the runner its slot back.
+			// Detached: a run whose context was cancelled still saves
+			// its files and gives the runner its slot back, as long as
+			// this process lives to do it. That is not a promise about
+			// deploys: on shutdown Kit waits for its HTTP server, not for
+			// agent runs, so a run cut off by a restart may lose what it
+			// had not saved. Surviving that is phase R3 (grace period
+			// and resume); until then the runner's own TTL frees the
+			// slot.
 			dctx, done := context.WithTimeout(context.WithoutCancel(ctx), closeTimeout)
 			defer done()
 			ws.finish(dctx, w, halted)

@@ -274,7 +274,7 @@ func (s *session) Exec(ctx context.Context, cmd string, timeout time.Duration) (
 		ExitCode: res.ExitCode, Stdout: clipOutput(res.Stdout), Stderr: clipOutput(res.Stderr), TimedOut: res.TimedOut,
 	}
 	if res.OverDisk {
-		out.Killed = "disk budget exceeded"
+		out.Killed = agents.SandboxKilledDisk
 	}
 	return out, nil
 }

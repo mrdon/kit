@@ -250,6 +250,14 @@ func (s *RoleService) Delete(ctx context.Context, c *Caller, name string, force 
 			)
 		}
 	}
+	// The role's kept files go with it (soft-deleted, so an admin can
+	// still get one back by id): left alone they would sit in a scope
+	// nobody can list.
+	if id, err := ResolveRoleID(ctx, s.pool, c.TenantID, name); err == nil {
+		if err := DeleteRoleFiles(ctx, NewFileService(s.pool), c, id); err != nil {
+			return err
+		}
+	}
 	return models.DeleteRole(ctx, s.pool, c.TenantID, name)
 }
 

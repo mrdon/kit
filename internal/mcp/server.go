@@ -17,6 +17,7 @@ import (
 	"github.com/mrdon/kit/internal/crypto"
 	"github.com/mrdon/kit/internal/scheduler"
 	"github.com/mrdon/kit/internal/services"
+	"github.com/mrdon/kit/internal/tools"
 )
 
 // ServerHolder wraps the MCPServer so external code can reach the registered server.
@@ -128,6 +129,13 @@ func buildAllTools(pool *pgxpool.Pool, svc *services.Services, a *agent.Agent, e
 			})
 		}
 	}
+	// purge_kept_file is gated on every call: see alwaysGatedMCP.
+	purge := services.PurgeFileTool
+	purgeSchema, _ := json.Marshal(purge.Schema)
+	out = append(out, mcpserver.ServerTool{
+		Tool:    mcp.NewToolWithRawSchema(purge.Name, purge.Description, purgeSchema),
+		Handler: alwaysGatedMCP(purge.Name, purge.AdminOnly, tools.GateCardPreview{Title: "Purge a kept file for good?"}),
+	})
 	// App-contributed tools already have their own schemas; inject + wrap
 	// them too so require_approval works consistently across surfaces. The
 	// appName threads per-tenant enablement gating into each handler.
@@ -206,6 +214,7 @@ func collectToolVisibility() (adminOnly map[string]bool, roleGated map[string][]
 		services.SkillTools, services.RuleTools, services.MemoryTools,
 		services.RoleTools, services.JobTools, services.TenantTools,
 		services.UserTools, services.SessionTools, services.FileTools,
+		{services.PurgeFileTool},
 	}
 	record := func(m services.ToolMeta) {
 		if m.AdminOnly {

@@ -88,7 +88,7 @@ func TestTenantIsolationOnEveryTable(t *testing.T) {
 	if list, err := s.List(ctx, b, []Scope{sc}); err != nil || len(list) != 1 || list[0].ID != fb.ID {
 		t.Errorf("tenant b's listing = %v, %v", list, err)
 	}
-	if err := s.SetNote(ctx, b, fa.ID, "hijacked"); !errors.Is(err, ErrFileNotFound) {
+	if err := s.SetNote(ctx, b, fa.ID, "hijacked", nil); !errors.Is(err, ErrFileNotFound) {
 		t.Errorf("tenant b set a note on tenant a's file: %v", err)
 	}
 	if err := s.Delete(ctx, b, fa.ID, nil); !errors.Is(err, ErrFileNotFound) {
@@ -313,6 +313,8 @@ func TestPrune(t *testing.T) {
 	orphan, _ := blobs.Put(ctx, tenant, []byte("orphan"))
 	inFlight, _ := blobs.Put(ctx, tenant, []byte("in flight"))
 
+	// Retention runs from when a version was replaced.
+	age("file_versions", "superseded_at", *stale.CurrentVersionID, old)
 	age("file_versions", "created_at", *stale.CurrentVersionID, old)
 	age("file_versions", "created_at", *quiet.CurrentVersionID, old)
 	age("files", "deleted_at", gone.ID, old)

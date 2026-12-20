@@ -4,9 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -55,6 +53,10 @@ type File struct {
 	CreatedBy        *uuid.UUID
 	CreatedAt        time.Time
 	UpdatedAt        time.Time
+	// NoteBy and NoteAt say who set the note that is there, and when. A
+	// note is not versioned.
+	NoteBy *uuid.UUID
+	NoteAt *time.Time
 	// From the current version; zero when the file has none.
 	SHA256    string
 	Size      int64
@@ -81,60 +83,27 @@ var ErrFileNotFound = errors.New("kept file not found")
 type Store struct {
 	pool  *pgxpool.Pool
 	blobs Blobstore
+	// MaxVersions is how many versions one file keeps; saving another
+	// drops the oldest. Never fewer than two: the current one and the
+	// one it replaced.
+	MaxVersions int
 }
+
+// DefaultMaxVersions is how many versions a file keeps.
+const DefaultMaxVersions = 20
 
 // New returns a Store on the Postgres Blobstore.
 func New(pool *pgxpool.Pool) *Store {
-	return &Store{pool: pool, blobs: NewPostgresBlobstore(pool)}
+	return NewWithBlobstore(pool, NewPostgresBlobstore(pool))
 }
 
 // NewWithBlobstore returns a Store that keeps bytes in blobs.
 func NewWithBlobstore(pool *pgxpool.Pool, blobs Blobstore) *Store {
-	return &Store{pool: pool, blobs: blobs}
-}
-
-const (
-	maxPathBytes    = 512
-	maxSegmentBytes = 255
-)
-
-// CleanPath validates a file's path within its scope and returns it in
-// canonical form: relative, slash-separated, with no empty, "." or ".."
-// segment. It never rewrites a path into a different one; anything odd is
-// refused.
-func CleanPath(p string) (string, error) {
-	switch {
-	case p == "":
-		return "", errors.New("path is empty")
-	case len(p) > maxPathBytes:
-		return "", fmt.Errorf("path is longer than %d bytes", maxPathBytes)
-	case !utf8.ValidString(p):
-		return "", errors.New("path is not valid UTF-8")
-	case strings.HasPrefix(p, "/"):
-		return "", errors.New("path must be relative, not absolute")
-	case strings.ContainsRune(p, '\\'):
-		return "", errors.New("path must use forward slashes")
-	}
-	for _, r := range p {
-		if r < 0x20 || r == 0x7f {
-			return "", errors.New("path contains a control character")
-		}
-	}
-	for seg := range strings.SplitSeq(p, "/") {
-		switch {
-		case seg == "":
-			return "", errors.New("path has an empty segment")
-		case seg == "." || seg == "..":
-			return "", fmt.Errorf("path may not contain %q", seg)
-		case len(seg) > maxSegmentBytes:
-			return "", errors.New("a path segment is too long")
-		}
-	}
-	return p, nil
+	return &Store{pool: pool, blobs: blobs, MaxVersions: DefaultMaxVersions}
 }
 
 const fileColumns = `f.id, f.tenant_id, f.scope_kind, f.scope_id, f.subject_user_id, f.path, f.note,
-	f.current_version_id, f.deleted_at, f.created_by, f.created_at, f.updated_at,
+	f.current_version_id, f.deleted_at, f.created_by, f.created_at, f.updated_at, f.note_by, f.note_at,
 	COALESCE(v.sha256, ''), COALESCE(v.size, 0), v.run_id, v.created_by, v.created_at`
 
 const fileFrom = ` FROM files f
@@ -143,7 +112,7 @@ const fileFrom = ` FROM files f
 func scanFile(row pgx.Row) (*File, error) {
 	f := &File{}
 	err := row.Scan(&f.ID, &f.TenantID, &f.Scope.Kind, &f.Scope.ID, &f.Scope.SubjectUserID, &f.Path, &f.Note,
-		&f.CurrentVersionID, &f.DeletedAt, &f.CreatedBy, &f.CreatedAt, &f.UpdatedAt,
+		&f.CurrentVersionID, &f.DeletedAt, &f.CreatedBy, &f.CreatedAt, &f.UpdatedAt, &f.NoteBy, &f.NoteAt,
 		&f.SHA256, &f.Size, &f.RunID, &f.ChangedBy, &f.ChangedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrFileNotFound
@@ -182,6 +151,11 @@ func (s *Store) GetByID(ctx context.Context, tenantID, fileID uuid.UUID) (*File,
 // List returns the live files in the given scopes, ordered by scope and
 // path. No scopes means no files.
 func (s *Store) List(ctx context.Context, tenantID uuid.UUID, scopes []Scope) ([]File, error) {
+	return s.ListPage(ctx, tenantID, scopes, 0, 0)
+}
+
+// ListPage is List from offset on, at most limit files (zero: no limit).
+func (s *Store) ListPage(ctx context.Context, tenantID uuid.UUID, scopes []Scope, offset, limit int) ([]File, error) {
 	if len(scopes) == 0 {
 		return nil, nil
 	}
@@ -191,17 +165,26 @@ func (s *Store) List(ctx context.Context, tenantID uuid.UUID, scopes []Scope) ([
 	for i, sc := range scopes {
 		kinds[i], ids[i], subjects[i] = string(sc.Kind), sc.ID, sc.SubjectUserID
 	}
+	var lim *int
+	if limit > 0 {
+		lim = &limit
+	}
 	rows, err := s.pool.Query(ctx, `SELECT `+fileColumns+fileFrom+`
 		WHERE f.tenant_id = $1 AND f.deleted_at IS NULL
 		  AND EXISTS (
 			SELECT 1 FROM unnest($2::text[], $3::uuid[], $4::uuid[]) AS s(kind, id, subject)
 			WHERE s.kind = f.scope_kind AND s.id = f.scope_id
 			  AND s.subject IS NOT DISTINCT FROM f.subject_user_id)
-		ORDER BY f.scope_kind, f.scope_id, f.subject_user_id, f.path`,
-		tenantID, kinds, ids, subjects)
+		ORDER BY f.scope_kind, f.scope_id, f.subject_user_id, f.path
+		OFFSET $5 LIMIT $6`,
+		tenantID, kinds, ids, subjects, max(offset, 0), lim)
 	if err != nil {
 		return nil, fmt.Errorf("listing kept files: %w", err)
 	}
+	return scanFiles(rows)
+}
+
+func scanFiles(rows pgx.Rows) ([]File, error) {
 	defer rows.Close()
 	var out []File
 	for rows.Next() {
@@ -217,6 +200,12 @@ func (s *Store) List(ctx context.Context, tenantID uuid.UUID, scopes []Scope) ([
 // Read returns the bytes of one version of a tenant's file, by hash.
 func (s *Store) Read(ctx context.Context, tenantID uuid.UUID, sha256 string) ([]byte, error) {
 	return s.blobs.Get(ctx, tenantID, sha256)
+}
+
+// ReadRange returns at most limit bytes of a version from offset on,
+// without loading the rest.
+func (s *Store) ReadRange(ctx context.Context, tenantID uuid.UUID, sha256 string, offset, limit int64) ([]byte, error) {
+	return s.blobs.GetRange(ctx, tenantID, sha256, offset, limit)
 }
 
 // History returns a file's versions, newest first.
@@ -254,20 +243,6 @@ func (s *Store) GetVersion(ctx context.Context, tenantID, fileID, versionID uuid
 		return nil, fmt.Errorf("loading file version: %w", err)
 	}
 	return &v, nil
-}
-
-// SetNote replaces a live file's note.
-func (s *Store) SetNote(ctx context.Context, tenantID, fileID uuid.UUID, note string) error {
-	tag, err := s.pool.Exec(ctx, `
-		UPDATE files SET note = $3, updated_at = now()
-		WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL`, tenantID, fileID, note)
-	if err != nil {
-		return fmt.Errorf("setting file note: %w", err)
-	}
-	if tag.RowsAffected() == 0 {
-		return ErrFileNotFound
-	}
-	return nil
 }
 
 // Delete soft-deletes a live file. Its versions stay until pruning, and

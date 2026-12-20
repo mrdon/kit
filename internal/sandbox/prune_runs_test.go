@@ -78,7 +78,7 @@ func TestPruneKeptFiles(t *testing.T) {
 		}
 	}
 	if _, err := k.pool.Exec(ctx, `
-		UPDATE file_versions SET created_at = now() - interval '91 days'
+		UPDATE file_versions SET created_at = now() - interval '200 days', superseded_at = now() - interval '91 days'
 		WHERE tenant_id = $1 AND sha256 = $2`, c.TenantID, filestore.Hash([]byte("v1"))); err != nil {
 		t.Fatalf("ageing: %v", err)
 	}

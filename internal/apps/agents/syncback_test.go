@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io/fs"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -31,11 +32,25 @@ type stubSandbox struct {
 	planted    map[string]string
 	extra      []SandboxFile
 	unreadable map[string]bool
+	// openErrs are returned by Open, one per call, before any succeeds.
+	openErrs []error
+	// failWrite paths can't be written (hydration of them fails).
+	failWrite map[string]bool
+	// panicRead makes ReadFile of that path panic, as a broken sandbox
+	// implementation might.
+	panicRead string
+	// onExec, when set, answers every command.
+	onExec func(cmd string) SandboxExecResult
 }
 
 func (s *stubSandbox) Open(context.Context, SandboxOpenRequest) (SandboxSession, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if len(s.openErrs) > 0 {
+		err := s.openErrs[0]
+		s.openErrs = s.openErrs[1:]
+		return nil, err
+	}
 	s.opened++
 	s.files = map[string][]byte{}
 	for p, content := range s.planted {
@@ -51,13 +66,19 @@ type stubSession struct {
 
 func (s *stubSession) ID() string { return s.id }
 
-func (s *stubSession) Exec(context.Context, string, time.Duration) (SandboxExecResult, error) {
+func (s *stubSession) Exec(_ context.Context, cmd string, _ time.Duration) (SandboxExecResult, error) {
+	if s.sb.onExec != nil {
+		return s.sb.onExec(cmd), nil
+	}
 	return SandboxExecResult{}, nil
 }
 
 func (s *stubSession) ReadFile(_ context.Context, path string) ([]byte, error) {
 	s.sb.mu.Lock()
 	defer s.sb.mu.Unlock()
+	if s.sb.panicRead != "" && path == s.sb.panicRead {
+		panic("sandbox implementation bug")
+	}
 	data, ok := s.sb.files[path]
 	if !ok || s.sb.unreadable[path] {
 		return nil, fs.ErrNotExist
@@ -68,6 +89,9 @@ func (s *stubSession) ReadFile(_ context.Context, path string) ([]byte, error) {
 func (s *stubSession) WriteFile(_ context.Context, path string, data []byte) error {
 	s.sb.mu.Lock()
 	defer s.sb.mu.Unlock()
+	if s.sb.failWrite[path] {
+		return errors.New("is a directory")
+	}
 	s.sb.files[path] = append([]byte(nil), data...)
 	return nil
 }
@@ -156,7 +180,7 @@ func TestSyncBack_RefusesEverythingOnTheList(t *testing.T) {
 		"keep/agent/users/maya/notes.md", "keep/stray.txt", "keep/agent/.env", "keep/agent/setup.md",
 		"keep/agent/id_rsa", "keep/agent/users/passwd-like.md",
 	} {
-		if !strings.Contains(notes, refused+" was not kept") {
+		if !strings.Contains(notes, strconv.Quote(refused)+" was not kept") {
 			t.Errorf("the task should say %s was not kept; comments:\n%s", refused, notes)
 		}
 	}
@@ -189,7 +213,7 @@ func TestSyncBack_PerRunCountAndSizeCaps(t *testing.T) {
 	if kept := w.kept(); len(kept) != 2 || kept["agent:c.txt"] != "" {
 		t.Errorf("kept = %v, want the first two only", keys(kept))
 	}
-	if !strings.Contains(notes, "keep/agent/c.txt was not kept") || !strings.Contains(notes, "quota") {
+	if !strings.Contains(notes, `"keep/agent/c.txt" was not kept`) || !strings.Contains(notes, "quota") {
 		t.Errorf("the task should say c.txt went over the run's cap; comments:\n%s", notes)
 	}
 
@@ -201,7 +225,7 @@ func TestSyncBack_PerRunCountAndSizeCaps(t *testing.T) {
 	if kept := w.kept(); kept["agent:d.txt"] == "" || kept["agent:e.txt"] != "" {
 		t.Errorf("kept = %v, want d.txt and not e.txt", keys(kept))
 	}
-	if !strings.Contains(notes, "keep/agent/e.txt was not kept") {
+	if !strings.Contains(notes, `"keep/agent/e.txt" was not kept`) {
 		t.Errorf("the task should say e.txt went over the run's size cap; comments:\n%s", notes)
 	}
 }
