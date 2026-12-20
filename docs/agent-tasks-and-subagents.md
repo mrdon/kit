@@ -1,17 +1,18 @@
-# Agents v2: tasks as the only trigger, plus subagents
+# Agents v2: triggers create tasks, tasks wake agents, plus subagents
 
-Status: agreed design, not built yet (2026-12-20). It reworks parts of what is
+Status: agreed design, being built (2026-12-20). It reworks parts of what is
 already on the `agent-sandbox` branch (swarm P1–P6, sandbox R1–R4). Nothing on
-the branch is released, so it changes freely. Read `docs/agent-swarm.md` and
-`docs/agent-sandbox.md` first; this doc says only what changes.
+the branch is released, so it changes freely, migrations included (edit them in
+place). Read `docs/agent-swarm.md` and `docs/agent-sandbox.md` first; this doc
+says only what changes.
 
 ## Why
 
 Built-in agents, app-specific trigger tools and agent cron schedules made agents
 something code defines. They should be things a person defines in the console
-or over MCP: a charter, a model, roles, tools and skills. All the guarantees that
-code gives today stay as code, but they move into **tools and sensor jobs**, not
-into special agent kinds.
+or over MCP: a charter, a model, roles, tools and skills. Kit ships with no
+agents. The guarantees that code gives today stay as code, but they move into
+**trigger kinds and tools**, not into special agent kinds.
 
 ## Principles (checked against Aug–Dec 2026 sources)
 
@@ -24,9 +25,9 @@ into special agent kinds.
    off switch.
 3. A handoff between agents is lossy and costs a run. Gather, draft and polish
    in one run. Context isolation inside a run is a **subagent**, not another agent.
-4. No manager or orchestrator agents for decisions a request, a task or a sensor
-   already made. People decide through cards.
-5. Predictable work is code (a sensor job or a script). An agent does only the
+4. No manager or orchestrator agents for decisions a request, a task or a
+   trigger already made. People decide through cards.
+5. Predictable work is code (a trigger or a script). An agent does only the
    judgment step.
 6. Skills hold procedure and knowledge. Agents hold identity, permissions,
    budget and accountability.
@@ -39,98 +40,157 @@ https://claude.com/resources/articles/building-agents-when-to-fold-subagents-int
 Also AWS Builder Center, "Before you build a multi-agent system, try skills",
 2026-10-20. Market comparison: `docs/agent-market-notes.md`.
 
-## 1. Tasks are the only thing that wakes an agent
+## 1. The model
 
-An agent run starts only from a task:
-- the task is assigned to the agent;
-- someone comments on its task;
-- the task's wake date arrives.
+**Tasks wake agents.** A run starts only from a task: the task is assigned to
+the agent, someone comments on it, or its wake date arrives. This is the
+existing `OnAgentWork` path; it queues the run, so budgets, turn limits and the
+agent lane apply. Every run has a task: one audit trail, one visibility rule
+(the task's role), one place for cards and comments. Assignment and comments
+are not triggers; they are how an agent is woken.
 
-Every run therefore has a task. That gives one audit trail, one visibility rule
-(the task's role), and one place for cards and comments.
+**Triggers create tasks.** A trigger is something outside the tasks themselves
+that decides there is work. Apps and integrations register **trigger kinds** in
+code. A person connects a kind to an agent with a **binding**, in data.
 
-**Recurring tasks.** A task can carry a recurrence and a wake date. When it is
-closed, the next one is created with its own wake and due dates.
-`snooze_task` already gives "wake at a date"; recurrence is the new part. Use
-this for work with a fixed calendar and nobody asking for it, such as sales tax.
+- A trigger kind declares:
+  - a name, a description and a settings schema;
+  - how it fires: a poll function (poll kinds) or a `jobs` row (the schedule kind);
+  - an optional payload loader, run at the start of a run;
+  - an optional `Settled(binding, task, outcome)` hook, run at the end of every run
+    on its tasks;
+  - traits: `untrusted_input`, `sets_subject`, `personal` (needs each person's
+    opt-in).
+- A binding (`trigger_bindings`, with `tenant_id`) holds: the kind, the agent,
+  the role that owns its tasks, settings, enabled, created_by. A kind can have
+  many bindings; each keeps its own state (cursor, pending batch).
+- Poll kinds run as one `scheduler.RegisterScheduledTask` per kind, in the
+  function lane, with no model call. Each tick loops over the kind's enabled
+  bindings. No enabled bindings means no work.
+- A firing opens zero or more tasks through `task.OpenForAgent` (a dedup key is
+  required). How many is the kind's choice: email batches per person, promos go
+  one per item.
+- Only admins or members of the binding's role can create or edit a binding.
+- Polling only for now. Push (webhooks) can be a later kind of trigger.
 
-**Sensor jobs.** The scheduler stays, as infrastructure for code that runs with
-no model call: syncs, scripts and sensors. A sensor creates a task only when
-there is something to do, so an empty check costs nothing.
+**Payload.** The task holds only ids. The run builds the payload (the mail
+batch) at its start into the session, as `cron_run.go` prepares the triage
+brief today, and skips that on resume. Untrusted payload goes in the first user
+message, never the system prompt. The system prompt is charter, roles, skills
+and the memory index.
 
-**Cut from the branch:**
-- agent cron schedules, and per-person fan-out on them (fan-out moves into the
-  mail sensor);
-- built-in agents: `add_builtin_agent`, `builtin_kind`, the templates and the
-  builtin on/off panel;
-- app trigger tools such as `events_promo_copywriter`;
-- the legacy email intake switch logic. That goes once triage is validated and
-  legacy intake is retired, not before (see `agent-swarm.md` P5).
+**Closing.** The agent closes its task with its finish tool and a summary
+comment. A run that dies (turn limit, crash, budget) leaves the task open with
+the failure shown. Its trigger's `Settled` hook still runs with the outcome.
 
-## 2. Inbox triage as a sensor plus a task
+## 2. Guards that stay in code
 
-- **The mail sensor**, a scheduled job with no model call, checks each enabled
-  person's mailbox every 15 minutes. It owns everything the triage code
-  guarantees today:
-  - the cursor, kept per agent and person;
-  - Message-ID dedupe;
-  - batch size and halving, and skipping a poison message after three
-    failures alone, with a briefing;
-  - hidden-text stripping (`internal/apps/email/visible.go`) and quoting.
-- When there is new mail, the sensor opens **one triage task per person**,
-  assigned to Inbox Triage. The batch is attached, and the person is set as the
-  run's **subject**. This is the only place a subject is set (it stays code-only).
-- Inbox Triage reads the batch. It has no external tools.
+- **Subject.** Only a kind with `sets_subject` can put a subject on a task, and
+  only through `OpenForAgent` from Go. No tool or MCP call carries one.
+- **Personal triggers.** A `personal` kind fires for a person only if they have
+  opted in to that binding (`trigger_optins`, person × binding, with
+  `tenant_id`, off by default). People opt in on their settings page (a list of
+  the bindings that may read their data, one switch each) or in chat, with tool
+  parity on MCP. No admin gate: the person's opt-in is the safeguard.
+- **Subject privacy.** A personal trigger's task goes in the subject's own role,
+  as `CreateForSubject` does today. Runs on it stay hidden from admins, as now
+  (`console_subject_test.go`). In a subject run the finish summary must not
+  carry mail content.
+- **Untrusted input.** A kind with `untrusted_input` refuses to bind to an agent
+  that holds any external-effect tool. The check runs at bind time, whenever the
+  agent's tools are edited, and at run start.
+- **Refused bindings cost nothing.** Before fetching anything, the poll runs
+  `checkCodeTrigger` (agent exists, enabled, in the role). A refused binding
+  fetches nothing, keeps its cursor, and shows why in the console.
+- **Run quotas.** The caps on tasks and briefings per triage run move into
+  `CreateForSubject`, counted on the pending batch row.
+- **Budgets.** `checkLimits` in `Enqueue` already applies to every wake.
 
-**Routing to another agent** (new). Today every task Triage creates lands in the
-subject's own role.
+## 3. Trigger kinds
+
+**`email.new_mail`** (email app; `untrusted_input`, `sets_subject`, `personal`).
+Every 15 minutes, for each binding and each opted-in person:
+- It owns everything the triage code guarantees today: the cursor, Message-ID
+  dedupe, batch size and halving, skipping a poison message after three failures
+  alone (with a briefing), hidden-text stripping (`internal/apps/email/visible.go`)
+  and quoting.
+- The triage tables (`app_task_triage_mailboxes`, `app_task_triage_mail`) gain
+  `binding_id` in their keys and the Message-ID unique index, so two bindings on
+  one mailbox don't see each other's mail as duplicates. Claims key on
+  `task_id`, not a run id: there is no run yet at claim time, and a task can
+  have several runs.
+- While a binding+person has a pending batch, the poll does not open another
+  task. If its run died, the poll wakes the same task again (wake date) instead.
+- The payload loader rechecks opt-in at run start. If the person opted out, the
+  run skips and `Settled` clears the pending batch without moving the cursor.
+- `Settled` moves the cursor, halves batches and skips poison mail, as the
+  schedule's finish hook does today.
+- **Legacy intake.** The legacy email intake stands down for a person only while
+  a binding of this kind that opens tasks is enabled and that person is opted in
+  to it. One binding per mailbox owns the legacy watermark handoff: the first
+  one. Legacy intake goes once triage is validated, not before (`agent-swarm.md` P5).
+  The existing `app_task_email_intake.enabled` switch folds into `trigger_optins`.
+
+**`events.promo_due`** (events app). The events sync opens a task for the
+binding's role when a promo item comes due, one per item, with the dedup key
+`promo:<event>:<channel>:<step>`. Replaces the `events_promo_copywriter` trigger
+tool.
+
+**`schedule`** (scheduler). Each binding is a `jobs` row of a new job type
+holding a cron expression, a task template (title with `{month}`-style period
+placeholders, description, priority) and a due offset. Each firing calls
+`OpenForAgent` with the period in the dedup key, so a re-fire never makes a
+duplicate. This reuses the scheduler's run history and `last_error`. It is how
+sales tax and month-end work. It does not wait for the last period's task to
+close. The LLM `create_job` jobs stay as they are.
+
+## 4. Routing to another agent
+
+Today every task Triage creates lands in the subject's own role.
 - **When to route** is a standing instruction scoped to *the agent and the
-  person* ("Downtown Dialog requests go to Marketing"). Only people write those.
-  Rules that span every person are rare; don't build for them.
+  person* ("Downtown Dialog requests go to Marketing"). Only people write those,
+  in chat or the console (the scoped memory write path already guards this).
 - **Where routing may go** is a per-person **handoff list**: the agents that
-  person's mail may be routed to. The person sets it themselves, because it is
-  their mail being exposed to another role. They can add only an agent they
-  could assign a task to themselves, meaning one in a role they belong to.
+  person's mail may be routed to. The person sets it on their settings page or
+  over MCP, because it is their mail being exposed to another role. They can add
+  only an agent they could assign a task to themselves.
 - **The task tool enforces it.** In a subject run it refuses any target not on
-  the subject's list, and a routed task carries only extracted fields (what is
-  asked, the deadline, who asked), never the raw body. An injected email can
-  then at worst misroute a task among agents the person already allowed.
+  the subject's list. A routed task carries only extracted fields (what is
+  asked, the deadline, who asked), never the raw body, and has **no subject**,
+  so the receiving agent never gets the person's memory or mail.
 - Before creating a routed task, Triage looks for an open task of the same kind
   and comments on it instead, so a reminder email doesn't make a duplicate.
 
-## 3. Subagents
+## 5. Subagents
 
 A subagent is a short-lived, fresh-context loop **inside one run**. It is not a
-named agent: it has no identity, no tasks and no budget of its own. "Tasks are
-the only bus" still holds, because nothing crosses between agents.
+named agent: it has no identity, no tasks and no budget of its own. Nothing
+crosses between agents, so tasks stay the only bus.
 
 The tool is `run_subagent(instructions, input, tools, model, max_turns)`. It
 returns the subagent's final text.
 
-- **Tools are a subset of the parent's grants,** passed explicitly. They may
-  include:
-  - read tools (Square, Drive, Kit reads);
-  - the sandbox tools (`bash`, `read_file`, `write_file`, `edit_file`, `glob`,
-    in `internal/apps/agents/workspace_tools.go`);
-  - `run_script`;
-  - `load_skill` and `load_skill_file`.
+- **Tools are a subset of the parent's grants,** passed explicitly: read tools,
+  the sandbox tools (`bash`, `read_file`, `write_file`, `edit_file`, `glob`, in
+  `internal/apps/agents/workspace_tools.go`), `run_script`, `load_skill` and
+  `load_skill_file`.
 - **Never allowed**, even if the parent holds them: anything that changes Kit
-  state or leaves Kit. That means cards, creating or commenting on tasks,
-  memory writes, and every external-effect tool.
-- **Shared workspace:** the subagent works in the parent's sandbox, so the files
-  it filters are there for the parent and for library scripts. The parent waits
-  while it runs, so writes can't collide. Parallel subagents (later) each get
-  their own subdirectory.
+  state or leaves Kit: cards, creating or commenting on tasks, memory writes,
+  every external-effect tool.
+- **Model:** the same price as the parent's or cheaper. The subagent does not
+  see the parent's charter.
+- **Shared workspace:** the subagent works in the parent's sandbox. The parent
+  waits while it runs, so writes can't collide. Parallel subagents (later) each
+  get their own subdirectory.
 - **One level deep:** a subagent can't call `run_subagent`.
-- **Turn cap and spend:** each call has a turn cap, and its spend counts against
-  the parent run's per-run and daily budget.
+- **Turn cap and spend:** default 10 turns per call; spend counts against the
+  parent run's per-run and daily budget.
 - **Subject rules carry over:** the subagent sees only the input it is handed,
   and in a subject run its reads are limited exactly as the parent's are.
 - **Transcript:** recorded under the parent run, and hidden from admins the same
   way when the run is about a person.
-- **Resume:** decide in the build. The simplest rule is that an unfinished
-  subagent call reruns from scratch when its parent resumes, which is safe
-  because it has no effects outside the workspace.
+- **Resume:** an unfinished subagent call reruns from scratch when its parent
+  resumes. That is safe because it has no effects outside the workspace.
 
 **Skills drive it.** A skill's text can say "do X in a subagent". A skill can
 also declare a **preset** in its metadata, with fixed instructions, tools and
@@ -138,103 +198,89 @@ model, so the agent doesn't improvise them. Reviews are just a preset: the
 ai-slop-detector skill becomes the rubric for a fresh-context check that sees
 only the draft. There is no `review_with_skill` tool.
 
-**Read tools save to a file** (new). Read tools such as Square, QuickBooks and
-Drive take an optional `save_to: "raw/square-2027-01.json"`. With it, the result
-goes straight into the workspace and the tool returns only a short summary
-(size, row count, columns). Raw data then never passes through a model, which
-fixes today's QuickBooks P&L overflow. The subagent or the scripts work on the
-file.
+**Read tools save to a file.** Square and Drive read tools take an optional
+`save_to: "raw/square-2027-01.json"`. With it, the result goes straight into
+the workspace and the tool returns only a short summary (size, row count,
+columns). Raw data then never passes through a model, which fixes the
+QuickBooks P&L overflow. It is refused outside sandbox runs. QuickBooks waits
+on the credentials question (section 9).
 
-## 4. Agents for Gravity / Third Space (from `../automation`)
+## 6. Agents for Gravity / Third Space (from `../automation`)
+
+Created by hand in the console; Kit ships none.
 
 | Agent | Charter | Why it's separate |
 |---|---|---|
 | **Marketing** (rename of Copywriter) | Everything the public reads, in the house voice. Later also ads and Meta posts | Public voice, its own off switch. Split paid ad spend out only if it needs its own budget |
-| **Inbox Triage** (exists) | Turn each person's mail into tasks | Reads raw untrusted input, so it holds no external tools |
+| **Inbox Triage** | Turn each person's mail into tasks | Reads raw untrusted input, so it holds no external tools |
 | **Finance Analyst** (new) | Build the month's numbers, tie them out to the cent, put them in front of a person. Never file, pay or post | Money data needs tight roles, its own budget and its own off switch |
 
-Rename everywhere: the agent, its charter, docs and tests. Promo drafting
-becomes one of Marketing's skills.
+Rename Copywriter everywhere: the agent, its charter, docs and tests. Promo
+drafting becomes one of Marketing's skills.
 
-## 5. Use cases
+## 7. Use cases
 
-**Downtown Dialog (triggered by her email; Don only)**
-1. The mail sensor sees new mail in Don's mailbox and opens a triage task with
-   Don as the subject.
-2. Triage recognises the newsletter request. Don's standing rule plus his
-   handoff list let it create "Downtown Dialog: January, due the 27th" for
-   Marketing, with extracted fields only. If one is open already, it comments on
-   that one instead.
-3. Marketing wakes on the assignment and loads its Downtown Dialog skill. It:
-   - runs a subagent on a cheap model to pull the month's public events into a
-     short list;
-   - drafts the 75–100 words;
-   - renders the graphic with a library script;
-   - runs the review preset against ai-slop-detector and the format rules, and
-     fixes what it flags;
-   - files a decision card with the text and the graphic.
-4. Don approves the card. If a gated send-email tool exists, approving sends the
-   reply. Otherwise Don sends it himself. The task closes. No email means no
-   entry, and that's intended.
+**Downtown Dialog.** The `email.new_mail` binding on Don's mailbox opens a
+triage task with Don as the subject. Triage applies Don's standing rule and
+handoff list and creates "Downtown Dialog: January, due the 27th" for Marketing
+(extracted fields, no subject), or comments on the open one. Marketing loads its
+skill, pulls events with a cheap subagent, drafts, renders the graphic with a
+script, runs the review preset and files a card. Don approves; he sends the
+reply, or a gated send-email tool does if one exists.
 
-**Colorado sales tax (recurring task)**
-- "Colorado sales tax: January" is in the finance role, assigned to the Finance
-  Analyst. It wakes on the 2nd and is due the 20th.
-- Square and the distribution workbook are pulled with `save_to`, then the four
-  `sales-tax/` stages run as library scripts. A script's "needs an answer" stop
-  (exit 3) becomes a question on a card. `config.json` is a kept file.
-- The card holds `return.md` with the tie-out. Don keys it into SUTS (no API) and
-  pays. Closing the task creates February's.
+**Colorado sales tax.** A `schedule` binding creates "Colorado sales tax:
+{month}" in the finance role for the Finance Analyst on the 2nd, due the 20th.
+Square and the distribution workbook are pulled with `save_to`, then the four
+`sales-tax/` stages run as library scripts. A script's "needs an answer" stop
+(exit 3) becomes a question on a card. `config.json` is a kept file. The card
+holds `return.md` with the tie-out; Don keys it into SUTS and pays.
 
-**Month-end sales report and burn rate.** The same shape as sales tax: a
-recurring task for the Finance Analyst, data pulled with `save_to`, the existing
-scripts, per-month `config.json` kept files, and a card. Judgment calls such as
-one-time costs and the groups narrative stay with the person.
+**Month-end sales report and burn rate.** The same shape as sales tax.
 
-**Commission, brew plan, wholesale refresh.** Sensor or scheduled scripts with no
-model call. They open a task only on failure or stale data, and file a card or a
-gated Drive write.
+**Commission, brew plan, wholesale refresh.** Scheduled scripts with no model
+call. They open a task only on failure or stale data.
 
-**Event promos.** The events sync opens a task for the role when a promo item
-comes due, with a dedup key. Marketing drafts and files a card. Marking the
-promo done when its card is approved needs a small generic "card resolved"
-callback, because decision cards don't wake runs today.
+**Event promos.** `events.promo_due` opens the task; Marketing drafts and files
+a card. Marking the promo done when its card is approved uses a generic Go
+"card resolved" hook that apps register; it does not wake a run.
 
 **Not on Kit:** offer letters, payroll, receipts, QuickBooks credentials and the
-legacy orders file (it holds customer ids). Kept files sync to Kit's store, so
-keeping data local would need a new runner-local, never-synced file kind. Decide
-that before any finance agent touches those.
+legacy orders file (it holds customer ids). Decide on runner-local, never-synced
+files before any finance agent touches those.
 
-## 6. Build list (on `agent-sandbox`)
+## 8. Build list (on `agent-sandbox`)
 
-1. Recurring tasks with a wake date; runs triggered only by tasks.
-2. The mail sensor job (moves the triage guarantees out of the agent schedule).
-3. Routing: per-person standing rules, the per-person handoff list, enforced in
-   the task tool with extracted fields only.
-4. Promo items opening tasks, plus the generic card-resolved callback.
-5. Remove agent schedules, fan-out, built-in agents, templates and the app
-   trigger tools. Update the console and MCP to match (tool parity).
-6. `run_subagent` with the guards in section 3, plus skill-declared presets.
-7. `save_to` on read tools.
-8. Rename Copywriter to Marketing.
+1. This doc.
+2. Trigger registry, `trigger_bindings`, `trigger_optins` (folding in the email
+   intake switch), the poll runner and the `Settled` path from run end
+   (including recovered and budget-skipped runs). Binding and opt-in tools on
+   both surfaces.
+3. `email.new_mail`: port the triage guarantees from the subject set, the
+   per-binding triage tables, quotas in `CreateForSubject`, the per-person
+   legacy switch, and the opt-in UI.
+4. `schedule` and `events.promo_due`.
+5. Remove agent cron schedules, fan-out, subject sets, built-ins
+   (`add_builtin_agent`, `builtin_kind`, templates, the on/off panel) and app
+   trigger tools. Re-key cron health, the review digest, spend and the console
+   from schedules to bindings (`cron_health.go`, `digest.go`, `web.go`,
+   `web_runs.go`, `budget_start.go`). The Schedules tab becomes Triggers.
+6. Routing: standing rules, the handoff list, enforcement in the task tool.
+7. `run_subagent` with the guards in section 5, plus skill presets.
+8. `save_to` on Square and Drive read tools.
+9. The card-resolved hook; promo done on approval.
+10. Rename Copywriter to Marketing.
 
-Who builds: Sonnet for each step, with an explicit model on every agent. Opus
-reviews only:
-- the mail sensor's guarantees (no lost mail, no replayed mail, poison skip);
-- the subject path;
-- routing enforcement;
-- the subagent guards (tool subset, never-allowed list, depth, spend, subject).
+Sonnet builds each step. Opus reviews the trigger guarantees (no lost mail, no
+replayed mail, poison skip, refused bindings), the subject path, routing
+enforcement and the subagent guards. `make prepush` before every commit. Never
+push. Prompts go in `prompts/*.tmpl`.
 
-`make prepush` before every commit. Never push.
-
-## 7. Open questions
+## 9. Open questions
 
 - Is there a gated send-email tool for agents? If not, Downtown Dialog's last
   step is manual.
-- Graphic and PDF rendering on the runner (Chrome and fonts in the sandbox
-  image).
-- Agent tools for Drive: download, replace in place, save to a folder (writes
-  gated).
+- Graphic and PDF rendering on the runner (Chrome and fonts in the sandbox image).
+- Agent tools for Drive: download, replace in place, save to a folder (writes gated).
 - Can Kit's Square app reach the reporting API (`ProductMixReport`) from the
   server? Not confirmed.
 - QuickBooks: read first, then gated writes. Or a runner-local connector so the
