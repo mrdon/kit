@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/mrdon/kit/internal/delegations"
 	"github.com/mrdon/kit/internal/models"
 	"github.com/mrdon/kit/internal/services"
 	"github.com/mrdon/kit/internal/tools"
@@ -109,6 +110,10 @@ func (s *CardService) CreateGateCard(
 	}
 
 	in.RoleScopes, in.UserScopes = gateScopes(ec, preview)
+	var err error
+	if in.Private, err = s.delegatedRun(ctx, ec); err != nil {
+		return uuid.Nil, "", err
+	}
 	card, err := s.CreateDecision(ctx, caller, in)
 	if err != nil {
 		return uuid.Nil, "", fmt.Errorf("creating gate card: %w", err)
@@ -121,6 +126,16 @@ func (s *CardService) CreateGateCard(
 		cardURL = fmt.Sprintf("%s/%s/#cards:decision:%s", s.baseURL, ec.Tenant.Slug, card.ID)
 	}
 	return card.ID, cardURL, nil
+}
+
+// delegatedRun reports whether the call is an agent's, in a run about a
+// person who has delegated something to it: its cards are the person's
+// alone, hidden even from admins.
+func (s *CardService) delegatedRun(ctx context.Context, ec *tools.ExecContext) (bool, error) {
+	if ec.User == nil || !ec.User.IsAgent || ec.SubjectUserID == nil || ec.Tenant == nil {
+		return false, nil
+	}
+	return delegations.HasAny(ctx, s.pool, ec.Tenant.ID, *ec.SubjectUserID, ec.User.ID)
 }
 
 // gateScopes is who sees a gate card. A tool that prepared its own card

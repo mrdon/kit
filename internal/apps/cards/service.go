@@ -396,7 +396,11 @@ func (s *CardService) Get(ctx context.Context, c *services.Caller, cardID uuid.U
 	if card == nil {
 		return nil, services.ErrNotFound
 	}
-	if !c.IsAdmin {
+	private, err := s.isPrivate(ctx, c.TenantID, cardID)
+	if err != nil {
+		return nil, err
+	}
+	if !c.IsAdmin || private {
 		ok, err := s.callerCanSee(ctx, c, cardID)
 		if err != nil {
 			return nil, err
@@ -406,6 +410,15 @@ func (s *CardService) Get(ctx context.Context, c *services.Caller, cardID uuid.U
 		}
 	}
 	return card, nil
+}
+
+// isPrivate reports whether the card is hidden from admins outside its scopes.
+func (s *CardService) isPrivate(ctx context.Context, tenantID, cardID uuid.UUID) (bool, error) {
+	var private bool
+	if err := s.pool.QueryRow(ctx, `SELECT private FROM app_cards WHERE tenant_id = $1 AND id = $2`, tenantID, cardID).Scan(&private); err != nil {
+		return false, fmt.Errorf("checking whether a card is private: %w", err)
+	}
+	return private, nil
 }
 
 // ListDecisions returns decision cards matching the filter, visible to the caller.

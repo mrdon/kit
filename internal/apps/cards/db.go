@@ -34,10 +34,10 @@ func createCardTx(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID, i
 		ExpiresAt: in.ExpiresAt,
 	}
 	if err := tx.QueryRow(ctx, `
-		INSERT INTO app_cards (id, tenant_id, kind, title, body, state, expires_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		INSERT INTO app_cards (id, tenant_id, kind, title, body, state, expires_at, private)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 		RETURNING created_at, updated_at`,
-		cardID, tenantID, in.Kind, in.Title, in.Body, CardStatePending, in.ExpiresAt,
+		cardID, tenantID, in.Kind, in.Title, in.Body, CardStatePending, in.ExpiresAt, in.Private,
 	).Scan(&card.CreatedAt, &card.UpdatedAt); err != nil {
 		return nil, fmt.Errorf("inserting card: %w", err)
 	}
@@ -218,10 +218,16 @@ func listCards(ctx context.Context, pool *pgxpool.Pool, tenantID, userID uuid.UU
 	var b strings.Builder
 	b.WriteString(baseCardQuery)
 	args := []any{tenantID}
-	argN := 1
+	var argN int
 
 	if isAdmin {
-		b.WriteString(` WHERE c.tenant_id = $1`)
+		// An admin sees every card but a private one they are not scoped to.
+		scopeSQL, scopeArgs := models.ScopeFilterIDs("sc2", 2, userID, roleIDs)
+		b.WriteString(` WHERE c.tenant_id = $1 AND (NOT c.private OR EXISTS (
+			SELECT 1 FROM app_card_scopes s2 JOIN scopes sc2 ON sc2.id = s2.scope_id
+			WHERE s2.tenant_id = c.tenant_id AND s2.card_id = c.id AND (` + scopeSQL + `)))`)
+		args = append(args, scopeArgs...)
+		argN = 1 + len(scopeArgs)
 	} else {
 		scopeSQL, scopeArgs := models.ScopeFilterIDs("sc", 2, userID, roleIDs)
 		b.WriteString(` JOIN app_card_scopes s ON s.card_id = c.id JOIN scopes sc ON sc.id = s.scope_id WHERE c.tenant_id = $1 AND (`)

@@ -1,0 +1,315 @@
+package agents
+
+// Delegations in runs: an agent that holds mail.read / mail.send from a
+// person reads and sends as them, every send on a card only they can see.
+
+import (
+	"encoding/json"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/mrdon/kit/internal/apps/cards"
+	"github.com/mrdon/kit/internal/apps/email"
+	"github.com/mrdon/kit/internal/apps/email/emailtest"
+	"github.com/mrdon/kit/internal/apps/task"
+	"github.com/mrdon/kit/internal/delegations"
+)
+
+const (
+	danaID = "<dana-1@acme.test>"
+	mayaAt = "maya@gravity.test"
+)
+
+func (m *mailWorld) delegate(agent string, perms ...string) {
+	m.t.Helper()
+	for _, p := range perms {
+		if _, err := delegations.NewService(m.pool).Grant(m.ctx, m.maya, agent, p); err != nil {
+			m.t.Fatalf("delegating %s: %v", p, err)
+		}
+	}
+}
+
+// subjectTask is what route_task leaves for an agent that holds mail.read:
+// a task in the agent's role about Maya (the task test covers route_task's
+// own part), which is a reply to Dana's message.
+func (m *mailWorld) subjectTask(agent uuid.UUID, replyID string) *task.Task {
+	m.t.Helper()
+	res, err := task.Service().OpenForAgent(m.ctx, task.AgentTask{
+		TenantID: m.tenant.ID, App: "test", AgentUserID: agent, RoleName: roleMarketing,
+		Title: "Reply to Dana", DedupKey: "t:" + uuid.NewString(), Subject: &m.maya.UserID,
+	})
+	if err != nil || res.Task == nil {
+		m.t.Fatalf("opening the task: %v %q", err, res.Skipped)
+	}
+	if _, err := m.pool.Exec(m.ctx, `
+		UPDATE app_tasks SET from_mail = true, from_mail_user_id = $3,
+			reply_message_id = $4, reply_from = $5, reply_subject = $6
+		WHERE tenant_id = $1 AND id = $2`, m.tenant.ID, res.Task.ID, m.maya.UserID,
+		nilIf(replyID), "Dana <dana@acme.test>", "Sponsoring the panel"); err != nil {
+		m.t.Fatalf("marking the task: %v", err)
+	}
+	return res.Task
+}
+
+func nilIf(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
+type cardScope struct {
+	Users []uuid.UUID
+	Roles int
+}
+
+func (m *mailWorld) pendingScopes() []cardScope {
+	m.t.Helper()
+	rows, err := m.pool.Query(m.ctx, `
+		SELECT COALESCE(array_agg(s.user_id) FILTER (WHERE s.user_id IS NOT NULL), '{}'), count(*) FILTER (WHERE s.role_id IS NOT NULL)
+		FROM app_cards c JOIN app_card_scopes cs ON cs.card_id = c.id AND cs.tenant_id = c.tenant_id
+		JOIN scopes s ON s.id = cs.scope_id AND s.tenant_id = cs.tenant_id
+		WHERE c.tenant_id = $1 AND c.state = 'pending' GROUP BY c.id`, m.tenant.ID)
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []cardScope
+	for rows.Next() {
+		var s cardScope
+		if err := rows.Scan(&s.Users, &s.Roles); err != nil {
+			m.t.Fatal(err)
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+func delegatedWorld(t *testing.T) (*mailWorld, *AgentDetail) {
+	t.Helper()
+	m := newMailWorldBare(t)
+	m.mailbox(m.maya, mayaAt).Deliver(emailtest.Mail{From: "dana@acme.test", Subject: "Sponsoring the panel", MessageID: "dana-1@acme.test", Text: "Can you sponsor the panel?"})
+	events := m.agent("Events", "search_emails", "read_email", "send_email")
+	return m, events
+}
+
+func sendCall() map[string]any {
+	return map[string]any{"to": []string{"dana@acme.test"}, "subject": "Re: Sponsoring the panel", "body": "Yes, we would be glad to."}
+}
+
+// The whole path: the agent reads Maya's mail, its send files a card only
+// Maya can see and answer, and her approval sends it from her mailbox,
+// threaded under the message the task replies to.
+func TestDelegatedRun_SendsAsThePersonOnTheirOwnCardThreaded(t *testing.T) {
+	m, events := delegatedWorld(t)
+	m.delegate("Events", delegations.MailRead, delegations.MailSend)
+	m.subjectTask(events.UserID, danaID)
+	m.llm.script(
+		callTool("search_emails", map[string]any{"query": "from:dana"}),
+		callTool("send_email", sendCall()),
+	)
+	m.runDue()
+
+	run := m.onlyRun()
+	if run.Status != StatusWaitingDecision || run.OnBehalfOf == nil || *run.OnBehalfOf != m.maya.UserID {
+		t.Fatalf("run = %s / %q about %v, want parked on a card, about Maya", run.Status, run.Error, run.OnBehalfOf)
+	}
+	if text := requestText(t, m.llm.calls()[1]); !strings.Contains(text, "Sponsoring the panel") {
+		t.Fatalf("the agent did not read Maya's mail through the delegation: %s", text)
+	}
+	scopes := m.pendingScopes()
+	if len(scopes) != 1 || len(scopes[0].Users) != 1 || scopes[0].Users[0] != m.maya.UserID || scopes[0].Roles != 0 {
+		t.Fatalf("card scopes = %+v, want Maya alone", scopes)
+	}
+	cardID := m.cardIDs()[0]
+	cs := cards.ServiceForGating()
+	for who, c := range map[string]string{"the admin": "admin", "another member": "omar"} {
+		caller := m.admin
+		if c == "omar" {
+			caller = m.omar
+		}
+		if _, err := cs.Get(m.ctx, caller, cardID); err == nil {
+			t.Errorf("%s could open Maya's send card", who)
+		}
+		if _, err := cs.ResolveDecision(m.ctx, caller, cardID, "approve", nil); err == nil {
+			t.Errorf("%s approved Maya's send", who)
+		}
+	}
+	if n := len(m.imap.Sent()); n != 0 {
+		t.Fatalf("%d messages went out before approval", n)
+	}
+	card, err := cs.Get(m.ctx, m.maya, cardID)
+	if err != nil {
+		t.Fatalf("Maya opening her card: %v", err)
+	}
+	shown, _ := json.Marshal(card)
+	for _, want := range []string{"Built from an email to Maya Marketing", `Reply to \"Dana \\u003cdana@acme.test\\u003e\", re:`, "in_reply_to", "dana-1@acme.test"} {
+		if !strings.Contains(string(shown), want) {
+			t.Errorf("the card does not show %q: %s", want, shown)
+		}
+	}
+	if _, err := cs.ResolveDecision(m.ctx, m.maya, cardID, "approve", nil); err != nil {
+		t.Fatalf("Maya approving: %v", err)
+	}
+	sent := m.imap.Sent()
+	if len(sent) != 1 {
+		t.Fatalf("%d messages sent, want 1", len(sent))
+	}
+	if sent[0].Login != mayaAt {
+		t.Errorf("sent from the account %q, want Maya's %q", sent[0].Login, mayaAt)
+	}
+	if got := sent[0].Header.Get("In-Reply-To"); got != danaID {
+		t.Errorf("In-Reply-To = %q, want the stored Message-ID %q", got, danaID)
+	}
+	if got := sent[0].Header.Get("References"); !strings.Contains(got, danaID) {
+		t.Errorf("References = %q", got)
+	}
+}
+
+// What the model sets itself for threading is kept; only the empty is filled.
+func TestDelegatedRun_KeepsAThreadTheModelSet(t *testing.T) {
+	m, events := delegatedWorld(t)
+	m.delegate("Events", delegations.MailRead, delegations.MailSend)
+	m.subjectTask(events.UserID, danaID)
+	call := sendCall()
+	call["in_reply_to"] = "<other@x.test>"
+	m.llm.script(callTool("send_email", call))
+	m.runDue()
+	if _, err := cards.ServiceForGating().ResolveDecision(m.ctx, m.maya, m.cardIDs()[0], "approve", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.imap.Sent()[0].Header.Get("In-Reply-To"); got != "<other@x.test>" {
+		t.Errorf("In-Reply-To = %q, the model's own value was overwritten", got)
+	}
+}
+
+// Without mail.send there is no send tool at all, and without mail.read no
+// mailbox tool; neither can be reached by calling the handler directly.
+func TestDelegatedRun_EachPermissionOpensOnlyItsOwnTools(t *testing.T) {
+	cases := []struct {
+		perms           []string
+		wantRead, wantS bool
+	}{
+		{nil, false, false},
+		{[]string{delegations.MailRead}, true, false},
+		{[]string{delegations.MailSend}, false, true},
+		{[]string{delegations.MailRead, delegations.MailSend}, true, true},
+	}
+	for _, tc := range cases {
+		m, events := delegatedWorld(t)
+		m.delegate("Events", tc.perms...)
+		m.subjectTask(events.UserID, danaID)
+		m.llm.script(finishOnly("nothing to do"))
+		m.runDue()
+		offered := toolsOffered(m.llm.calls()[0])
+		if got := slices.Contains(offered, "read_email"); got != tc.wantRead {
+			t.Errorf("%v: read_email offered = %v, want %v", tc.perms, got, tc.wantRead)
+		}
+		if got := slices.Contains(offered, "send_email"); got != tc.wantS {
+			t.Errorf("%v: send_email offered = %v, want %v", tc.perms, got, tc.wantS)
+		}
+		agentCaller := m.agentAbout(events.UserID, m.maya)
+		for need, want := range map[email.Access]bool{email.Read: tc.wantRead, email.Send: tc.wantS} {
+			_, err := email.MailboxOwner(m.ctx, m.pool, agentCaller, need)
+			if (err == nil) != want {
+				t.Errorf("%v: MailboxOwner(%v) err = %v, want allowed=%v", tc.perms, need, err, want)
+			}
+		}
+	}
+}
+
+// A person's own caller always has their own mailbox; an agent in a run
+// about nobody has none, whatever it holds.
+func TestMailboxOwner_PeopleAndRunsAboutNobody(t *testing.T) {
+	m, events := delegatedWorld(t)
+	m.delegate("Events", delegations.MailRead, delegations.MailSend)
+	for _, need := range []email.Access{email.Read, email.Send} {
+		if id, err := email.MailboxOwner(m.ctx, m.pool, m.maya, need); err != nil || id != m.maya.UserID {
+			t.Errorf("a person's own mailbox: %v %v", id, err)
+		}
+		if _, err := email.MailboxOwner(m.ctx, m.pool, m.agentAbout(events.UserID, nil), need); err == nil {
+			t.Error("an agent in a run about nobody got a mailbox")
+		}
+		if _, err := email.MailboxOwner(m.ctx, m.pool, nil, need); err == nil {
+			t.Error("no caller got a mailbox")
+		}
+		// Omar delegated nothing: Maya's delegation says nothing about his mail.
+		if _, err := email.MailboxOwner(m.ctx, m.pool, m.agentAbout(events.UserID, m.omar), need); err == nil {
+			t.Error("a delegation from Maya opened Omar's mailbox")
+		}
+	}
+}
+
+// The agent reads only through a delegation or the person's own switched-on
+// mail intake: a subject run of another kind gets nothing.
+func TestDelegatedRun_ASubjectRunWithoutDelegationHasNoMailbox(t *testing.T) {
+	m, events := delegatedWorld(t)
+	tk := m.subjectTask(events.UserID, danaID)
+	m.llm.script(finishOnly("done"))
+	m.runDue()
+	if offered := toolsOffered(m.llm.calls()[0]); slices.Contains(offered, "read_email") || slices.Contains(offered, "send_email") {
+		t.Fatalf("an undelegated subject run was offered mail tools: %v", offered)
+	}
+	caller := m.agentAbout(events.UserID, m.maya)
+	caller.RunTaskID = &tk.ID
+	if _, err := email.MailboxOwner(m.ctx, m.pool, caller, email.Read); err == nil {
+		t.Error("an undelegated run on a mail-flavoured task opened the mailbox")
+	}
+}
+
+// Revoking mail.send cancels the agent's send cards for that person and
+// ends the run waiting on them; mail.read leaves them alone.
+func TestDelegatedRun_RevokingSendCancelsThePendingCard(t *testing.T) {
+	m, events := delegatedWorld(t)
+	m.delegate("Events", delegations.MailRead, delegations.MailSend)
+	m.subjectTask(events.UserID, danaID)
+	m.llm.script(callTool("send_email", sendCall()))
+	m.runDue()
+	if len(m.cardIDs()) != 1 {
+		t.Fatalf("%d pending cards", len(m.cardIDs()))
+	}
+	ds := delegations.NewService(m.pool)
+	if _, err := ds.Revoke(m.ctx, m.maya, "Events", delegations.MailRead); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.cardIDs()) != 1 {
+		t.Fatal("revoking mail.read cancelled the send card")
+	}
+	if _, err := ds.Revoke(m.ctx, m.maya, "Events", delegations.MailSend); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(m.cardIDs()); n != 0 {
+		t.Fatalf("%d cards still pending after revoking mail.send", n)
+	}
+	if run := m.onlyRun(); run.IsLive() {
+		t.Errorf("the run is still %s", run.Status)
+	}
+	if n := len(m.imap.Sent()); n != 0 {
+		t.Errorf("%d messages sent", n)
+	}
+}
+
+// Delegation does not let a person's agent act for someone else, or in a
+// run about nobody: other tenants' and other people's delegations are not seen.
+func TestDelegation_DoesNotCrossPeople(t *testing.T) {
+	m, events := delegatedWorld(t)
+	m.delegate("Events", delegations.MailRead)
+	if ok, _ := delegations.Has(m.ctx, m.pool, m.tenant.ID, m.omar.UserID, events.UserID, delegations.MailRead); ok {
+		t.Error("Maya's delegation counted for Omar")
+	}
+	if ok, _ := delegations.Has(m.ctx, m.pool, uuid.New(), m.maya.UserID, events.UserID, delegations.MailRead); ok {
+		t.Error("a delegation counted in another tenant")
+	}
+}
+
+func (m *mailWorld) cardIDs() []uuid.UUID {
+	m.t.Helper()
+	var out []uuid.UUID
+	for _, c := range m.pendingCards() {
+		out = append(out, c.ID)
+	}
+	return out
+}

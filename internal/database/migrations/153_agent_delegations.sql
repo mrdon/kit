@@ -12,6 +12,11 @@ CREATE TABLE agent_delegations (
 );
 CREATE INDEX agent_delegations_agent ON agent_delegations (tenant_id, agent_user_id);
 
+-- A card only the people it is scoped to can open or answer: unlike an
+-- ordinary card, an admin outside its scopes cannot see it either. A send an
+-- agent files while acting as a person is one.
+ALTER TABLE app_cards ADD COLUMN private BOOLEAN NOT NULL DEFAULT false;
+
 -- The message a routed task is a reply to, read off the batch by code (never
 -- written by the model): send_email on the task threads under it. The sender
 -- and subject are other people's words and are quoted wherever shown.
@@ -21,5 +26,6 @@ ALTER TABLE app_tasks
     ADD COLUMN reply_subject TEXT;
 
 -- +goose Down
+ALTER TABLE app_cards DROP COLUMN private;
 ALTER TABLE app_tasks DROP COLUMN reply_subject, DROP COLUMN reply_from, DROP COLUMN reply_message_id;
 DROP TABLE agent_delegations;

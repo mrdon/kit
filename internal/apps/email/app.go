@@ -8,6 +8,7 @@ import (
 	"context"
 	"log/slog"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 
@@ -72,30 +73,28 @@ func (a *App) RegisterAgentTools(ctx context.Context, registerer any, caller *se
 	if !ok {
 		return
 	}
-	if !a.callerHasAccount(ctx, caller) {
+	if caller == nil || a.pool == nil {
 		return
 	}
-	_, sendErr := MailboxOwner(ctx, a.pool, caller, Send)
-	registerEmailAgentTools(r, a, sendErr == nil)
+	// For a named agent this is the person its run is about, and only what
+	// they opened to it: with nothing opened no tool is offered at all.
+	uid, readErr := MailboxOwner(ctx, a.pool, caller, Read)
+	sendUID, sendErr := MailboxOwner(ctx, a.pool, caller, Send)
+	if readErr != nil {
+		uid = sendUID
+	}
+	if (readErr != nil && sendErr != nil) || !a.hasAccount(ctx, caller.TenantID, uid) {
+		return
+	}
+	registerEmailAgentTools(r, a, readErr == nil, sendErr == nil)
 }
 
-// callerHasAccount checks whether the given caller has a configured
-// email integration. Returns false on nil caller, unconfigured app, or
-// DB error — safe-default: hide the tools if we can't be sure they'll
-// work.
-func (a *App) callerHasAccount(ctx context.Context, caller *services.Caller) bool {
-	if caller == nil || a.pool == nil {
-		return false
-	}
-	// For a named agent this is the person its run is about: with no such
-	// person there is no mailbox, and the tools are not offered at all.
-	uid, err := MailboxOwner(ctx, a.pool, caller, Read)
+// hasAccount checks whether the person has a configured email integration.
+// Returns false on a DB error: hide the tools if we can't be sure they'll work.
+func (a *App) hasAccount(ctx context.Context, tenantID, userID uuid.UUID) bool {
+	integ, err := models.GetIntegration(ctx, a.pool, tenantID, Provider, AuthType, &userID)
 	if err != nil {
-		return false
-	}
-	integ, err := models.GetIntegration(ctx, a.pool, caller.TenantID, Provider, AuthType, &uid)
-	if err != nil {
-		slog.Warn("email: checking integration row for caller", "tenant_id", caller.TenantID, "user_id", caller.UserID, "error", err)
+		slog.Warn("email: checking integration row", "tenant_id", tenantID, "user_id", userID, "error", err)
 		return false
 	}
 	return integ != nil

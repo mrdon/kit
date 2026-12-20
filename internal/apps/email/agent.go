@@ -11,9 +11,9 @@ import (
 	"github.com/mrdon/kit/internal/tools/approval"
 )
 
-func registerEmailAgentTools(r *tools.Registry, a *App, withSend bool) {
+func registerEmailAgentTools(r *tools.Registry, a *App, withRead, withSend bool) {
 	for _, meta := range emailTools {
-		if meta.Name == "send_email" && !withSend {
+		if (meta.Name == "send_email" && !withSend) || (meta.Name != "send_email" && !withRead) {
 			continue
 		}
 		def := tools.Def{

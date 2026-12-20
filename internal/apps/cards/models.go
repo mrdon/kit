@@ -223,6 +223,9 @@ type CardCreateInput struct {
 	// per-participant vote card). Combines with RoleScopes additively
 	// — any matching scope grants visibility.
 	UserScopes []uuid.UUID
+	// Private hides the card from everyone outside its scopes, admins
+	// included (see app_cards.private).
+	Private bool
 
 	// Urgent triggers an immediate out-of-band push (Slack DM) via the
 	// configured PushNotifier in addition to the swipe-stack landing.
