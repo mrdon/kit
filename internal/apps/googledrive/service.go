@@ -34,12 +34,21 @@ type ListInput struct {
 // clamped to what an admin granted them before they get here).
 func allowed(c *services.Caller) bool { return c != nil && (c.IsAdmin || c.AgentUser) }
 
+// permitted is allowed plus the AgentByGrant rule: a named agent may use
+// the tools only on work an admin asked for (services.CheckAgentByGrant).
+func permitted(ctx context.Context, c *services.Caller) error {
+	if !allowed(c) {
+		return errForbidden
+	}
+	return services.CheckAgentByGrant(ctx, c)
+}
+
 var errForbidden = errors.New("Google Drive tools are for admins, and for agents an admin has granted them to") //nolint:staticcheck // shown to people
 
 // ListFolder is drive_list for both surfaces.
 func (a *App) ListFolder(ctx context.Context, caller *services.Caller, in ListInput) (string, error) {
-	if !allowed(caller) {
-		return "", errForbidden
+	if err := permitted(ctx, caller); err != nil {
+		return "", err
 	}
 	s, err := a.open(ctx, caller.TenantID, googlecalendar.ScopeDriveReadonly)
 	if err != nil {
@@ -134,8 +143,8 @@ type Download struct {
 // FetchFile is drive_download's read half, for both surfaces' tests and the
 // agent handler: bytes of a binary file, or the export of a native one.
 func (a *App) FetchFile(ctx context.Context, caller *services.Caller, fileID, exportAs string) (*Download, error) {
-	if !allowed(caller) {
-		return nil, errForbidden
+	if err := permitted(ctx, caller); err != nil {
+		return nil, err
 	}
 	s, err := a.open(ctx, caller.TenantID, googlecalendar.ScopeDriveReadonly)
 	if err != nil {

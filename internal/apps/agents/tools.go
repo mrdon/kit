@@ -214,6 +214,10 @@ func (s *AgentService) toolGrant(ctx context.Context, c *services.Caller, args t
 	}
 	effect, _ := ToolEffect(tool)
 	note := "It runs without asking."
+	if grantRevealsData(tool) {
+		note += " It shows admin-only data, and what the agent writes about it (summary, comments, replies, files in role folders) is visible to the roles the agent works in. " +
+			"Kit therefore lets the agent use it only on tasks an admin assigned, never on tasks about one person."
+	}
 	if effect == services.EffectExternal {
 		note = "It leaves Kit, so every call files an approval card for the task's team."
 	}

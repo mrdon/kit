@@ -46,6 +46,9 @@ func handleListShifts(a *App) tools.HandlerFunc {
 			return "", fmt.Errorf("parsing input: %w", err)
 		}
 		caller := ec.Caller()
+		if err := services.CheckAgentByGrant(ec.Ctx, caller); err != nil {
+			return "Error: " + err.Error(), nil
+		}
 		start, end, err := resolveRange(caller.Timezone, inp.Start, inp.End)
 		if err != nil {
 			return "Error: " + err.Error(), nil
@@ -98,6 +101,6 @@ func handleSalesReport(a *App) tools.HandlerFunc {
 		if err != nil {
 			return "", err
 		}
-		return rep.Header() + "\n" + summary + "\n" + rep.Totals(), nil
+		return rep.Header() + "\n" + summary + "\n" + rep.Totals() + "\n" + UntrustedNote, nil
 	}
 }

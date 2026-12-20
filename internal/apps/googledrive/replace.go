@@ -60,8 +60,8 @@ func (a *App) prepareReplace(ec *tools.ExecContext, input json.RawMessage) (tool
 	if in.FileID == "" || in.SourcePath == "" {
 		return tools.GatePlan{}, errors.New("file_id and source_path are both required")
 	}
-	if !allowed(ec.Caller()) {
-		return tools.GatePlan{}, errForbidden
+	if err := permitted(ec.Ctx, ec.Caller()); err != nil {
+		return tools.GatePlan{}, err
 	}
 	data, err := tools.ReadWorkspaceFile(ec, in.SourcePath, maxFileBytes)
 	if err != nil {
@@ -141,8 +141,8 @@ func handleReplace(a *App) tools.HandlerFunc {
 		if !ok {
 			return "", errors.New("drive_replace uploads only after a person approves its card")
 		}
-		if !allowed(ec.Caller()) {
-			return "", errForbidden
+		if err := permitted(ec.Ctx, ec.Caller()); err != nil {
+			return "", err
 		}
 		return a.uploadStaged(ec.Ctx, ec.Tenant.ID, cardID, token)
 	}

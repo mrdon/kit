@@ -17,6 +17,9 @@ type ReportParams struct {
 	Granularity string
 	LocationID  string
 	Start, End  time.Time
+	// RequestedEnd is the end the caller asked for when End was cut back to
+	// today (a day still trading is partial); zero otherwise.
+	RequestedEnd time.Time
 }
 
 // cell is one value: S for a text column, N for a numeric one (money in
@@ -31,28 +34,31 @@ type reportRow []cell
 // Report is a finished report: the columns and every row.
 type Report struct {
 	Params ReportParams
-	Cols   []reportCol
-	Rows   []reportRow
+	// OrdersFrom is the order_created_at floor Square injected, when it
+	// echoed one: the earliest order its data holds.
+	OrdersFrom time.Time
+	Cols       []reportCol
+	Rows       []reportRow
 }
 
-// FetchReport runs a report against Square and returns every row.
+// FetchReport runs a report against Square and returns every row. The
+// range is cut into calendar months, one query each, and a month that
+// still fills a page is cut again: Square rejects an ORDER clause, so
+// limit/offset paging could repeat or skip rows, and no query here ever
+// needs a second page. Rows from the pieces are then summed by their text
+// columns, which is exact for every measure the reports use.
 func (c *Client) FetchReport(ctx context.Context, p ReportParams) (*Report, error) {
 	spec, ok := reportSpecs[p.Kind]
 	if !ok {
 		return nil, fmt.Errorf("unknown report %q", p.Kind)
 	}
-	rows, err := c.LoadReport(ctx, spec.query(p))
-	if err != nil {
-		return nil, err
-	}
 	rep := &Report{Params: p, Cols: spec.Cols}
-	for _, r := range rows {
-		row, err := spec.readRow(r)
-		if err != nil {
+	for _, w := range monthWindows(p.Start, p.End) {
+		if err := c.fetchWindow(ctx, spec, p, w[0], w[1], rep); err != nil {
 			return nil, err
 		}
-		rep.Rows = append(rep.Rows, row)
 	}
+	rep.mergeRows()
 	if spec.Granular {
 		rep.collapse(p.Granularity)
 	}
@@ -60,13 +66,62 @@ func (c *Client) FetchReport(ctx context.Context, p ReportParams) (*Report, erro
 	return rep, nil
 }
 
+// monthWindows cuts [start, end) at the first of each month.
+func monthWindows(start, end time.Time) [][2]time.Time {
+	var out [][2]time.Time
+	for s := start; s.Before(end); {
+		e := time.Date(s.Year(), s.Month()+1, 1, 0, 0, 0, 0, s.Location())
+		if e.After(end) {
+			e = end
+		}
+		out = append(out, [2]time.Time{s, e})
+		s = e
+	}
+	return out
+}
+
+// fetchWindow queries [start, end) with a single page, halving the window
+// while the page is full.
+func (c *Client) fetchWindow(ctx context.Context, spec reportSpec, p ReportParams, start, end time.Time, rep *Report) error {
+	q := spec.query(p, start, end)
+	q.Limit = reportingPageLimit
+	rows, floor, err := c.loadPage(ctx, q, start)
+	if err != nil {
+		return err
+	}
+	if len(rows) >= reportingPageLimit {
+		days := int(end.Sub(start).Hours() / 24)
+		if days < 2 {
+			return fmt.Errorf("square returned more than %d rows for %s; narrow the report", reportingPageLimit, start.Format(time.DateOnly))
+		}
+		mid := start.AddDate(0, 0, days/2)
+		if err := c.fetchWindow(ctx, spec, p, start, mid, rep); err != nil {
+			return err
+		}
+		return c.fetchWindow(ctx, spec, p, mid, end, rep)
+	}
+	if !floor.IsZero() && (rep.OrdersFrom.IsZero() || floor.Before(rep.OrdersFrom)) {
+		rep.OrdersFrom = floor
+	}
+	for _, r := range rows {
+		row, err := spec.readRow(r)
+		if err != nil {
+			return err
+		}
+		rep.Rows = append(rep.Rows, row)
+	}
+	return nil
+}
+
+// mergeKeys sums rows that share every text column, which is what the
+// pieces of a split range look like.
 // query builds the Cube query. Granular reports always ask for the day
 // dimension; the month and total views are sums over those rows.
-func (s reportSpec) query(p ReportParams) reportingQuery {
+func (s reportSpec) query(p ReportParams, start, end time.Time) reportingQuery {
 	q := reportingQuery{
 		Segments: s.Segments,
 		TimeDimensions: []reportingTimeDimension{
-			{Dimension: s.TimeDim, DateRange: dateRange(p.Start, p.End.AddDate(0, 0, -1))},
+			{Dimension: s.TimeDim, DateRange: dateRange(start, end.AddDate(0, 0, -1))},
 		},
 	}
 	for _, c := range s.Cols {
@@ -118,9 +173,7 @@ func (r *Report) collapse(gran string) {
 		return
 	}
 	di := r.dateCol()
-	groups := map[string]reportRow{}
-	var order []string
-	for _, row := range r.Rows {
+	for i, row := range r.Rows {
 		row = append(reportRow(nil), row...)
 		switch {
 		case gran == granMonth && len(row[di].S) >= 7:
@@ -128,6 +181,19 @@ func (r *Report) collapse(gran string) {
 		case gran == granTotal:
 			row[di].S = ""
 		}
+		r.Rows[i] = row
+	}
+	r.mergeRows()
+	if gran == granTotal {
+		r.dropDate(di)
+	}
+}
+
+// mergeRows sums rows with the same text columns, keeping first-seen order.
+func (r *Report) mergeRows() {
+	groups := map[string]reportRow{}
+	var order []string
+	for _, row := range r.Rows {
 		key := r.keyOf(row)
 		if g, ok := groups[key]; ok {
 			for i, c := range r.Cols {
@@ -137,15 +203,12 @@ func (r *Report) collapse(gran string) {
 			}
 			continue
 		}
-		groups[key] = row
+		groups[key] = append(reportRow(nil), row...)
 		order = append(order, key)
 	}
-	r.Rows = r.Rows[:0]
+	r.Rows = r.Rows[:0:0]
 	for _, k := range order {
 		r.Rows = append(r.Rows, groups[k])
-	}
-	if gran == granTotal {
-		r.dropDate(di)
 	}
 }
 

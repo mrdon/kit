@@ -40,7 +40,7 @@ func fixtureRows(day1, day2 string) map[string][]map[string]any {
 				"ProductMixReport.items_sold_quantity": 5.0, "ProductMixReport.gross_sales": 30.0, "ProductMixReport.net_sales": 27.25},
 		},
 		"DiscountsAndComps": {
-			{"DiscountsAndComps.discount_name": "Regular", "DiscountsAndComps.discount_amount": -12.5,
+			{"_date": day1, "DiscountsAndComps.discount_name": "Regular", "DiscountsAndComps.discount_amount": -12.5,
 				"DiscountsAndComps.discount_amount_sales_only": -12.0, "DiscountsAndComps.discount_amount_returns_only": -0.5,
 				"DiscountsAndComps.comp_reason": "Spill", "DiscountsAndComps.comp_amount_sales_only": -7.0,
 				"DiscountsAndComps.comps_applied_count": 2.0},
@@ -73,10 +73,14 @@ func TestSalesReport_Kinds(t *testing.T) {
 		if q.TimeDimensions[0].Dimension != tdSales || len(q.Filters) != 0 || len(q.Segments) != 0 {
 			t.Errorf("query = %+v", q)
 		}
-		// The end date is exclusive: Square is asked up to the day before it.
+		// The end date is exclusive: Square is asked up to the day before
+		// it, one query per calendar month, the first starting at start.
 		want := dateRange(mustDate(t, start), mustDate(t, end).AddDate(0, 0, -1))
-		if got := q.TimeDimensions[0].DateRange; got[0] != want[0] || got[1] != want[1] {
-			t.Errorf("dateRange = %v, want %v", got, want)
+		if got := w.fake.qs[0].TimeDimensions[0].DateRange[0]; got != want[0] {
+			t.Errorf("first window starts %v, want %v", got, want[0])
+		}
+		if got := q.TimeDimensions[0].DateRange[1]; got != want[1] {
+			t.Errorf("last window ends %v, want %v", got, want[1])
 		}
 		if len(rep.Rows) != 2 || rep.Rows[0][2].S != d1 {
 			t.Fatalf("rows = %+v (want sorted by date, %s first)", rep.Rows, d1)
@@ -239,7 +243,7 @@ func TestSalesReport_NotConnectedAndIsolation(t *testing.T) {
 	if _, err := w.app.SalesReport(context.Background(), w.caller(other, otherAdmin), in); err != nil {
 		t.Fatal(err)
 	}
-	if got := w.fake.auth[1]; got != "Bearer token-other" {
+	if got := w.fake.auth[len(w.fake.auth)-1]; got != "Bearer token-other" {
 		t.Errorf("second workspace Authorization = %q", got)
 	}
 	// A caller cannot name another workspace: the tenant comes from the caller.

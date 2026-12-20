@@ -258,6 +258,7 @@ type world struct {
 }
 
 func newWorld(t *testing.T) *world {
+	allowAgentRequests(t)
 	t.Helper()
 	pool := testdb.Open(t)
 	enc, err := crypto.NewEncryptor(strings.Repeat("cd", 32))
@@ -377,4 +378,14 @@ func newSandbox(t *testing.T) *sandbox {
 	})
 	t.Cleanup(func() { tools.SetWorkspaceSaver(nil); tools.SetWorkspaceReader(nil) })
 	return sb
+}
+
+// allowAgentRequests stands in for the agents app's check that an admin
+// asked for the run's work (services.AgentRequesterCheck); that check has
+// its own tests in the agents package.
+func allowAgentRequests(t *testing.T) {
+	t.Helper()
+	old := services.AgentRequesterCheck
+	services.AgentRequesterCheck = func(context.Context, *services.Caller) error { return nil }
+	t.Cleanup(func() { services.AgentRequesterCheck = old })
 }

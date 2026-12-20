@@ -49,6 +49,7 @@ var neverGrantable = map[string]bool{
 var (
 	catalogOnce sync.Once
 	catalog     map[string]services.ToolEffect
+	byGrant     = map[string]bool{}
 )
 
 // toolEffects returns every classified tool and its effect. Built once:
@@ -60,6 +61,9 @@ func toolEffects() map[string]services.ToolEffect {
 			for _, m := range metas {
 				if m.Effect != "" {
 					c[m.Name] = m.Effect
+				}
+				if m.AgentByGrant {
+					byGrant[m.Name] = true
 				}
 			}
 		}
@@ -82,6 +86,13 @@ func toolEffects() map[string]services.ToolEffect {
 		catalog = c
 	})
 	return catalog
+}
+
+// grantRevealsData reports whether a tool is an AgentByGrant one: it shows
+// admin-only data, so granting it comes with a warning.
+func grantRevealsData(name string) bool {
+	toolEffects()
+	return byGrant[name]
 }
 
 // ToolEffect returns a tool's effect, and false for an unclassified tool.

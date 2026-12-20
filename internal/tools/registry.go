@@ -608,6 +608,12 @@ func (r *Registry) ExecuteWithResult(ec *ExecContext, name string, input json.Ra
 		})
 		return ExecResult{}, fmt.Errorf("tool %q not permitted by job policy", name)
 	}
+	if def.AgentByGrant && ec.User != nil && ec.User.IsAgent {
+		if err := services.CheckAgentByGrant(ec.Ctx, ec.Caller()); err != nil {
+			return ExecResult{}, err
+		}
+	}
+
 	if pinned := ec.JobPolicy.PinnedFor(name); len(pinned) > 0 {
 		merged, changed, err := models.MergePinnedArgs(input, pinned)
 		if err != nil {

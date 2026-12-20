@@ -109,6 +109,9 @@ func (s *AgentService) onTaskEvent(ctx context.Context, ev task.AgentWork) {
 	var err error
 	switch ev.Kind {
 	case task.AgentWorkAssigned:
+		if rerr := s.recordRequester(ctx, t.TenantID, t.ID, ev.Caller.UserID); rerr != nil {
+			slog.Error("recording the task's requester", "task_id", t.ID, "error", rerr)
+		}
 		err = s.wake(ctx, t, TriggerTask, ev.Caller.UserID)
 	case task.AgentWorkComment:
 		if !task.IsClosed(t.Status) {

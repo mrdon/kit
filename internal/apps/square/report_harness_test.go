@@ -28,6 +28,32 @@ type fakeSquare struct {
 	rows map[string][]map[string]any // view prefix ("Sales", ...) -> rows
 	qs   []reportingQuery
 	auth []string
+	// injected is the filter list Square echoes back.
+	injected []reportingFilter
+	// full, when it returns true for a query, makes the answer a full page.
+	full func(q reportingQuery) bool
+}
+
+// rowsInRange keeps the rows whose date column (a key ending local_date,
+// or "_date" for views without one) is inside the query's date range.
+func rowsInRange(rows []map[string]any, q reportingQuery) []map[string]any {
+	if len(q.TimeDimensions) == 0 || len(q.TimeDimensions[0].DateRange) < 2 {
+		return rows
+	}
+	lo, hi := q.TimeDimensions[0].DateRange[0][:10], q.TimeDimensions[0].DateRange[1][:10]
+	var out []map[string]any
+	for _, r := range rows {
+		day := ""
+		for k, v := range r {
+			if strings.HasSuffix(k, "local_date") || k == "_date" {
+				day, _ = v.(string)
+			}
+		}
+		if day == "" || (day >= lo && day <= hi) {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 func newFakeSquare(t *testing.T, rows map[string][]map[string]any) *fakeSquare {
@@ -49,7 +75,17 @@ func newFakeSquare(t *testing.T, rows map[string][]map[string]any) *fakeSquare {
 			view, _, _ = strings.Cut(req.Query.TimeDimensions[0].Dimension, ".")
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"data": f.rows[view]})
+		data := rowsInRange(f.rows[view], req.Query)
+		if f.full != nil && f.full(req.Query) {
+			data = make([]map[string]any, reportingPageLimit)
+			for i := range data {
+				data[i] = map[string]any{}
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data":  data,
+			"query": map[string]any{"filters": f.injected},
+		})
 	}))
 	t.Cleanup(f.srv.Close)
 	return f
@@ -87,6 +123,9 @@ type reportWorld struct {
 
 func newReportWorld(t *testing.T, rows map[string][]map[string]any) *reportWorld {
 	t.Helper()
+	old := services.AgentRequesterCheck
+	services.AgentRequesterCheck = func(context.Context, *services.Caller) error { return nil }
+	t.Cleanup(func() { services.AgentRequesterCheck = old })
 	pool := testdb.Open(t)
 	enc, err := crypto.NewEncryptor(strings.Repeat("ab", 32))
 	if err != nil {

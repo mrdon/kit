@@ -107,6 +107,7 @@ func (a *AgentsApp) Init(pool *pgxpool.Pool) {
 		CheckCode:   a.svc.checkCodeTrigger,
 		CodeWake:    a.svc.codeWake,
 	}
+	services.AgentRequesterCheck = a.svc.checkRequesterAdmin
 	cards.SetAgentAnswerHook(a.svc.onCardAnswered)
 	agenthooks.SetTaskOfJob(a.svc.taskOfJob)
 	services.OnAgentRolesChanged = a.svc.onRolesChanged

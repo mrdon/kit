@@ -80,7 +80,18 @@ func parseReportParams(in reportInput, tz string, now time.Time) (ReportParams, 
 	if err != nil {
 		return ReportParams{}, err
 	}
-	return ReportParams{Kind: spec.Kind, Granularity: gran, LocationID: strings.TrimSpace(in.LocationID), Start: start, End: end}, nil
+	rp := ReportParams{Kind: spec.Kind, Granularity: gran, LocationID: strings.TrimSpace(in.LocationID), Start: start, End: end}
+	// A day still trading is a partial day that reads as a real one, so the
+	// range stops at the start of today.
+	local := now.In(start.Location())
+	today := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, start.Location())
+	if end.After(today) {
+		rp.End, rp.RequestedEnd = today, end
+	}
+	if !rp.End.After(rp.Start) {
+		return ReportParams{}, errors.New("that range has no finished day in it: today is still trading, so Square's figures for it are partial; ask for days before today")
+	}
+	return rp, nil
 }
 
 // SalesReport is the shared core of both tool surfaces: it checks the
@@ -93,6 +104,9 @@ func parseReportParams(in reportInput, tz string, now time.Time) (ReportParams, 
 func (a *App) SalesReport(ctx context.Context, caller *services.Caller, in reportInput) (*Report, error) {
 	if caller == nil || (!caller.IsAdmin && !caller.AgentUser) {
 		return nil, errors.New("only workspace admins can read Square sales reports")
+	}
+	if err := services.CheckAgentByGrant(ctx, caller); err != nil {
+		return nil, err
 	}
 	p, err := parseReportParams(in, caller.Timezone, time.Now())
 	if err != nil {

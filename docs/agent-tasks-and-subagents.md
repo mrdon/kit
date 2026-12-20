@@ -394,7 +394,7 @@ push. Prompts go in `prompts/*.tmpl`.
   tool now exposes it to agents: sales per day/month/total, item mix, day of
   week by hour, discounts and comps. Admin-only for people; an agent needs a
   `grant_agent_tool` grant (AdminOnly is a rule about people, so a named agent
-  passes it and its grants clamp the run). Not covered: taxes by jurisdiction
+  passes it and its grants clamp the run; each call also checks that an admin asked for the run's work, because the results land where the task's role can read them). Not covered: taxes by jurisdiction
   (the sales view's `tax` column is the total), customer ZIPs, the draft-pour
   tap-days pull, and the catalog `modify_tax_basis` flag the sales-tax script
   joins to discounts (needs the Catalog API, not Reporting).
