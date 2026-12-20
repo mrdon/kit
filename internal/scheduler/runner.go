@@ -95,11 +95,11 @@ func RunJobNow(ctx context.Context, job *models.Job) error {
 func (s *Scheduler) dispatchTask(ctx context.Context, job *models.Job) {
 	r := runnerFor(string(job.JobType))
 	if r == nil {
-		// Returning the row to active without moving next_run_at would
-		// claim it again every tick, forever. Retire it with the reason
-		// instead; an admin can switch it back on if a runner returns.
-		slog.Warn("no job runner for job_type; retiring the row", "job_id", job.ID, "job_type", job.JobType)
-		s.retireJobWithoutRunner(ctx, *job)
+		// Returning the row due now would claim it again every tick; retiring
+		// it would let the old binary in a rolling deploy switch off a job
+		// type only the new binary knows. Defer it an hour instead.
+		slog.Warn("no job runner for job_type; deferring the row", "job_id", job.ID, "job_type", job.JobType)
+		s.deferJobWithoutRunner(ctx, *job)
 		return
 	}
 	// A job is one tenant's work, whichever runner takes it: any model
@@ -110,14 +110,14 @@ func (s *Scheduler) dispatchTask(ctx context.Context, job *models.Job) {
 	}
 }
 
-// retireJobWithoutRunner ends a claimed job no runner can take: inactive,
-// with the reason in last_error, so it is neither claimed again nor lost.
-func (s *Scheduler) retireJobWithoutRunner(ctx context.Context, job models.Job) {
+// deferJobWithoutRunner hands back a claimed job no runner can take, due
+// again in an hour with the reason in last_error: not lost, not hot-looped.
+func (s *Scheduler) deferJobWithoutRunner(ctx context.Context, job models.Job) {
 	ctx, cancel := releaseCtx(ctx)
 	defer cancel()
-	if err := models.RetireClaimedJob(ctx, s.pool, job.TenantID, job.ID, job.ClaimToken,
+	if err := models.DeferClaimedJob(ctx, s.pool, job.TenantID, job.ID, job.ClaimToken,
 		fmt.Sprintf("no runner for job type %s", job.JobType)); err != nil {
-		slog.Error("retiring a job with no runner", "job_id", job.ID, "error", err)
+		slog.Error("deferring a job with no runner", "job_id", job.ID, "error", err)
 	}
 }
 

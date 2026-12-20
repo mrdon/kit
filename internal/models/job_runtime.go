@@ -371,16 +371,20 @@ func RequeueJobForResumeTx(ctx context.Context, tx pgx.Tx, tenantID, jobID, resu
 	return nil
 }
 
-// RetireClaimedJob sets a job the caller holds the claim on inactive and
-// records why, so it is not claimed again.
-func RetireClaimedJob(ctx context.Context, pool *pgxpool.Pool, tenantID, jobID uuid.UUID, claim *uuid.UUID, reason string) error {
+// DeferClaimedJob hands back a job the caller holds the claim on, active
+// again but not due for an hour, with the reason in last_error. It is for
+// a row this binary has no runner for: in a rolling deploy the old binary
+// claims rows of a job type only the new one knows, so the row must not
+// be retired, and putting it back due now would claim it every tick.
+func DeferClaimedJob(ctx context.Context, pool *pgxpool.Pool, tenantID, jobID uuid.UUID, claim *uuid.UUID, reason string) error {
 	_, err := pool.Exec(ctx, `
-		UPDATE jobs SET status = $4, claimed_at = NULL, claim_token = NULL, last_error = $6
+		UPDATE jobs SET status = $4, claimed_at = NULL, claim_token = NULL, last_error = $6,
+		       next_run_at = now() + interval '1 hour'
 		WHERE tenant_id = $1 AND id = $2 AND status = $5
 		  AND claim_token IS NOT DISTINCT FROM $3
-	`, tenantID, jobID, claim, JobStatusInactive, JobStatusRunning, reason)
+	`, tenantID, jobID, claim, JobStatusActive, JobStatusRunning, reason)
 	if err != nil {
-		return fmt.Errorf("retiring a job with no runner: %w", err)
+		return fmt.Errorf("deferring a job with no runner: %w", err)
 	}
 	return nil
 }
