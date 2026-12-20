@@ -1,0 +1,251 @@
+package task
+
+// route_task: in a run about one person, hand a request found in their mail
+// to another agent (docs/agent-tasks-and-subagents.md, section 4). Nothing
+// the model passes decides where the task goes or how much of the email
+// travels. Code checks that the target is on the person's own handoff list
+// and still assignable, picks the role, builds the description from a few
+// extracted fields, and makes a task with no subject, so the receiving
+// agent never gets the person's memory or mail.
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/mrdon/kit/internal/models"
+	"github.com/mrdon/kit/internal/services"
+)
+
+const (
+	routeAskMax     = 500
+	routeAskedByMax = 200
+	routeTitleMax   = 120
+	routeKeyMax     = 80
+)
+
+var (
+	// ErrRouteNotSubjectRun: route_task works only in a run about a person.
+	ErrRouteNotSubjectRun = errors.New("route_task is only for a run about one person's mail")
+	// ErrRouteTarget: the target is not on this person's handoff list, is
+	// not an agent, or can no longer be given work by them. One answer for
+	// all, so the tool cannot be used to find out which agents exist.
+	ErrRouteTarget = errors.New("that agent is not on this person's handoff list, or can't take their work now")
+	// ErrRouteClosed: a task with this key was routed before and is closed.
+	ErrRouteClosed = errors.New("this request was already routed and the task is closed")
+)
+
+// RouteInput is what route_task takes: extracted fields only.
+type RouteInput struct {
+	Target   string
+	Key      string
+	Ask      string
+	Deadline *time.Time
+	AskedBy  string
+	Title    string
+}
+
+// RouteResult says what happened, and nothing of the task's own content.
+type RouteResult struct {
+	Commented bool
+	Title     string
+}
+
+func routeDedupKey(subject, target uuid.UUID, key string) string {
+	return fmt.Sprintf("route:%s:%s:%s", subject, target, key)
+}
+
+// routeInputError is a field the model can fix and send again.
+type routeInputError struct{ msg string }
+
+func (e *routeInputError) Error() string { return e.msg }
+
+// cleanField collapses whitespace so a field is one line, and refuses
+// anything over max (in characters).
+func cleanField(name, v string, max int, required bool) (string, error) {
+	v = strings.Join(strings.Fields(v), " ")
+	if v == "" && required {
+		return "", &routeInputError{name + " is required"}
+	}
+	if utf8.RuneCountInString(v) > max {
+		return "", &routeInputError{fmt.Sprintf("%s is %d characters; at most %d. Say it shorter", name, utf8.RuneCountInString(v), max)}
+	}
+	return v, nil
+}
+
+// validate cleans every field.
+func (in RouteInput) validate() (RouteInput, error) {
+	var err error
+	if in.Key, err = cleanField("key", in.Key, routeKeyMax, true); err != nil {
+		return in, err
+	}
+	if in.Ask, err = cleanField("what is asked", in.Ask, routeAskMax, true); err != nil {
+		return in, err
+	}
+	if in.AskedBy, err = cleanField("who asked", in.AskedBy, routeAskedByMax, false); err != nil {
+		return in, err
+	}
+	in.Title, err = cleanField("title", in.Title, routeTitleMax, true)
+	return in, err
+}
+
+// routeDescription builds the task text. It is the only text that travels:
+// the fields, in a fixed layout.
+func routeDescription(in RouteInput, person, agent string) string {
+	var b strings.Builder
+	b.WriteString("What is asked: " + in.Ask + "\n")
+	if in.AskedBy != "" {
+		b.WriteString("Asked by: " + in.AskedBy + "\n")
+	}
+	if in.Deadline != nil {
+		b.WriteString("Deadline: " + in.Deadline.Format("2006-01-02") + "\n")
+	}
+	fmt.Fprintf(&b, "\nRouted from %s's mail by %s. Only these details were passed on, not the email.", person, agent)
+	return b.String()
+}
+
+// RouteTask routes a request to another agent. c is the run's agent; the
+// person is its subject.
+func (s *TaskService) RouteTask(ctx context.Context, c *services.Caller, in RouteInput) (*RouteResult, error) {
+	if !isSubjectRun(c) {
+		return nil, ErrRouteNotSubjectRun
+	}
+	in, err := in.validate()
+	if err != nil {
+		return nil, err
+	}
+	subject := *c.SubjectUserID
+	target, roleID, err := s.routeTarget(ctx, c, subject, in.Target)
+	if err != nil {
+		return nil, err
+	}
+	k, batch, err := s.runBatch(ctx, c, subject)
+	if err != nil {
+		return nil, err
+	}
+	desc := routeDescription(in, s.userDisplayName(ctx, c.TenantID, subject), s.userDisplayName(ctx, c.TenantID, c.UserID))
+	scopeID, err := models.GetOrCreateScope(ctx, s.pool, c.TenantID, &roleID, nil)
+	if err != nil {
+		return nil, fmt.Errorf("finding the role's scope: %w", err)
+	}
+	t, err := newTask(c, CreateInput{
+		Title: in.Title, Description: desc, DueDate: in.Deadline, AssigneeUserID: &target,
+		DedupKey: routeDedupKey(subject, target, in.Key),
+	}, scopeID)
+	if err != nil {
+		return nil, err
+	}
+	prior, found, err := s.taskByKey(ctx, c.TenantID, t.DedupKey)
+	if err != nil {
+		return nil, err
+	}
+	if found {
+		return s.commentOnRouted(ctx, c, prior, in, desc)
+	}
+	if err := takeRunQuota(ctx, s.pool, k, batch, "pending_tasks"); err != nil {
+		return nil, err
+	}
+	existed, err := createTask(ctx, s.pool, t)
+	if err != nil || existed {
+		returnRunQuota(ctx, s.pool, k, batch)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("creating task: %w", err)
+	}
+	if existed {
+		return s.commentOnRouted(ctx, c, t, in, desc)
+	}
+	_ = appendEvent(ctx, s.pool, c.TenantID, t.ID, &c.UserID, "comment", "Routed from a person's mail", "", "")
+	notifyAgentWork(ctx, AgentWorkAssigned, c, t)
+	return &RouteResult{Title: in.Title}, nil
+}
+
+// taskByKey is the task that already has a dedup key; found is false when
+// none does.
+func (s *TaskService) taskByKey(ctx context.Context, tenantID uuid.UUID, key string) (t *Task, found bool, err error) {
+	t, err = scanTask(s.pool.QueryRow(ctx,
+		`SELECT `+taskColumns+` FROM app_tasks t WHERE t.tenant_id = $1 AND t.dedup_key = $2`, tenantID, key))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("looking for a routed task: %w", err)
+	}
+	return t, true, nil
+}
+
+// commentOnRouted adds the new fields to the open task a first email made,
+// rather than a second task. The triage agent cannot see that task (it is
+// in another role), so this code does it.
+func (s *TaskService) commentOnRouted(ctx context.Context, c *services.Caller, t *Task, in RouteInput, desc string) (*RouteResult, error) {
+	if isClosed(t.Status) {
+		return nil, ErrRouteClosed
+	}
+	if err := appendEvent(ctx, s.pool, c.TenantID, t.ID, &c.UserID, "comment", "Another email about this:\n"+desc, "", ""); err != nil {
+		return nil, err
+	}
+	if t.AssigneeUserID != nil && *t.AssigneeUserID != c.UserID {
+		notifyAgentWork(ctx, AgentWorkComment, c, t)
+	}
+	return &RouteResult{Commented: true, Title: in.Title}, nil
+}
+
+// routeTarget resolves the agent and the role its task goes in: the
+// target must be on the subject's own list and still assignable by the
+// subject, in a role they hold now.
+func (s *TaskService) routeTarget(ctx context.Context, c *services.Caller, subject uuid.UUID, ref string) (agent, role uuid.UUID, err error) {
+	agent, err = s.resolveAgent(ctx, c.TenantID, ref)
+	if errors.Is(err, ErrHandoffNoSuchAgent) {
+		return uuid.Nil, uuid.Nil, ErrRouteTarget
+	}
+	if err != nil {
+		return uuid.Nil, uuid.Nil, err
+	}
+	listed, err := s.onHandoffList(ctx, c.TenantID, subject, agent)
+	if err != nil {
+		return uuid.Nil, uuid.Nil, err
+	}
+	if !listed {
+		return uuid.Nil, uuid.Nil, ErrRouteTarget
+	}
+	person, err := s.subjectCaller(ctx, c.TenantID, subject)
+	if err != nil {
+		return uuid.Nil, uuid.Nil, err
+	}
+	role, _, ok, err := s.sharedRole(ctx, person, agent)
+	if err != nil {
+		return uuid.Nil, uuid.Nil, err
+	}
+	if !ok {
+		return uuid.Nil, uuid.Nil, ErrRouteTarget
+	}
+	return agent, role, nil
+}
+
+// routeToolText renders the tool's reply, and turns what the model can fix
+// into text rather than an error.
+func routeToolText(res *RouteResult, err error) (string, bool, error) {
+	switch {
+	case err == nil && res.Commented:
+		return fmt.Sprintf("commented: %s (already routed; the new details were added to it)", res.Title), false, nil
+	case err == nil:
+		return "created: " + res.Title, false, nil
+	case errors.Is(err, ErrRouteNotSubjectRun), errors.Is(err, ErrRouteTarget), errors.Is(err, ErrRouteClosed), errors.Is(err, errRunQuota):
+		msg := err.Error()
+		if errors.Is(err, errRunQuota) {
+			msg = "this run has already made as many tasks as its batch allows. Finish with what you have and say so in the briefing"
+		}
+		return "Not routed: " + msg + ".", true, nil
+	}
+	var bad *routeInputError
+	if errors.As(err, &bad) {
+		return "Not routed: " + bad.msg + ".", true, nil
+	}
+	return "", false, err
+}

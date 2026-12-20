@@ -47,6 +47,10 @@ func taskMCPHandler(name string, svc *TaskService) mcpserver.ToolHandlerFunc {
 		return mcpFindSimilarTasks(svc)
 	case toolCancelTask:
 		return mcpCancelTask(svc)
+	case toolListHandoff, toolAddHandoff, toolRemoveHandoff:
+		return mcpHandoffAgent(svc, name)
+	case toolRouteTask:
+		return mcpRouteTask(svc)
 	default:
 		return nil
 	}

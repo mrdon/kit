@@ -48,6 +48,10 @@ func taskAgentHandler(name string, svc *TaskService) tools.HandlerFunc {
 		return handleFindSimilarTasks(svc)
 	case toolCancelTask:
 		return handleCancelTask(svc)
+	case toolListHandoff, toolAddHandoff, toolRemoveHandoff:
+		return handoffAgentHandler(svc, name)
+	case toolRouteTask:
+		return handleRouteTask(svc)
 	default:
 		return func(_ *tools.ExecContext, _ json.RawMessage) (string, error) {
 			return "", fmt.Errorf("unknown task tool: %s", name)

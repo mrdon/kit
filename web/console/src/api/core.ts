@@ -148,6 +148,16 @@ export interface TasksMeta {
 export interface EmailIntake {
   has_mailbox: boolean;
   triggers: EmailTrigger[];
+  handoff_targets: HandoffTarget[];
+  handoff_choices: HandoffTarget[];
+}
+
+// An agent this person's mail may be routed to.
+export interface HandoffTarget {
+  agent_user_id: string;
+  name: string;
+  assignable: boolean;
+  role?: string;
 }
 
 // An agent that offers to triage this person's mail, and their own yes/no.
@@ -159,6 +169,8 @@ export interface EmailTrigger {
 
 export interface EmailIntakeBody {
   triggers: Record<string, boolean>;
+  // The whole handoff list, as agent ids. Left out, it is not changed.
+  handoff_targets?: string[];
 }
 
 export interface TaskFilters {

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../api';
-import type { EmailTrigger } from '../api/core';
+import type { EmailTrigger, HandoffTarget } from '../api/core';
 import { useSetChatContext } from '../chatContext';
 
 // Per-user page: choose which agents may triage your new mail. Nothing reads
@@ -11,6 +11,8 @@ export default function EmailIntakeSettings() {
   const [loaded, setLoaded] = useState(false);
   const [hasMailbox, setHasMailbox] = useState(true);
   const [triggers, setTriggers] = useState<EmailTrigger[]>([]);
+  const [handoff, setHandoff] = useState<string[]>([]);
+  const [choices, setChoices] = useState<HandoffTarget[]>([]);
   const [err, setErr] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -21,6 +23,8 @@ export default function EmailIntakeSettings() {
       .then((r) => {
         setHasMailbox(r.has_mailbox);
         setTriggers(r.triggers ?? []);
+        setHandoff((r.handoff_targets ?? []).map((t) => t.agent_user_id));
+        setChoices(r.handoff_choices ?? []);
         setLoaded(true);
       })
       .catch((e) => setErr(e.message));
@@ -36,8 +40,11 @@ export default function EmailIntakeSettings() {
         triggers: Object.fromEntries(
           triggers.map((t) => [t.binding_id, t.opted_in]),
         ),
+        handoff_targets: handoff,
       });
       setTriggers(r.triggers ?? []);
+      setHandoff((r.handoff_targets ?? []).map((t) => t.agent_user_id));
+      setChoices(r.handoff_choices ?? []);
       setSaved(true);
     } catch (e) {
       setErr((e as Error).message);
@@ -103,6 +110,34 @@ export default function EmailIntakeSettings() {
               />
               <span className="switch-track" aria-hidden="true" />
               <span>Let {t.agent_name} triage my new mail</span>
+            </label>
+          ))}
+          <h2>Routing your mail</h2>
+          <p className="page-sub">
+            You can tell your triage agent that some requests belong to another
+            team (“Downtown Dialog requests go to Marketing”). It can hand a
+            request only to an agent you allow here, and passes on just the
+            details it pulled out, never the email. You can list only agents
+            you could give a task to yourself.
+          </p>
+          {choices.length === 0 && (
+            <p className="page-sub">No agent is available to route mail to.</p>
+          )}
+          {choices.map((c) => (
+            <label className="switch" key={c.agent_user_id}>
+              <input
+                type="checkbox"
+                checked={handoff.includes(c.agent_user_id)}
+                onChange={(e) =>
+                  setHandoff(
+                    e.target.checked
+                      ? [...handoff, c.agent_user_id]
+                      : handoff.filter((x) => x !== c.agent_user_id),
+                  )
+                }
+              />
+              <span className="switch-track" aria-hidden="true" />
+              <span>Allow mail to be routed to {c.name}</span>
             </label>
           ))}
           <div className="drawer-actions">
