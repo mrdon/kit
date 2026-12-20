@@ -94,15 +94,38 @@ type TaskSpec struct {
 	// Subject is the person the task is about. Refused unless the kind
 	// SetsSubject, and, for a Personal kind, unless they opted in.
 	Subject *uuid.UUID
+	// WakeIfDead: when the key matches a task that is still open and has
+	// no run working it, queue a run on it again. For a kind that keeps
+	// one task per piece of pending work and asks for it on every poll
+	// until the work is settled.
+	WakeIfDead bool
 }
 
 // Opened says what Open did. Skipped is why nothing was opened (the agent
 // cannot take it); it is not an error.
+//
+// Existed means the dedup key matched a task already there. If that task is
+// open and has no run working it, Open has queued a run on it again
+// (Woke), so a kind that keeps one task per piece of pending work only has
+// to call Open again to see it carried on. If it is closed (Closed), the
+// work it stood for is over and nothing was queued. If the agent has
+// already used all the runs it may spend on it (Exhausted), it can't be
+// worked again and nothing was queued: the kind drops it and starts over.
 type Opened struct {
-	TaskID  uuid.UUID
-	Existed bool
-	Skipped string
+	TaskID    uuid.UUID
+	Existed   bool
+	Skipped   string
+	Woke      bool
+	Closed    bool
+	Exhausted bool
 }
+
+// SkipRun is returned by a Payload that finds the run has nothing to do
+// (the person opted out since, the batch is gone). The run ends completed,
+// with Why as its summary, without a session or a model call.
+type SkipRun struct{ Why string }
+
+func (e *SkipRun) Error() string { return "run skipped: " + e.Why }
 
 var (
 	// ErrKindRegistered is returned when a name is taken.

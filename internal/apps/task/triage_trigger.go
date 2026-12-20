@@ -1,0 +1,280 @@
+package task
+
+// The email.new_mail trigger kind: every 15 minutes, for each binding and
+// each person opted in to it, look for mail the binding has not yet been
+// shown and open one personal task for the batch. It carries every
+// guarantee the schedule path had (triage.go), per binding:
+//
+//   - the place in the mailbox is a UID cursor that only a settled batch
+//     moves (triage_batch.go), so nothing is lost;
+//   - a Message-ID is claimed once per binding and mailbox (triage_claim.go),
+//     so nothing is shown twice;
+//   - a batch the run could not finish is halved, and one message that
+//     fails three times alone is passed over, with the person told;
+//   - one batch is in flight per binding and person. While it is, the poll
+//     opens nothing new: it asks for the same task again, which wakes it if
+//     its run died.
+//
+// What the model reads is built when its run starts (triage_payload.go),
+// not here: the task holds only ids.
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/mrdon/kit/internal/apps"
+	"github.com/mrdon/kit/internal/apps/agents/agenthooks"
+	"github.com/mrdon/kit/internal/apps/email"
+	"github.com/mrdon/kit/internal/models"
+)
+
+// TriggerEmailNewMail is the trigger kind's name.
+const TriggerEmailNewMail = "email.new_mail"
+
+// batchKeyPrefix starts the dedup key of a batch's task. The poll hands it
+// to Open, which puts "trigger:<binding>:" in front.
+const batchKeyPrefix = "mail:"
+
+func batchDedupKey(batch uuid.UUID) string { return batchKeyPrefix + batch.String() }
+
+// parseBatchDedupKey reads the binding and batch off a task's full dedup
+// key. ok is false for any other task.
+func parseBatchDedupKey(key string) (binding, batch uuid.UUID, ok bool) {
+	rest, found := strings.CutPrefix(key, "trigger:")
+	if !found {
+		return uuid.Nil, uuid.Nil, false
+	}
+	bs, tail, found := strings.Cut(rest, ":")
+	if !found {
+		return uuid.Nil, uuid.Nil, false
+	}
+	idStr, found := strings.CutPrefix(tail, batchKeyPrefix)
+	if !found {
+		return uuid.Nil, uuid.Nil, false
+	}
+	binding, err1 := uuid.Parse(bs)
+	batch, err2 := uuid.Parse(idStr)
+	if err1 != nil || err2 != nil {
+		return uuid.Nil, uuid.Nil, false
+	}
+	return binding, batch, true
+}
+
+func (a *TaskApp) registerEmailTrigger() {
+	err := agenthooks.RegisterTriggerKind(agenthooks.TriggerKind{
+		Name: TriggerEmailNewMail,
+		Description: "New mail in each opted-in person's inbox. Opens one task per batch, about that person, for the agent to triage. " +
+			"Each person turns it on for themselves (Tasks settings, or set_trigger_optin).",
+		UntrustedInput: true,
+		SetsSubject:    true,
+		Personal:       true,
+		Poll:           a.pollMail,
+		Payload:        a.mailPayload,
+		Settled:        a.mailSettled,
+	})
+	if err != nil && !errors.Is(err, agenthooks.ErrKindRegistered) {
+		slog.Error("registering the email.new_mail trigger kind", "error", err)
+	}
+}
+
+// pollMail is one poll of one binding: each opted-in person's mailbox in
+// turn. One mailbox's trouble does not stop the rest; it is reported once
+// all have been tried.
+func (a *TaskApp) pollMail(ctx context.Context, in agenthooks.PollInput) error {
+	if a.svc == nil || !apps.IsEnabled(ctx, in.Binding.TenantID, a.Name()) {
+		return nil
+	}
+	if a.enc == nil {
+		return errors.New("mailbox credentials are not available")
+	}
+	var errs []error
+	for _, person := range a.pollOrder(ctx, in) {
+		if err := a.pollPerson(ctx, in, person); err != nil {
+			slog.Warn("email.new_mail: polling a mailbox", "tenant_id", in.Binding.TenantID, "binding_id", in.Binding.ID, "user_id", person, "error", err)
+			errs = append(errs, fmt.Errorf("a mailbox: %w", err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// pollOrder is who is polled this time: a mailbox that keeps failing to
+// open is tried again only now and then and goes to the back, so it never
+// holds a place ahead of mailboxes that work; the number polled at once is
+// bounded.
+func (a *TaskApp) pollOrder(ctx context.Context, in agenthooks.PollInput) []uuid.UUID {
+	var out, retry []uuid.UUID
+	now := time.Now()
+	for _, p := range in.People {
+		mb, _, err := getTriageMailbox(ctx, a.svc.pool, triageKey{in.Binding.TenantID, in.Binding.ID, p})
+		switch {
+		case err != nil || mb.FetchFailures < triageMaxFailures:
+			out = append(out, p)
+		case mb.FetchFailedAt == nil || now.Sub(*mb.FetchFailedAt) >= triageMailboxBackoff:
+			retry = append(retry, p)
+		}
+	}
+	return append(out, retry...)[:min(len(out)+len(retry), emailIntakeMaxUsers)]
+}
+
+// pollPerson looks at one person's mailbox for one binding.
+func (a *TaskApp) pollPerson(ctx context.Context, in agenthooks.PollInput, person uuid.UUID) error {
+	k := triageKey{TenantID: in.Binding.TenantID, BindingID: in.Binding.ID, UserID: person}
+	mb, _, err := getTriageMailbox(ctx, a.svc.pool, k)
+	if err != nil {
+		return err
+	}
+	if mb.PendingBatch != nil {
+		if again, err := a.carryOn(ctx, in, k, *mb.PendingBatch, mb.PendingCount); err != nil || !again {
+			return err
+		}
+	}
+	intake, err := a.intakeFor(ctx, k)
+	if err != nil {
+		return err
+	}
+	if intake != nil && intake.ClaimedAt != nil && intake.ClaimedAt.After(time.Now().Add(-emailIntakeClaimLease)) {
+		return nil // the built-in scan has this mailbox; it is read on a later poll
+	}
+	batch, err := a.readNewMail(ctx, k, intake)
+	if err != nil {
+		return a.mailboxFailed(ctx, k, err)
+	}
+	if err := clearFetchFailure(ctx, a.svc.pool, k); err != nil || batch == nil {
+		return err
+	}
+	return a.openBatch(ctx, in, k, batch)
+}
+
+// readNewMail returns the next batch of the mailbox after the binding's
+// place, or nil when there is nothing new (or the server renumbered the
+// folder, which re-places it and reads on the next poll).
+func (a *TaskApp) readNewMail(ctx context.Context, k triageKey, intake *models.EmailIntake) (*email.Batch, error) {
+	mb, err := a.triagePlace(ctx, k, intake)
+	if err != nil {
+		return nil, err
+	}
+	batch, err := email.FetchAfterUID(ctx, a.svc.pool, a.enc, k.TenantID, k.UserID, triageInbox, mb.LastUID, mb.batchLimit())
+	if err != nil {
+		return nil, fmt.Errorf("reading the mailbox: %w", err)
+	}
+	if batch.UIDValidity != mb.UIDValidity {
+		return nil, a.triageRenumbered(ctx, k, intake)
+	}
+	if len(batch.Mails) == 0 {
+		return nil, nil //nolint:nilnil // nothing new is not an error
+	}
+	return batch, nil
+}
+
+// mailboxFailed is what a mailbox that would not be read does to the
+// poll: a person with no mailbox connected is not an error, one that
+// would not open is noted for the backoff.
+func (a *TaskApp) mailboxFailed(ctx context.Context, k triageKey, err error) error {
+	if errors.Is(err, email.ErrNotConfigured) {
+		return nil
+	}
+	if nerr := noteFetchFailure(ctx, a.svc.pool, k); nerr != nil {
+		slog.Warn("email.new_mail: noting a mailbox that would not open", "error", nerr)
+	}
+	return err
+}
+
+// openBatch claims a batch for the binding and opens its task. The batch
+// is recorded in flight before the task exists: a crash between the two
+// leaves a batch the next poll opens the task for, and mail that was
+// claimed is claimed under a batch the cursor has not passed.
+func (a *TaskApp) openBatch(ctx context.Context, in agenthooks.PollInput, k triageKey, batch *email.Batch) error {
+	id := uuid.New()
+	fresh, last, newest, err := a.claimBatch(ctx, k, in.Binding.AgentUserID, id, batch)
+	if err != nil {
+		return err
+	}
+	if len(fresh) == 0 {
+		return advanceTriageMailbox(ctx, a.svc.pool, k, last) // every message was another copy of mail already handled
+	}
+	if err := a.supersedeTasks(ctx, k); err != nil {
+		return err
+	}
+	if err := setTriagePending(ctx, a.svc.pool, k, id, last, newest, len(fresh), false); err != nil {
+		return err
+	}
+	return a.openTask(ctx, in, k, id, len(fresh))
+}
+
+// carryOn is a poll that finds a batch already in flight: it opens no new
+// task, it asks for the batch's own task again. Open wakes it if its run
+// died. If the task is closed, nothing is working the batch any more and
+// it is settled as it stands (a batch that was shown moves on, one that
+// was not is dropped); if the agent has used all its runs on the task, the
+// batch is dropped with nothing counted against its mail. Either way the
+// poll goes on to read the mailbox again (again is true).
+func (a *TaskApp) carryOn(ctx context.Context, in agenthooks.PollInput, k triageKey, batch uuid.UUID, count int) (again bool, err error) {
+	res, err := a.askForTask(ctx, in, k, batch, count)
+	if err != nil {
+		return false, err
+	}
+	var out agenthooks.Outcome
+	switch {
+	case res.Closed:
+		out = agenthooks.OutcomeCompleted
+	case res.Exhausted:
+		out = agenthooks.OutcomeInfra
+	default:
+		return false, nil
+	}
+	settled, serr := settleTriagePending(ctx, a.svc.pool, k, batch, out, triageBatchSize, false)
+	a.afterSettle(ctx, k, in.Binding.AgentUserID, batch, settled, serr, a.ownsHandoff(ctx, k))
+	return serr == nil, serr
+}
+
+func (a *TaskApp) openTask(ctx context.Context, in agenthooks.PollInput, k triageKey, batch uuid.UUID, count int) error {
+	res, err := a.askForTask(ctx, in, k, batch, count)
+	if err == nil && res.Skipped != "" {
+		slog.Info("email.new_mail: the agent cannot take the batch yet", "binding_id", k.BindingID, "why", res.Skipped)
+	}
+	return err
+}
+
+func (a *TaskApp) askForTask(ctx context.Context, in agenthooks.PollInput, k triageKey, batch uuid.UUID, count int) (agenthooks.Opened, error) {
+	return in.Open(ctx, agenthooks.TaskSpec{
+		Title:       "Triage new mail for " + a.personName(ctx, k.TenantID, k.UserID),
+		Description: fmt.Sprintf("%d new message(s) in the inbox to triage. The mail itself is shown to the agent when its run starts.", count),
+		DedupKey:    batchDedupKey(batch),
+		Subject:     &k.UserID,
+		WakeIfDead:  true,
+	})
+}
+
+// supersedeTasks cancels what is left of this binding's earlier batches
+// for the person: a batch that was halved, or that its run could not
+// finish, leaves its task open and failed, and the next batch's task
+// takes its place.
+func (a *TaskApp) supersedeTasks(ctx context.Context, k triageKey) error {
+	ids, err := a.openBatchTasks(ctx, k)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if err := a.cancelBatchTask(ctx, k.TenantID, id, "This batch was not finished; its mail is read again in a new task."); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// intakeFor loads the person's built-in intake row, if they have one: it
+// holds the watermark the two paths hand over through and the person's
+// own notes for their triage.
+func (a *TaskApp) intakeFor(ctx context.Context, k triageKey) (*models.EmailIntake, error) {
+	in, err := models.GetEmailIntake(ctx, a.svc.pool, k.TenantID, k.UserID)
+	if errors.Is(err, models.ErrEmailIntakeNotFound) {
+		return nil, nil //nolint:nilnil // no row: the person never turned the built-in intake on
+	}
+	return in, err
+}

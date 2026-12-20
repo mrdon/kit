@@ -38,6 +38,18 @@ type mailWorld struct {
 // any network call that is not to this process.
 func newMailWorld(t *testing.T) *mailWorld {
 	t.Helper()
+	m := newMailWorldBare(t)
+	out := m.mustMCP(m.admin, toolAddBuiltin, map[string]any{"kind": task.BuiltinInboxTriage})
+	if !strings.Contains(out, "schedule_agent") || !strings.Contains(out, task.SubjectSetEmailIntake) {
+		t.Fatalf("add_builtin_agent should say how to turn triage on: %s", out)
+	}
+	return m
+}
+
+// newMailWorldBare is the world without any agent: the mailbox host, the
+// credentials and the refusal of outside network calls.
+func newMailWorldBare(t *testing.T) *mailWorld {
+	t.Helper()
 	w := newWorld(t)
 	noStartDelay(t)
 	llmkeystest.RefuseOutsideCalls(t)
@@ -56,10 +68,6 @@ func newMailWorld(t *testing.T) *mailWorld {
 	}
 	if _, err := w.pool.Exec(w.ctx, `UPDATE tenants SET bot_token = $2 WHERE id = $1`, w.tenant.ID, token); err != nil {
 		t.Fatalf("setting bot token: %v", err)
-	}
-	out := w.mustMCP(w.admin, toolAddBuiltin, map[string]any{"kind": task.BuiltinInboxTriage})
-	if !strings.Contains(out, "schedule_agent") || !strings.Contains(out, task.SubjectSetEmailIntake) {
-		t.Fatalf("add_builtin_agent should say how to turn triage on: %s", out)
 	}
 	return m
 }

@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -145,6 +146,50 @@ func (s *AgentService) opener(kind agenthooks.TriggerKind, b *TriggerBinding, pe
 		if res.Task != nil {
 			out.TaskID = res.Task.ID
 		}
+		if err == nil && res.Existed && res.Task != nil {
+			out.Closed = task.IsClosed(res.Task.Status)
+			if spec.WakeIfDead && !out.Closed {
+				out.Woke, out.Exhausted, err = s.wakeIfDead(ctx, res.Task)
+			}
+		}
 		return out, err
 	}
+}
+
+// rewakeAfter is how long a task whose last run ended is left alone
+// before a poll queues another: a run refused for budget or an API outage
+// is not tried again every tick.
+var rewakeAfter = 30 * time.Minute
+
+// wakeIfDead queues a run on an open task that nothing is working: its
+// last run ended (or it never got one) and nobody has woken it since. It
+// reports whether it did, or that the agent has no runs left on it.
+func (s *AgentService) wakeIfDead(ctx context.Context, t *task.Task) (woke, exhausted bool, err error) {
+	if t.AssigneeUserID == nil {
+		return false, false, nil
+	}
+	live, err := liveRunsForTask(ctx, s.pool, t.TenantID, t.ID)
+	if err != nil || len(live) > 0 {
+		return false, false, err
+	}
+	if a, err := getAgent(ctx, s.pool, t.TenantID, *t.AssigneeUserID); err == nil && a != nil {
+		n, err := countRunsOnTask(ctx, s.pool, t.TenantID, a.UserID, t.ID)
+		if err != nil {
+			return false, false, err
+		}
+		if n >= a.MaxRunsPerTask {
+			return false, true, nil
+		}
+	}
+	var last *time.Time
+	if err := s.pool.QueryRow(ctx, `
+		SELECT max(COALESCE(finished_at, created_at)) FROM agent_runs WHERE tenant_id = $1 AND task_id = $2`,
+		t.TenantID, t.ID).Scan(&last); err != nil {
+		return false, false, fmt.Errorf("finding when the task was last worked: %w", err)
+	}
+	if last != nil && time.Since(*last) < rewakeAfter {
+		return false, false, nil
+	}
+	res, err := s.Enqueue(ctx, *t.AssigneeUserID, t, TriggerCode, nil)
+	return res.Run != nil, false, err
 }

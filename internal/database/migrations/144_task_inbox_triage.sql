@@ -8,9 +8,19 @@
 -- last_uid is the last message a finished run was shown. A run in flight
 -- records what it was shown in pending_*; only its proper finish moves
 -- last_uid, so a failed run's batch is read again.
+--
+-- A mailbox is read once per trigger binding (docs/agent-tasks-and-subagents.md,
+-- email.new_mail), so two bindings on one mailbox each see all of its mail and
+-- each keeps its own place. binding_id is the trigger binding, or the nil UUID
+-- for the older schedule path, which has no binding. No foreign key: the nil
+-- UUID names nothing, and trigger_bindings is created after this table.
 CREATE TABLE app_task_triage_mailboxes (
     tenant_id      UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    binding_id     UUID NOT NULL,
     user_id        UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    -- false until the first read has set the place: a row also holds the
+    -- backoff of a mailbox that would not open.
+    placed         BOOLEAN NOT NULL DEFAULT true,
     uid_validity   BIGINT NOT NULL,
     last_uid       BIGINT NOT NULL,
     -- app_task_email_intake.last_scanned_at as triage last read or wrote
@@ -19,7 +29,12 @@ CREATE TABLE app_task_triage_mailboxes (
     legacy_mark    TIMESTAMPTZ,
     pending_uid    BIGINT,
     pending_date   TIMESTAMPTZ,
-    pending_run_id UUID,
+    -- The batch in flight: a UUID the poll mints (a run's id on the older
+    -- schedule path). Only its settling moves last_uid.
+    pending_batch_id UUID,
+    -- The batch was shown to a run (its payload was built). A batch that was
+    -- never shown has nothing to count against its mail when its run ends.
+    pending_shown  BOOLEAN NOT NULL DEFAULT false,
     -- Consecutive runs that did not finish on the same batch.
     failures       INTEGER NOT NULL DEFAULT 0,
     created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -37,7 +52,11 @@ CREATE TABLE app_task_triage_mailboxes (
     -- nothing about its mail (the API was down), so a batch that keeps
     -- meeting one is eventually counted as failing.
     infra_runs        INT NOT NULL DEFAULT 0,
-    PRIMARY KEY (tenant_id, user_id)
+    -- Reads in a row that could not open the mailbox, and when the last one
+    -- did not: a mailbox that keeps failing is left alone for a while.
+    fetch_failures    INT NOT NULL DEFAULT 0,
+    fetch_failed_at   TIMESTAMPTZ,
+    PRIMARY KEY (tenant_id, binding_id, user_id)
 );
 
 -- Every message a triage run was shown. It is the claim that makes a
@@ -50,6 +69,7 @@ CREATE TABLE app_task_triage_mailboxes (
 -- Message-ID to their own.
 CREATE TABLE app_task_triage_mail (
     tenant_id     UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    binding_id    UUID NOT NULL,
     user_id       UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     uid_validity  BIGINT NOT NULL,
     uid           BIGINT NOT NULL,
@@ -57,17 +77,18 @@ CREATE TABLE app_task_triage_mail (
     from_addr     TEXT NOT NULL DEFAULT '',
     subject       TEXT NOT NULL DEFAULT '',
     agent_user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    run_id        UUID NOT NULL,
+    -- The batch that was shown the message (see pending_batch_id).
+    batch_id      UUID NOT NULL,
     task_id       UUID REFERENCES app_tasks(id) ON DELETE SET NULL,
     created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
     -- The Date header of the message, kept beside its From so that a
     -- repeated Message-ID counts as a duplicate only when sender and date
     -- agree too.
     mail_date     TIMESTAMPTZ,
-    PRIMARY KEY (tenant_id, user_id, uid_validity, uid)
+    PRIMARY KEY (tenant_id, binding_id, user_id, uid_validity, uid)
 );
 CREATE UNIQUE INDEX app_task_triage_mail_mailbox_message
-    ON app_task_triage_mail (tenant_id, user_id, message_id) WHERE message_id <> '';
+    ON app_task_triage_mail (tenant_id, binding_id, user_id, message_id) WHERE message_id <> '';
 CREATE INDEX app_task_triage_mail_task
     ON app_task_triage_mail (tenant_id, task_id) WHERE task_id IS NOT NULL;
 

@@ -8,6 +8,7 @@ package agents
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
 
@@ -110,4 +111,38 @@ func (q *settleQueue) flush(_ context.Context) {
 	for i, f := range calls {
 		f(withSettleQueue(ctxs[i], nil))
 	}
+}
+
+// preparePayload builds what a run on a trigger's task starts from, for a
+// fresh run only: a resumed or recovered run already has it in its
+// session. stop is true when the run was ended here because the kind
+// found nothing for it to do (the person opted out since, the batch is
+// gone); that run is completed, not failed, and Settled hears of it.
+func (a *AgentsApp) preparePayload(ctx context.Context, rc *runCtx) (stop bool, err error) {
+	t := rc.task
+	if t == nil || t.TriggerBindingID == nil || rc.resumed || rc.recovery != nil {
+		return false, nil
+	}
+	b, err := getBinding(ctx, a.pool, rc.tenant.ID, *t.TriggerBindingID)
+	if err != nil {
+		return false, err
+	}
+	if b == nil {
+		return false, nil // the binding was deleted; the task carries on without its payload
+	}
+	kind, ok := agenthooks.TriggerKindByName(b.Kind)
+	if !ok || kind.Payload == nil {
+		return false, nil
+	}
+	text, err := kind.Payload(ctx, b.hook(), agenthooks.TaskRef{ID: t.ID, Title: t.Title, Subject: t.OnBehalfOf})
+	var skip *agenthooks.SkipRun
+	switch {
+	case errors.As(err, &skip):
+		_, err := endRun(ctx, a.pool, rc.tenant.ID, rc.run.ID, StatusCompleted, skip.Why, "")
+		return true, err
+	case err != nil:
+		return true, a.failRun(ctx, rc, "could not gather what to work on: "+err.Error())
+	}
+	rc.payload = text
+	return false, nil
 }

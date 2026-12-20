@@ -14,6 +14,13 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+// triageKey names one mailbox's place: a person's mailbox as read for one
+// trigger binding. The older schedule path has no binding and uses the nil
+// UUID, so its places never meet a binding's.
+type triageKey struct {
+	TenantID, BindingID, UserID uuid.UUID
+}
+
 // triageMailbox is one mailbox's place.
 type triageMailbox struct {
 	UIDValidity uint32
@@ -24,14 +31,32 @@ type triageMailbox struct {
 	// default, or less while a batch that could not be finished is
 	// being narrowed down.
 	BatchSize int
+	// PendingBatch is the batch in flight, if there is one, and
+	// PendingCount how many messages it holds.
+	PendingBatch *uuid.UUID
+	PendingCount int
+	PendingShown bool
+	// FetchFailures is how many reads in a row could not open the
+	// mailbox, the last at FetchFailedAt.
+	FetchFailures int
+	FetchFailedAt *time.Time
+	// CreatedAt is when the place was first set.
+	CreatedAt time.Time
 }
 
-func getTriageMailbox(ctx context.Context, pool *pgxpool.Pool, tenantID, userID uuid.UUID) (mb triageMailbox, ok bool, err error) {
+// getTriageMailbox loads a mailbox's place. ok is false until a first read
+// has placed it; mb still carries the backoff of a mailbox that has never
+// opened.
+func getTriageMailbox(ctx context.Context, pool *pgxpool.Pool, k triageKey) (mb triageMailbox, ok bool, err error) {
 	var validity, last int64
+	var placed bool
 	err = pool.QueryRow(ctx, `
-		SELECT uid_validity, last_uid, legacy_mark, failures, COALESCE(batch_size, 0) FROM app_task_triage_mailboxes
-		WHERE tenant_id = $1 AND user_id = $2`, tenantID, userID).
-		Scan(&validity, &last, &mb.LegacyMark, &mb.Failures, &mb.BatchSize)
+		SELECT placed, uid_validity, last_uid, legacy_mark, failures, COALESCE(batch_size, 0),
+		       pending_batch_id, COALESCE(pending_count, 0), pending_shown, fetch_failures, fetch_failed_at, created_at
+		FROM app_task_triage_mailboxes
+		WHERE tenant_id = $1 AND binding_id = $2 AND user_id = $3`, k.TenantID, k.BindingID, k.UserID).
+		Scan(&placed, &validity, &last, &mb.LegacyMark, &mb.Failures, &mb.BatchSize,
+			&mb.PendingBatch, &mb.PendingCount, &mb.PendingShown, &mb.FetchFailures, &mb.FetchFailedAt, &mb.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return mb, false, nil
 	}
@@ -39,35 +64,63 @@ func getTriageMailbox(ctx context.Context, pool *pgxpool.Pool, tenantID, userID 
 		return mb, false, fmt.Errorf("loading triage mailbox: %w", err)
 	}
 	mb.UIDValidity, mb.LastUID = uint32(validity), uint32(last)
-	return mb, true, nil
+	return mb, placed, nil
 }
 
 // placeTriageMailbox sets where a mailbox is read from next, dropping
-// any batch in flight: used on first enable, when the legacy scan has
+// any batch in flight: used on first read, when the legacy scan has
 // moved on since, and when the server renumbers the folder.
-func placeTriageMailbox(ctx context.Context, pool *pgxpool.Pool, tenantID, userID uuid.UUID, mb triageMailbox) error {
+func placeTriageMailbox(ctx context.Context, pool *pgxpool.Pool, k triageKey, mb triageMailbox) error {
 	_, err := pool.Exec(ctx, `
-		INSERT INTO app_task_triage_mailboxes (tenant_id, user_id, uid_validity, last_uid, legacy_mark)
-		VALUES ($1, $2, $3, $4, $5)
-		ON CONFLICT (tenant_id, user_id) DO UPDATE SET
-			uid_validity = EXCLUDED.uid_validity, last_uid = EXCLUDED.last_uid, legacy_mark = EXCLUDED.legacy_mark,
-			pending_uid = NULL, pending_date = NULL, pending_run_id = NULL, pending_count = NULL,
-			failures = 0, batch_size = NULL, updated_at = now()`,
-		tenantID, userID, int64(mb.UIDValidity), int64(mb.LastUID), mb.LegacyMark)
+		INSERT INTO app_task_triage_mailboxes (tenant_id, binding_id, user_id, uid_validity, last_uid, legacy_mark)
+		VALUES ($1, $2, $3, $4, $5, $6)
+		ON CONFLICT (tenant_id, binding_id, user_id) DO UPDATE SET
+			placed = true, uid_validity = EXCLUDED.uid_validity, last_uid = EXCLUDED.last_uid,
+			legacy_mark = EXCLUDED.legacy_mark,
+			pending_uid = NULL, pending_date = NULL, pending_batch_id = NULL, pending_count = NULL, pending_shown = false,
+			failures = 0, batch_size = NULL, fetch_failures = 0, fetch_failed_at = NULL, updated_at = now()`,
+		k.TenantID, k.BindingID, k.UserID, int64(mb.UIDValidity), int64(mb.LastUID), mb.LegacyMark)
 	if err != nil {
 		return fmt.Errorf("placing triage mailbox: %w", err)
 	}
 	return nil
 }
 
+// noteFetchFailure records that the mailbox would not open.
+func noteFetchFailure(ctx context.Context, pool *pgxpool.Pool, k triageKey) error {
+	_, err := pool.Exec(ctx, `
+		INSERT INTO app_task_triage_mailboxes
+			(tenant_id, binding_id, user_id, placed, uid_validity, last_uid, fetch_failures, fetch_failed_at)
+		VALUES ($1, $2, $3, false, 0, 0, 1, now())
+		ON CONFLICT (tenant_id, binding_id, user_id) DO UPDATE SET
+			fetch_failures = app_task_triage_mailboxes.fetch_failures + 1, fetch_failed_at = now()`,
+		k.TenantID, k.BindingID, k.UserID)
+	if err != nil {
+		return fmt.Errorf("recording a mailbox that would not open: %w", err)
+	}
+	return nil
+}
+
+// clearFetchFailure records that the mailbox opened.
+func clearFetchFailure(ctx context.Context, pool *pgxpool.Pool, k triageKey) error {
+	_, err := pool.Exec(ctx, `
+		UPDATE app_task_triage_mailboxes SET fetch_failures = 0, fetch_failed_at = NULL
+		WHERE tenant_id = $1 AND binding_id = $2 AND user_id = $3 AND fetch_failures > 0`,
+		k.TenantID, k.BindingID, k.UserID)
+	if err != nil {
+		return fmt.Errorf("clearing a mailbox's backoff: %w", err)
+	}
+	return nil
+}
+
 // advanceTriageMailbox moves a mailbox past a batch nothing needs to be
 // done with (every message in it already handled elsewhere).
-func advanceTriageMailbox(ctx context.Context, pool *pgxpool.Pool, tenantID, userID uuid.UUID, lastUID uint32) error {
+func advanceTriageMailbox(ctx context.Context, pool *pgxpool.Pool, k triageKey, lastUID uint32) error {
 	_, err := pool.Exec(ctx, `
 		UPDATE app_task_triage_mailboxes
-		SET last_uid = GREATEST(last_uid, $3), pending_uid = NULL, pending_date = NULL, pending_run_id = NULL,
-		    pending_count = NULL, failures = 0, updated_at = now()
-		WHERE tenant_id = $1 AND user_id = $2`, tenantID, userID, int64(lastUID))
+		SET last_uid = GREATEST(last_uid, $4), pending_uid = NULL, pending_date = NULL, pending_batch_id = NULL,
+		    pending_count = NULL, pending_shown = false, failures = 0, updated_at = now()
+		WHERE tenant_id = $1 AND binding_id = $2 AND user_id = $3`, k.TenantID, k.BindingID, k.UserID, int64(lastUID))
 	if err != nil {
 		return fmt.Errorf("advancing triage mailbox: %w", err)
 	}
@@ -75,10 +128,10 @@ func advanceTriageMailbox(ctx context.Context, pool *pgxpool.Pool, tenantID, use
 }
 
 // setTriageLegacyMark records the legacy watermark as triage last wrote it.
-func setTriageLegacyMark(ctx context.Context, pool *pgxpool.Pool, tenantID, userID uuid.UUID, mark *time.Time) error {
+func setTriageLegacyMark(ctx context.Context, pool *pgxpool.Pool, k triageKey, mark *time.Time) error {
 	_, err := pool.Exec(ctx, `
-		UPDATE app_task_triage_mailboxes SET legacy_mark = $3, updated_at = now()
-		WHERE tenant_id = $1 AND user_id = $2`, tenantID, userID, mark)
+		UPDATE app_task_triage_mailboxes SET legacy_mark = $4, updated_at = now()
+		WHERE tenant_id = $1 AND binding_id = $2 AND user_id = $3`, k.TenantID, k.BindingID, k.UserID, mark)
 	if err != nil {
 		return fmt.Errorf("recording the legacy watermark: %w", err)
 	}
@@ -94,14 +147,14 @@ type triageSource struct {
 }
 
 // linkTriageTask ties a task to the message it was made from: the newest
-// copy of that UID the subject's mailbox was shown.
-func linkTriageTask(ctx context.Context, pool *pgxpool.Pool, tenantID, userID uuid.UUID, uid uint32, taskID uuid.UUID) error {
+// copy of that UID the subject's mailbox was shown to this binding.
+func linkTriageTask(ctx context.Context, pool *pgxpool.Pool, k triageKey, uid uint32, taskID uuid.UUID) error {
 	_, err := pool.Exec(ctx, `
-		UPDATE app_task_triage_mail SET task_id = $4
-		WHERE tenant_id = $1 AND user_id = $2 AND uid = $3 AND task_id IS NULL
+		UPDATE app_task_triage_mail SET task_id = $5
+		WHERE tenant_id = $1 AND binding_id = $2 AND user_id = $3 AND uid = $4 AND task_id IS NULL
 		  AND uid_validity = (SELECT max(uid_validity) FROM app_task_triage_mail
-		                      WHERE tenant_id = $1 AND user_id = $2 AND uid = $3)`,
-		tenantID, userID, int64(uid), taskID)
+		                      WHERE tenant_id = $1 AND binding_id = $2 AND user_id = $3 AND uid = $4)`,
+		k.TenantID, k.BindingID, k.UserID, int64(uid), taskID)
 	if err != nil {
 		return fmt.Errorf("linking a task to its email: %w", err)
 	}

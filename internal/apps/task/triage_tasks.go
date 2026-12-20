@@ -64,8 +64,12 @@ func (s *TaskService) CreateForSubject(ctx context.Context, c *services.Caller, 
 	}
 	in.RoleName, in.AssigneeUserID, in.DedupKey = "", &subject, ""
 	in.OriginSlackChannel, in.OriginSlackThreadTS, in.OriginSlackMessageTS = "", "", ""
+	k, batch, err := s.runBatch(ctx, c, subject)
+	if err != nil {
+		return nil, err
+	}
 	if sourceEmailUID != 0 {
-		if in.DedupKey, err = s.triageDedupKey(ctx, c.TenantID, subject, sourceEmailUID); err != nil {
+		if in.DedupKey, err = s.triageDedupKey(ctx, k, batch, sourceEmailUID); err != nil {
 			return nil, err
 		}
 	}
@@ -73,12 +77,12 @@ func (s *TaskService) CreateForSubject(ctx context.Context, c *services.Caller, 
 	if err != nil {
 		return nil, err
 	}
-	if err := takeRunQuota(ctx, s.pool, c.TenantID, subject, "pending_tasks"); err != nil {
+	if err := takeRunQuota(ctx, s.pool, k, batch, "pending_tasks"); err != nil {
 		return nil, err
 	}
 	existed, err := createTask(ctx, s.pool, t)
 	if err != nil || existed {
-		returnRunQuota(ctx, s.pool, c.TenantID, subject)
+		returnRunQuota(ctx, s.pool, k, batch)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("creating task: %w", err)
@@ -88,7 +92,7 @@ func (s *TaskService) CreateForSubject(ctx context.Context, c *services.Caller, 
 	}
 	_ = appendEvent(ctx, s.pool, c.TenantID, t.ID, &c.UserID, "comment", "Created task from an email", "", "")
 	if sourceEmailUID != 0 {
-		if err := linkTriageTask(ctx, s.pool, c.TenantID, subject, sourceEmailUID, t.ID); err != nil {
+		if err := linkTriageTask(ctx, s.pool, k, sourceEmailUID, t.ID); err != nil {
 			return t, err
 		}
 	}
@@ -105,12 +109,13 @@ func (s *TaskService) CreateForSubject(ctx context.Context, c *services.Caller, 
 // task for one message, until the mail server has renumbered the
 // mailbox: from then on a bare UID may name two different messages, and
 // the key carries the numbering it belongs to.
-func (s *TaskService) triageDedupKey(ctx context.Context, tenantID, subject uuid.UUID, uid uint32) (string, error) {
-	m, err := mailInFlight(ctx, s.pool, tenantID, subject, uid)
+func (s *TaskService) triageDedupKey(ctx context.Context, k triageKey, batch *uuid.UUID, uid uint32) (string, error) {
+	subject := k.UserID
+	m, err := mailInFlight(ctx, s.pool, k, batch, uid)
 	if err != nil {
 		return "", err
 	}
-	again, err := renumbered(ctx, s.pool, tenantID, subject)
+	again, err := renumbered(ctx, s.pool, k.TenantID, subject)
 	if err != nil {
 		return "", err
 	}
@@ -118,6 +123,39 @@ func (s *TaskService) triageDedupKey(ctx context.Context, tenantID, subject uuid
 		return fmt.Sprintf("email:%s:%d:%d", subject, m.UIDValidity, uid), nil
 	}
 	return emailDedupKey(subject, uid), nil
+}
+
+// runBatch says which batch of which mailbox a run about subject is
+// working: the trigger binding and batch its task was opened for, read off
+// the task's own key, which only the poll can set. A run that is not on
+// such a task (the older schedule path, or another kind) has the nil
+// binding and no batch of its own: whatever batch is in flight for it.
+func (s *TaskService) runBatch(ctx context.Context, c *services.Caller, subject uuid.UUID) (triageKey, *uuid.UUID, error) {
+	k := triageKey{TenantID: c.TenantID, BindingID: uuid.Nil, UserID: subject}
+	if c.RunTaskID == nil {
+		return k, nil, nil
+	}
+	key, err := s.taskDedupKey(ctx, c.TenantID, *c.RunTaskID)
+	if err != nil {
+		return k, nil, err
+	}
+	if binding, batch, ok := parseBatchDedupKey(key); ok {
+		k.BindingID = binding
+		return k, &batch, nil
+	}
+	return k, nil, nil
+}
+
+func (s *TaskService) taskDedupKey(ctx context.Context, tenantID, taskID uuid.UUID) (string, error) {
+	var key *string
+	err := s.pool.QueryRow(ctx, `SELECT dedup_key FROM app_tasks WHERE tenant_id = $1 AND id = $2`, tenantID, taskID).Scan(&key)
+	if errors.Is(err, pgx.ErrNoRows) || key == nil {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("reading a task's key: %w", err)
+	}
+	return *key, nil
 }
 
 // SimilarTask is one find_similar_tasks hit.

@@ -45,6 +45,9 @@ type Caller struct {
 	// memory the run may use. Only ever set alongside AgentUser, and only
 	// by the run path: no request can name its own subject.
 	SubjectUserID *uuid.UUID
+	// RunTaskID is the task an agent's run is working, when it is on one.
+	// Like SubjectUserID it comes only from the run path.
+	RunTaskID *uuid.UUID
 	// Timezone is the IANA tz of the caller, resolved as user.Timezone with
 	// fallback to tenant.Timezone, then "UTC". Always populated.
 	Timezone string

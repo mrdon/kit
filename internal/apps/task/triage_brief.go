@@ -26,9 +26,9 @@ type briefMail struct {
 // a marker made up for this run, after the mail was fetched: nothing a
 // sender wrote can contain it, so nothing a sender wrote can close the
 // fence early and pose as text from Kit.
-func (a *TaskApp) triageBrief(ctx context.Context, r triageRun, in *models.EmailIntake, mails []email.Mail, dropped int, more bool) string {
+func (a *TaskApp) triageBrief(ctx context.Context, k triageKey, in *models.EmailIntake, mails []email.Mail, dropped int, more bool) string {
 	person := "this person"
-	if u, err := models.GetUserByID(ctx, a.svc.pool, r.TenantID, r.Subject); err == nil && u != nil && u.DisplayName != nil && *u.DisplayName != "" {
+	if u, err := models.GetUserByID(ctx, a.svc.pool, k.TenantID, k.UserID); err == nil && u != nil && u.DisplayName != nil && *u.DisplayName != "" {
 		person = *u.DisplayName
 	}
 	oldest := time.Now()
@@ -39,9 +39,9 @@ func (a *TaskApp) triageBrief(ctx context.Context, r triageRun, in *models.Email
 	}
 	// Sent mail is context only: it shows which threads are already
 	// answered. Best effort, as in the legacy scan.
-	sent, err := email.SearchSentSince(ctx, a.svc.pool, a.enc, r.TenantID, r.Subject, oldest.AddDate(0, 0, -1), triageBatchSize)
+	sent, err := email.SearchSentSince(ctx, a.svc.pool, a.enc, k.TenantID, k.UserID, oldest.AddDate(0, 0, -1), triageBatchSize)
 	if err != nil {
-		slog.Warn("inbox triage: reading sent mail", "tenant_id", r.TenantID, "user_id", r.Subject, "error", err)
+		slog.Warn("inbox triage: reading sent mail", "tenant_id", k.TenantID, "user_id", k.UserID, "error", err)
 	}
 	var sentRows []briefMail
 	for _, m := range sent {
@@ -56,7 +56,7 @@ func (a *TaskApp) triageBrief(ctx context.Context, r triageRun, in *models.Email
 	return mustRender("user_triage_brief.tmpl", map[string]any{
 		"Person": person, "Count": len(rows), "Mails": rows, "Sent": sentRows, "Dropped": dropped, "More": more,
 		"Mark":  "=====" + triageMark() + "=====",
-		"Extra": briefExtra(in.ExtraInstructions),
+		"Extra": briefExtra(extraInstructions(in)),
 	})
 }
 
@@ -88,4 +88,11 @@ func briefExtra(s string) string {
 		s = string(r[:triageExtraMax])
 	}
 	return s
+}
+
+func extraInstructions(in *models.EmailIntake) string {
+	if in == nil {
+		return ""
+	}
+	return in.ExtraInstructions
 }

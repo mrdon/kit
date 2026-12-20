@@ -133,6 +133,11 @@ type ExecContext struct {
 	// memory about that person and nobody else's.
 	SubjectUserID *uuid.UUID
 
+	// RunTaskID is the task a named agent's run is working, if any.
+	// Caller() carries it so a tool can tell which task's batch it is
+	// acting in.
+	RunTaskID *uuid.UUID
+
 	// GateRoleScopes scopes any approval card minted in this run to these
 	// roles instead of the whole tenant. A named agent's run sets it to the
 	// role that owns its task, so only that team sees (and can approve)
@@ -164,6 +169,7 @@ func (ec *ExecContext) Caller() *services.Caller {
 	caller := services.NewUserCaller(ec.Tenant, ec.User, cr)
 	if caller.AgentUser {
 		caller.SubjectUserID = ec.SubjectUserID
+		caller.RunTaskID = ec.RunTaskID
 	}
 	if ec.TaskID != nil {
 		// A scheduled job acts as its owner, but says so: the agent

@@ -77,6 +77,7 @@ func (a *AgentsApp) runUserText(ctx context.Context, rc *runCtx, roleName string
 		"History":       a.formatHistory(ctx, rc.tenant.ID, events),
 		"RunNumber":     n,
 		"MaxRuns":       rc.agent.MaxRunsPerTask,
+		"Payload":       rc.payload,
 	}), nil
 }
 

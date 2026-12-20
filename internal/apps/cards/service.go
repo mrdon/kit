@@ -195,7 +195,7 @@ func (s *CardService) CreateBriefing(ctx context.Context, c *services.Caller, in
 	if c.AgentUser && c.SubjectUserID != nil {
 		// A run about one person files as many briefings as its work
 		// calls for and no more (the app that owns the run decides).
-		if err := agenthooks.BriefingAllowed(ctx, c.TenantID, *c.SubjectUserID); err != nil {
+		if err := agenthooks.BriefingAllowed(ctx, c.TenantID, *c.SubjectUserID, c.RunTaskID); err != nil {
 			return nil, err
 		}
 	}

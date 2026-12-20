@@ -58,14 +58,8 @@ func (a *TaskApp) registerTriage() {
 		Subjects:    a.triageSubjects,
 		Prepare:     a.prepareTriage,
 		Finished:    a.triageFinished,
-		BeforeBriefing: func(ctx context.Context, tenantID, subject uuid.UUID) error {
-			err := takeRunQuota(ctx, a.svc.pool, tenantID, subject, "pending_briefings")
-			if errors.Is(err, errRunQuota) {
-				return errors.New("this run has already filed as many briefings as its batch allows: one for the batch is enough")
-			}
-			return err
-		},
 	})
+	agenthooks.RegisterBriefingGate("task.triage", a.briefingQuota)
 	agenthooks.RegisterBuiltin(agenthooks.Builtin{
 		Kind:    BuiltinInboxTriage,
 		Name:    "Inbox Triage",
@@ -86,6 +80,21 @@ func (a *TaskApp) registerTriage() {
 			Name: "Inbox triage", Subjects: SubjectSetEmailIntake, CronExpr: triageCron, Instructions: triageInstructions,
 		},
 	})
+}
+
+// briefingQuota counts a briefing against the batch in flight for the run
+// that files it, and refuses it past the batch's allowance.
+func (a *TaskApp) briefingQuota(ctx context.Context, tenantID, subject uuid.UUID, runTask *uuid.UUID) error {
+	c := &services.Caller{TenantID: tenantID, RunTaskID: runTask}
+	k, batch, err := a.svc.runBatch(ctx, c, subject)
+	if err != nil {
+		return err
+	}
+	err = takeRunQuota(ctx, a.svc.pool, k, batch, "pending_briefings")
+	if errors.Is(err, errRunQuota) {
+		return errors.New("this run has already filed as many briefings as its batch allows: one for the batch is enough")
+	}
+	return err
 }
 
 // The schedule that turns inbox triage on. The minutes sit between the
@@ -157,6 +166,29 @@ func (a *TaskApp) legacyIntakeYields(ctx context.Context, tenantID uuid.UUID) bo
 	return on
 }
 
+// legacyYieldsFor is the legacy sweep's check for one person: their
+// mailbox is read by an email.new_mail binding that is on, whose agent can
+// take its tasks, and that they are opted in to. It is per person, so
+// someone who has not opted in (or whose binding is refused) keeps the
+// built-in intake. An error counts as "yes": reading a mailbox twice is
+// the outcome to avoid.
+func (a *TaskApp) legacyYieldsFor(ctx context.Context, tenantID, userID uuid.UUID) bool {
+	var yes bool
+	err := a.svc.pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM trigger_bindings b
+			JOIN trigger_optins o ON o.tenant_id = b.tenant_id AND o.binding_id = b.id
+			JOIN agent_profiles p ON p.tenant_id = b.tenant_id AND p.user_id = b.agent_user_id
+			WHERE b.tenant_id = $1 AND b.kind = $2 AND b.enabled AND b.status <> 'refused'
+			  AND o.user_id = $3 AND o.enabled AND p.enabled AND p.deleted_at IS NULL)`,
+		tenantID, TriggerEmailNewMail, userID).Scan(&yes)
+	if err != nil {
+		slog.Warn("email intake: could not tell whether a trigger reads this mailbox; skipping it", "tenant_id", tenantID, "user_id", userID, "error", err)
+		return true
+	}
+	return yes
+}
+
 // triageSubjects is who a fire of the schedule runs for: the people with
 // intake on whose own intake schedule (Tasks settings) has come due. The
 // agent's schedule is how often Kit looks; each person's own schedule
@@ -201,6 +233,11 @@ func (a *TaskApp) triageSubjects(ctx context.Context, tenantID uuid.UUID) ([]uui
 	return out, nil
 }
 
+// legacyKey is where the older schedule path keeps a person's place.
+func legacyKey(r triageRun) triageKey {
+	return triageKey{TenantID: r.TenantID, BindingID: uuid.Nil, UserID: r.Subject}
+}
+
 // prepareTriage gathers one run's batch of mail, in code, before any
 // model call. It ends the run there when there is nothing to triage.
 func (a *TaskApp) prepareTriage(ctx context.Context, r triageRun) (agenthooks.Prepared, error) {
@@ -209,6 +246,7 @@ func (a *TaskApp) prepareTriage(ctx context.Context, r triageRun) (agenthooks.Pr
 		return agenthooks.Prepared{}, errors.New("mailbox credentials are not available")
 	}
 	pool := a.svc.pool
+	k := legacyKey(r)
 	in, err := models.GetEmailIntake(ctx, pool, r.TenantID, r.Subject)
 	if errors.Is(err, models.ErrEmailIntakeNotFound) || (err == nil && (in == nil || !in.Enabled)) {
 		return skip("Email intake is off for this person.")
@@ -220,7 +258,7 @@ func (a *TaskApp) prepareTriage(ctx context.Context, r triageRun) (agenthooks.Pr
 		// The legacy scan had this mailbox when triage was turned on.
 		return skip("A scan started before inbox triage was turned on is still reading this mailbox. It will be read on the next run.")
 	}
-	mb, err := a.triagePlace(ctx, r, in)
+	mb, err := a.triagePlace(ctx, k, in)
 	if errors.Is(err, email.ErrNotConfigured) {
 		return skip("This person has not connected a mailbox.")
 	}
@@ -232,7 +270,7 @@ func (a *TaskApp) prepareTriage(ctx context.Context, r triageRun) (agenthooks.Pr
 		return agenthooks.Prepared{}, fmt.Errorf("reading the mailbox: %w", err)
 	}
 	if batch.UIDValidity != mb.UIDValidity {
-		if err := a.triageRenumbered(ctx, r, in); err != nil {
+		if err := a.triageRenumbered(ctx, k, in); err != nil {
 			return agenthooks.Prepared{}, err
 		}
 		return skip("The mail server renumbered this mailbox. The next run picks up from the mail since the last read.")
@@ -240,20 +278,20 @@ func (a *TaskApp) prepareTriage(ctx context.Context, r triageRun) (agenthooks.Pr
 	if len(batch.Mails) == 0 {
 		return a.triageNothingNew(ctx, r, "No new mail.")
 	}
-	fresh, last, newest, err := a.claimBatch(ctx, r, batch)
+	fresh, last, newest, err := a.claimBatch(ctx, k, r.AgentUserID, r.RunID, batch)
 	if err != nil {
 		return agenthooks.Prepared{}, err
 	}
 	if len(fresh) == 0 {
-		if err := advanceTriageMailbox(ctx, pool, r.TenantID, r.Subject, last); err != nil {
+		if err := advanceTriageMailbox(ctx, pool, k, last); err != nil {
 			return agenthooks.Prepared{}, err
 		}
 		return a.triageNothingNew(ctx, r, fmt.Sprintf("No new mail: %d message(s) were other copies of mail already handled.", len(batch.Mails)))
 	}
-	if err := setTriagePending(ctx, pool, r.TenantID, r.Subject, r.RunID, last, newest, len(fresh)); err != nil {
+	if err := setTriagePending(ctx, pool, k, r.RunID, last, newest, len(fresh), true); err != nil {
 		return agenthooks.Prepared{}, err
 	}
-	return agenthooks.Prepared{Brief: a.triageBrief(ctx, r, in, fresh, len(batch.Mails)-len(fresh), batch.More)}, nil
+	return agenthooks.Prepared{Brief: a.triageBrief(ctx, k, in, fresh, len(batch.Mails)-len(fresh), batch.More)}, nil
 }
 
 // batchLimit is how many messages the next run of this mailbox is shown:
@@ -268,12 +306,18 @@ func (mb triageMailbox) batchLimit() int {
 // triageRenumbered handles a mailbox the server has renumbered: the old
 // place means nothing, so it is placed again from the mail since the last
 // read, by date, and nothing that arrived in between is skipped.
-func (a *TaskApp) triageRenumbered(ctx context.Context, r triageRun, in *models.EmailIntake) error {
+func (a *TaskApp) triageRenumbered(ctx context.Context, k triageKey, in *models.EmailIntake) error {
 	since := time.Time{}
-	if in.LastScannedAt != nil {
+	if in != nil && in.LastScannedAt != nil {
 		since = *in.LastScannedAt
+	} else if mb, ok, err := getTriageMailbox(ctx, a.svc.pool, k); err != nil {
+		return err
+	} else if ok {
+		// Nothing was ever settled for this person: everything since the
+		// place was first set is unread.
+		since = mb.CreatedAt
 	}
-	_, err := a.triagePlaceAt(ctx, r, in, since)
+	_, err := a.triagePlaceAt(ctx, k, in, since)
 	return err
 }
 
@@ -286,46 +330,75 @@ func (a *TaskApp) triageNothingNew(ctx context.Context, r triageRun, why string)
 	return agenthooks.Prepared{Skip: why}, nil
 }
 
-// triagePlace returns where the mailbox is read from. On first enable,
+// triagePlace returns where the mailbox is read from. On first read,
 // and whenever the legacy scan has moved its watermark since triage last
 // looked, the place is taken from the legacy watermark: exactly the mail
-// the legacy scan had not yet seen, and no history.
-func (a *TaskApp) triagePlace(ctx context.Context, r triageRun, in *models.EmailIntake) (triageMailbox, error) {
-	mb, ok, err := getTriageMailbox(ctx, a.svc.pool, r.TenantID, r.Subject)
+// the legacy scan had not yet seen, and no history. A watermark that
+// another binding on the same mailbox wrote is not the legacy scan's
+// doing: this binding keeps its own place and adopts the mark.
+func (a *TaskApp) triagePlace(ctx context.Context, k triageKey, in *models.EmailIntake) (triageMailbox, error) {
+	mb, ok, err := getTriageMailbox(ctx, a.svc.pool, k)
 	if err != nil {
 		return mb, err
 	}
-	legacyMoved := in.LastScannedAt != nil && (mb.LegacyMark == nil || in.LastScannedAt.After(*mb.LegacyMark))
+	legacyMoved := in != nil && in.LastScannedAt != nil && (mb.LegacyMark == nil || in.LastScannedAt.After(*mb.LegacyMark))
+	if ok && legacyMoved {
+		wrote, err := a.otherBindingWrote(ctx, k, *in.LastScannedAt)
+		if err != nil {
+			return mb, err
+		}
+		if wrote {
+			mb.LegacyMark = in.LastScannedAt
+			return mb, setTriageLegacyMark(ctx, a.svc.pool, k, mb.LegacyMark)
+		}
+	}
 	if ok && !legacyMoved {
 		return mb, nil
 	}
 	since := time.Time{}
-	if in.LastScannedAt != nil {
+	if in != nil && in.LastScannedAt != nil {
 		since = *in.LastScannedAt
 	}
-	return a.triagePlaceAt(ctx, r, in, since)
+	return a.triagePlaceAt(ctx, k, in, since)
+}
+
+// otherBindingWrote reports whether another binding's place for this
+// person holds exactly this watermark, which only a triage settle writes.
+func (a *TaskApp) otherBindingWrote(ctx context.Context, k triageKey, mark time.Time) (bool, error) {
+	var yes bool
+	err := a.svc.pool.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM app_task_triage_mailboxes
+		               WHERE tenant_id = $1 AND user_id = $2 AND binding_id <> $3 AND legacy_mark = $4)`,
+		k.TenantID, k.UserID, k.BindingID, mark).Scan(&yes)
+	if err != nil {
+		return false, fmt.Errorf("checking who wrote the watermark: %w", err)
+	}
+	return yes, nil
 }
 
 // triagePlaceAt puts the mailbox's place just before the first message
 // dated after since, or at its end when since is zero.
-func (a *TaskApp) triagePlaceAt(ctx context.Context, r triageRun, in *models.EmailIntake, since time.Time) (triageMailbox, error) {
-	validity, last, err := email.StartingUID(ctx, a.svc.pool, a.enc, r.TenantID, r.Subject, triageInbox, since)
+func (a *TaskApp) triagePlaceAt(ctx context.Context, k triageKey, in *models.EmailIntake, since time.Time) (triageMailbox, error) {
+	validity, last, err := email.StartingUID(ctx, a.svc.pool, a.enc, k.TenantID, k.UserID, triageInbox, since)
 	if err != nil {
 		return triageMailbox{}, err
 	}
-	mb := triageMailbox{UIDValidity: validity, LastUID: last, LegacyMark: in.LastScannedAt}
-	return mb, placeTriageMailbox(ctx, a.svc.pool, r.TenantID, r.Subject, mb)
+	mb := triageMailbox{UIDValidity: validity, LastUID: last}
+	if in != nil {
+		mb.LegacyMark = in.LastScannedAt
+	}
+	return mb, placeTriageMailbox(ctx, a.svc.pool, k, mb)
 }
 
 // claimBatch claims each message for this mailbox and returns the ones
 // that are its to handle, the batch's last UID and its newest date.
-func (a *TaskApp) claimBatch(ctx context.Context, r triageRun, batch *email.Batch) (fresh []email.Mail, last uint32, newest time.Time, err error) {
+func (a *TaskApp) claimBatch(ctx context.Context, k triageKey, agent, batchID uuid.UUID, batch *email.Batch) (fresh []email.Mail, last uint32, newest time.Time, err error) {
 	for _, m := range batch.Mails {
 		last = max(last, m.UID)
 		if m.Date.After(newest) {
 			newest = m.Date
 		}
-		mine, err := claimTriageMail(ctx, a.svc.pool, r, batch.UIDValidity, m)
+		mine, err := claimTriageMail(ctx, a.svc.pool, k, agent, batchID, batch.UIDValidity, m)
 		if err != nil {
 			return nil, 0, newest, err
 		}

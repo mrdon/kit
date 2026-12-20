@@ -30,4 +30,10 @@ Description:
 Activity log, oldest first:
 {{ if .History }}{{ .History }}{{ else }}(nothing yet){{ end }}
 
+{{ if .Payload -}}
+What this task is about, gathered by Kit when this run started:
+
+{{ .Payload }}
+
+{{ end -}}
 Run {{ .RunNumber }} of at most {{ .MaxRuns }} on this task. Finish with finish_task_run.

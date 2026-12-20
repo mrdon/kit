@@ -73,6 +73,9 @@ type runCtx struct {
 	// parked is set when the stretch ended waiting on an approval card:
 	// the work is still in hand, so the status reactions stay as they are.
 	parked bool
+	// payload is what the run's trigger built for it at its start: data
+	// the code gathered (a batch of mail), put in the first user message.
+	payload string
 	// recovery is set when this stretch carries on a run another Kit
 	// process left running (run_recover.go).
 	recovery *recovery
@@ -101,6 +104,9 @@ func (a *AgentsApp) execute(ctx context.Context, job *models.Job) error {
 	}()
 	ctx, key := a.stampKey(ctx, rc)
 	if stop, err := a.preflight(ctx, rc); stop || err != nil {
+		return err
+	}
+	if stop, err := a.preparePayload(ctx, rc); stop || err != nil {
 		return err
 	}
 	if err := a.openSession(ctx, rc); err != nil {
@@ -319,6 +325,7 @@ func (a *AgentsApp) buildRunInput(ctx context.Context, rc *runCtx, modelID strin
 			// The subject, when the run has one, is what opens the
 			// agent's memory about that person.
 			SubjectUserID: rc.run.OnBehalfOf,
+			RunTaskID:     rc.run.TaskID,
 		},
 		SystemSuffix:  a.runSystemSuffix(ctx, rc, cfg.replyTo()),
 		Model:         modelID,

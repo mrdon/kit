@@ -51,10 +51,6 @@ type SubjectSet struct {
 	// Finished, when set, is told how a run that Prepare let through
 	// ended.
 	Finished func(ctx context.Context, r Run, out Outcome)
-	// BeforeBriefing, when set, is asked before a run about one of the
-	// set's people files a briefing. An error refuses it; the text is
-	// shown to the model.
-	BeforeBriefing func(ctx context.Context, tenantID, subject uuid.UUID) error
 }
 
 // Outcome is how a scheduled run ended, as far as a subject set needs to
@@ -106,14 +102,30 @@ func Notify(ctx context.Context, n Notice) error {
 
 var errNoNotifier = errors.New("nothing is registered to file notices")
 
-// BriefingAllowed asks every subject set whether a run about subject may
-// file one more briefing.
-func BriefingAllowed(ctx context.Context, tenantID, subject uuid.UUID) error {
-	for _, s := range SubjectSets() {
-		if s.BeforeBriefing == nil {
-			continue
-		}
-		if err := s.BeforeBriefing(ctx, tenantID, subject); err != nil {
+// BriefingGate is asked before a run about one person files a briefing.
+// runTask is the task the run is working, when it is on one. An error
+// refuses the briefing; its text is shown to the model.
+type BriefingGate func(ctx context.Context, tenantID, subject uuid.UUID, runTask *uuid.UUID) error
+
+// RegisterBriefingGate adds (or replaces) a gate every briefing a subject
+// run files passes through.
+func RegisterBriefingGate(name string, g BriefingGate) {
+	mu.Lock()
+	defer mu.Unlock()
+	gates[name] = g
+}
+
+// BriefingAllowed asks every gate whether a run about subject may file
+// one more briefing.
+func BriefingAllowed(ctx context.Context, tenantID, subject uuid.UUID, runTask *uuid.UUID) error {
+	mu.RLock()
+	gs := make([]BriefingGate, 0, len(gates))
+	for _, g := range gates {
+		gs = append(gs, g)
+	}
+	mu.RUnlock()
+	for _, g := range gs {
+		if err := g(ctx, tenantID, subject, runTask); err != nil {
 			return err
 		}
 	}
@@ -124,6 +136,7 @@ var (
 	mu       sync.RWMutex
 	sets     = map[string]SubjectSet{}
 	answered []DraftAnswerHandler
+	gates    = map[string]BriefingGate{}
 )
 
 // RegisterSubjectSet adds (or replaces) a subject set.

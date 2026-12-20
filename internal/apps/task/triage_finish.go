@@ -6,6 +6,7 @@ package task
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -20,22 +21,28 @@ import (
 // legacy watermark level with triage so turning triage off replays
 // nothing.
 func (a *TaskApp) triageFinished(ctx context.Context, r triageRun, out agenthooks.Outcome) {
-	pool := a.svc.pool
-	res, err := settleTriagePending(ctx, pool, r.TenantID, r.Subject, r.RunID, out, triageBatchSize)
+	res, err := settleTriagePending(ctx, a.svc.pool, legacyKey(r), r.RunID, out, triageBatchSize, false)
+	a.afterSettle(ctx, legacyKey(r), r.AgentUserID, r.RunID, res, err, true)
+}
+
+// afterSettle does what follows settling a batch: say so when a message
+// was passed over, and (levelling) keep the built-in intake's watermark
+// level with what triage has dealt with.
+func (a *TaskApp) afterSettle(ctx context.Context, k triageKey, agent, batch uuid.UUID, res settledBatch, err error, levelling bool) {
 	if err != nil {
-		slog.Error("inbox triage: settling a batch", "tenant_id", r.TenantID, "user_id", r.Subject, "run_id", r.RunID, "error", err)
+		slog.Error("inbox triage: settling a batch", "tenant_id", k.TenantID, "user_id", k.UserID, "binding_id", k.BindingID, "batch_id", batch, "error", err)
 		return
 	}
 	if res.PassedOver != 0 {
 		slog.Warn("inbox triage: passed over a message no run could finish",
-			"tenant_id", r.TenantID, "user_id", r.Subject, "run_id", r.RunID, "attempts", triageMaxFailures)
-		a.tellOfPassedOver(ctx, r, res.PassedOver)
+			"tenant_id", k.TenantID, "user_id", k.UserID, "batch_id", batch, "attempts", triageMaxFailures)
+		a.tellOfPassedOver(ctx, k, agent, batch, res.PassedOver)
 	}
-	if !res.Moved {
+	if !res.Moved || !levelling {
 		return // the batch is read again on the next run
 	}
-	if err := a.levelWatermark(ctx, r.TenantID, r.Subject, res.Newest); err != nil {
-		slog.Warn("inbox triage: moving the intake watermark", "tenant_id", r.TenantID, "user_id", r.Subject, "error", err)
+	if err := a.levelWatermark(ctx, k, res.Newest); err != nil {
+		slog.Warn("inbox triage: moving the intake watermark", "tenant_id", k.TenantID, "user_id", k.UserID, "error", err)
 	}
 }
 
@@ -43,9 +50,17 @@ func (a *TaskApp) triageFinished(ctx context.Context, r triageRun, out agenthook
 // mail triage has dealt with. A Date header is whatever the sender wrote:
 // one in the future must not carry the watermark past mail that has not
 // arrived yet, and an old one must not pull it back.
-func (a *TaskApp) levelWatermark(ctx context.Context, tenantID, userID uuid.UUID, newest *time.Time) error {
+func (a *TaskApp) levelWatermark(ctx context.Context, k triageKey, newest *time.Time) error {
 	pool := a.svc.pool
+	tenantID, userID := k.TenantID, k.UserID
 	in, err := models.GetEmailIntake(ctx, pool, tenantID, userID)
+	if errors.Is(err, models.ErrEmailIntakeNotFound) {
+		// A person who reads their mail through a trigger and has never
+		// set up the built-in intake still needs somewhere to keep the
+		// place: a switched-off row, so turning the built-in intake on
+		// later starts from here and not from a week ago.
+		in, err = models.UpsertEmailIntake(ctx, pool, tenantID, userID, false, defaultIntakeSchedule, "")
+	}
 	if err != nil || in == nil {
 		return err
 	}
@@ -61,7 +76,7 @@ func (a *TaskApp) levelWatermark(ctx context.Context, tenantID, userID uuid.UUID
 	if in, err = models.GetEmailIntake(ctx, pool, tenantID, userID); err != nil || in == nil {
 		return err
 	}
-	return setTriageLegacyMark(ctx, pool, tenantID, userID, in.LastScannedAt)
+	return setTriageLegacyMark(ctx, pool, k, in.LastScannedAt)
 }
 
 // triageWatermark is where the watermark goes: the batch's newest date,
@@ -84,19 +99,19 @@ func triageWatermark(newest, current *time.Time, now time.Time) *time.Time {
 // tellOfPassedOver tells the person which message was skipped (its
 // sender and subject, which are theirs to see) and tells admins only
 // that one was.
-func (a *TaskApp) tellOfPassedOver(ctx context.Context, r triageRun, uid uint32) {
+func (a *TaskApp) tellOfPassedOver(ctx context.Context, k triageKey, agentID, batch uuid.UUID, uid uint32) {
 	var from, subject string
 	_ = a.svc.pool.QueryRow(ctx, `
 		SELECT from_addr, subject FROM app_task_triage_mail
-		WHERE tenant_id = $1 AND user_id = $2 AND uid = $3 AND run_id = $4`,
-		r.TenantID, r.Subject, int64(uid), r.RunID).Scan(&from, &subject)
-	agent := a.svc.userDisplayName(ctx, r.TenantID, r.AgentUserID)
+		WHERE tenant_id = $1 AND binding_id = $2 AND user_id = $3 AND uid = $4 AND batch_id = $5`,
+		k.TenantID, k.BindingID, k.UserID, int64(uid), batch).Scan(&from, &subject)
+	agent := a.svc.userDisplayName(ctx, k.TenantID, agentID)
 	if agent == "" {
 		agent = "Inbox triage"
 	}
-	subjectUser := r.Subject
+	subjectUser := k.UserID
 	mine := agenthooks.Notice{
-		TenantID: r.TenantID, User: &subjectUser,
+		TenantID: k.TenantID, User: &subjectUser,
 		Title: "One email was not triaged",
 		Body: fmt.Sprintf("%s tried %d times to triage one message in your inbox and could not finish, so it has moved on to the mail after it. "+
 			"Nothing was done with this message; have a look at it yourself.\n\nFrom: %q\nSubject: %q\n\n"+
@@ -104,15 +119,15 @@ func (a *TaskApp) tellOfPassedOver(ctx context.Context, r triageRun, uid uint32)
 			agent, triageMaxFailures, briefLine(from), briefLine(subject)),
 	}
 	theirs := agenthooks.Notice{
-		TenantID: r.TenantID,
+		TenantID: k.TenantID,
 		Title:    agent + " skipped 1 email",
 		Body: fmt.Sprintf("%s could not finish triaging 1 message in %s's inbox after %d tries and moved past it. They have been told which one. "+
 			"If this keeps happening, its runs say why: Admin, Agents in the web console.",
-			agent, a.personName(ctx, r.TenantID, r.Subject), triageMaxFailures),
+			agent, a.personName(ctx, k.TenantID, k.UserID), triageMaxFailures),
 	}
 	for _, n := range []agenthooks.Notice{mine, theirs} {
 		if err := agenthooks.Notify(ctx, n); err != nil {
-			slog.Error("inbox triage: telling people about a skipped message", "tenant_id", r.TenantID, "user_id", r.Subject, "error", err)
+			slog.Error("inbox triage: telling people about a skipped message", "tenant_id", k.TenantID, "user_id", k.UserID, "error", err)
 		}
 	}
 }

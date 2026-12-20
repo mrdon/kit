@@ -34,6 +34,9 @@ const (
 	emailIntakeFirstRunWindow = 7 * 24 * time.Hour
 )
 
+// defaultIntakeSchedule is the schedule a person's intake starts with.
+const defaultIntakeSchedule = "0 7 * * *"
+
 // errIntakeBusy means a scan is already running for the row (claimed by the
 // cron or a prior manual trigger). errIntakeUnavailable means the agent isn't
 // wired (should not happen in production).
@@ -54,7 +57,7 @@ func (a *TaskApp) triggerEmailIntakeNow(ctx context.Context, tenantID, userID uu
 	if a.agent == nil {
 		return errIntakeUnavailable
 	}
-	if a.legacyIntakeYields(ctx, tenantID) {
+	if a.legacyIntakeYields(ctx, tenantID) || a.legacyYieldsFor(ctx, tenantID, userID) {
 		return errIntakeTriageOn
 	}
 	row, err := models.GetEmailIntake(ctx, a.svc.pool, tenantID, userID)
@@ -98,7 +101,8 @@ func (a *TaskApp) registerEmailIntakeTask() {
 
 // SweepEmailIntake is the scheduled task's body: one pass of the legacy
 // intake over a tenant's mailboxes. It does nothing for a tenant whose
-// mailboxes an inbox-triage agent has taken over.
+// mailboxes an inbox-triage agent has taken over, and skips each person
+// whose mailbox an email.new_mail trigger reads (triage.go).
 func SweepEmailIntake(ctx context.Context, tenantID uuid.UUID) error {
 	return instance.runEmailIntakeForTenant(ctx, tenantID)
 }
@@ -151,7 +155,7 @@ func (a *TaskApp) runEmailIntakeForTenant(ctx context.Context, tenantID uuid.UUI
 		if ran >= emailIntakeMaxUsers {
 			break
 		}
-		if !emailIntakeDue(in, tenant.Timezone, now) {
+		if !emailIntakeDue(in, tenant.Timezone, now) || a.legacyYieldsFor(ctx, tenantID, in.UserID) {
 			continue
 		}
 		claimed, err := models.ClaimEmailIntake(ctx, pool, tenantID, in.ID, now.Add(-emailIntakeClaimLease))

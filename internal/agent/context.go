@@ -45,6 +45,9 @@ type JobContext struct {
 	// (agent_runs.on_behalf_of). It picks the "agent + user" memory the
 	// run sees in its prompt index and may use through the memory tools.
 	SubjectUserID *uuid.UUID
+
+	// RunTaskID is the task the run is working, if any.
+	RunTaskID *uuid.UUID
 }
 
 // BuildSystemPrompt assembles the system prompt from platform rules, tenant info,

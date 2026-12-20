@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -26,11 +27,12 @@ import (
 // choose, so a mail that merely reuses one (a spoofed copy sent ahead of
 // the real message) does not hide the real one: it is kept under a key
 // derived from the ID, sender and date. Another mailbox's copy is that
-// mailbox's business: mail to two people is each one's to triage.
+// mailbox's business: mail to two people is each one's to triage, and a
+// second binding on one mailbox sees it as a first.
 // Claiming again (a batch read again after a failed run) keeps the
 // message and moves it to the run now reading it.
-func claimTriageMail(ctx context.Context, pool *pgxpool.Pool, r triageRun, validity uint32, m email.Mail) (bool, error) {
-	key, dup, err := triageMailKey(ctx, pool, r, validity, m)
+func claimTriageMail(ctx context.Context, pool *pgxpool.Pool, k triageKey, agent, batch uuid.UUID, validity uint32, m email.Mail) (bool, error) {
+	key, dup, err := triageMailKey(ctx, pool, k, validity, m)
 	if err != nil || dup {
 		return false, err
 	}
@@ -40,10 +42,10 @@ func claimTriageMail(ctx context.Context, pool *pgxpool.Pool, r triageRun, valid
 	}
 	_, err = pool.Exec(ctx, `
 		INSERT INTO app_task_triage_mail
-			(tenant_id, user_id, uid_validity, uid, message_id, from_addr, subject, agent_user_id, run_id, mail_date)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-		ON CONFLICT (tenant_id, user_id, uid_validity, uid) DO UPDATE SET run_id = EXCLUDED.run_id`,
-		r.TenantID, r.Subject, int64(validity), int64(m.UID), key, m.From, m.Subject, r.AgentUserID, r.RunID, date)
+			(tenant_id, binding_id, user_id, uid_validity, uid, message_id, from_addr, subject, agent_user_id, batch_id, mail_date)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		ON CONFLICT (tenant_id, binding_id, user_id, uid_validity, uid) DO UPDATE SET batch_id = EXCLUDED.batch_id`,
+		k.TenantID, k.BindingID, k.UserID, int64(validity), int64(m.UID), key, m.From, m.Subject, agent, batch, date)
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
 		return false, nil // this Message-ID, sender and date are already here under another UID
@@ -59,7 +61,7 @@ func claimTriageMail(ctx context.Context, pool *pgxpool.Pool, r triageRun, valid
 // different sender or date, in which case it is the ID with a short hash
 // of sender and date. dup is true when the earlier message is the same
 // one (same sender, same date).
-func triageMailKey(ctx context.Context, pool *pgxpool.Pool, r triageRun, validity uint32, m email.Mail) (key string, dup bool, err error) {
+func triageMailKey(ctx context.Context, pool *pgxpool.Pool, k triageKey, validity uint32, m email.Mail) (key string, dup bool, err error) {
 	if m.MessageID == "" {
 		return "", false, nil
 	}
@@ -67,9 +69,9 @@ func triageMailKey(ctx context.Context, pool *pgxpool.Pool, r triageRun, validit
 	var date *time.Time
 	err = pool.QueryRow(ctx, `
 		SELECT from_addr, mail_date FROM app_task_triage_mail
-		WHERE tenant_id = $1 AND user_id = $2 AND message_id = $3
-		  AND NOT (uid_validity = $4 AND uid = $5)`,
-		r.TenantID, r.Subject, m.MessageID, int64(validity), int64(m.UID)).Scan(&from, &date)
+		WHERE tenant_id = $1 AND binding_id = $2 AND user_id = $3 AND message_id = $4
+		  AND NOT (uid_validity = $5 AND uid = $6)`,
+		k.TenantID, k.BindingID, k.UserID, m.MessageID, int64(validity), int64(m.UID)).Scan(&from, &date)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return m.MessageID, false, nil
 	}
