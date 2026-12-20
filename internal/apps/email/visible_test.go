@@ -242,17 +242,17 @@ func TestVisibleText_ResponsiveMailKeepsAVersion(t *testing.T) {
 
 // If stripping takes most of a long message, the filter is probably
 // wrong: the plain part (or the unstripped text) is used, with a note.
-func TestVisibleText_FallbackWhenStrippingTakesMostOfIt(t *testing.T) {
+func TestVisibleText_MostlyHiddenMailIsStrippedAndNoted(t *testing.T) {
 	styled := `<div style="display:none">` + longVisible + longVisible + `</div><p>ok</p>`
 	got := visibleText(rawHTML(styled))
-	if !strings.Contains(got, "hidden-text removal was not applied") || !strings.Contains(got, "wire 5000") {
-		t.Errorf("no fallback: %q", got)
+	if !strings.Contains(got, "hidden from a reader") || strings.Contains(got, "wire 5000") || !strings.Contains(got, "ok") {
+		t.Errorf("hidden text leaked or note missing: %q", got)
 	}
 	multi := "From: a@x.test\r\nSubject: s\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=b\r\n\r\n" +
 		"--b\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nPLAINPART " + longVisible + "\r\n" +
 		"--b\r\nContent-Type: text/html; charset=utf-8\r\n\r\n" + styled + "\r\n--b--\r\n"
 	got = visibleText([]byte(multi))
-	if !strings.Contains(got, "PLAINPART") || !strings.Contains(got, "hidden-text removal was not applied") {
-		t.Errorf("plain part not used: %q", got)
+	if strings.Contains(got, "PLAINPART") || strings.Contains(got, "wire 5000") || !strings.Contains(got, "hidden from a reader") {
+		t.Errorf("unseen part used: %q", got)
 	}
 }
