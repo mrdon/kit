@@ -225,7 +225,7 @@ func TestRuns_ASubjectsTranscriptOpensOnlyForThem(t *testing.T) {
 	s := w.schedule(a.Name, "Look after each person.", "test_people")
 	w.llm.script(
 		callTool("get_memory", map[string]any{"name": "SECRET-IN-TRANSCRIPT"}),
-		callTool(toolFinishTaskRun, map[string]any{"summary": "SUMMARY-FOR-ADMINS", "outcome": OutcomeDone}),
+		callTool(toolFinishTaskRun, map[string]any{"summary": "SUMMARY-FOR-OMAR", "outcome": OutcomeDone}),
 	)
 	w.fire(s)
 	run := w.onlyRun()
@@ -233,9 +233,9 @@ func TestRuns_ASubjectsTranscriptOpensOnlyForThem(t *testing.T) {
 
 	check := func(surface string, get func(c *services.Caller) (string, bool)) {
 		admin, isErr := get(w.admin)
-		if isErr || !strings.Contains(admin, "SUMMARY-FOR-ADMINS") || !strings.Contains(admin, "Cost: $") ||
+		if isErr || strings.Contains(admin, "SUMMARY-FOR-OMAR") || !strings.Contains(admin, "Cost: $") ||
 			!strings.Contains(admin, "Status: completed") {
-			t.Errorf("%s: an admin should see status, cost and summary: %s", surface, admin)
+			t.Errorf("%s: an admin should see status and cost, and not the summary: %s", surface, admin)
 		}
 		if strings.Contains(admin, "SECRET-IN-TRANSCRIPT") || !strings.Contains(admin, "withheld") {
 			t.Errorf("%s: an admin must not see the transcript of a run about Omar: %s", surface, admin)
@@ -244,7 +244,7 @@ func TestRuns_ASubjectsTranscriptOpensOnlyForThem(t *testing.T) {
 		if isErr || !strings.Contains(own, "SECRET-IN-TRANSCRIPT") {
 			t.Errorf("%s: the subject should see their own run's transcript: %s", surface, own)
 		}
-		if out, isErr := get(w.maya); !isErr || strings.Contains(out, "SUMMARY-FOR-ADMINS") {
+		if out, isErr := get(w.maya); !isErr || strings.Contains(out, "SUMMARY-FOR-OMAR") {
 			t.Errorf("%s: someone else should not find the run: %s", surface, out)
 		}
 	}

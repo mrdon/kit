@@ -14,7 +14,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mrdon/kit/internal/models"
@@ -161,7 +160,7 @@ func (s *AgentService) Create(ctx context.Context, c *services.Caller, in Create
 	if err != nil {
 		return nil, nameTakenOr(err)
 	}
-	return s.detail(ctx, c.TenantID, a.UserID)
+	return s.recorded(ctx, c, a.UserID)
 }
 
 // Update changes an agent's charter, model, limits or enabled flag.
@@ -190,7 +189,7 @@ func (s *AgentService) Update(ctx context.Context, c *services.Caller, ref strin
 			return nil, err
 		}
 	}
-	return s.detail(ctx, c.TenantID, a.UserID)
+	return s.recorded(ctx, c, a.UserID)
 }
 
 func applyUpdate(a *Agent, in UpdateInput) {
@@ -314,7 +313,7 @@ func (s *AgentService) GrantTool(ctx context.Context, c *services.Caller, ref, t
 	if err := s.refreshLivePolicies(ctx, a); err != nil {
 		return nil, err
 	}
-	return s.detail(ctx, c.TenantID, a.UserID)
+	return s.recorded(ctx, c, a.UserID)
 }
 
 // RevokeTool takes a tool away, at once: live runs get the new policy,
@@ -340,7 +339,7 @@ func (s *AgentService) RevokeTool(ctx context.Context, c *services.Caller, ref, 
 	if err := s.withdraw(ctx, a, tool, why, false); err != nil {
 		return nil, err
 	}
-	return s.detail(ctx, c.TenantID, a.UserID)
+	return s.recorded(ctx, c, a.UserID)
 }
 
 // SetRoles makes an agent's explicit roles exactly this list. Roles are
@@ -350,43 +349,32 @@ func (s *AgentService) SetRoles(ctx context.Context, c *services.Caller, ref str
 	if err != nil {
 		return nil, err
 	}
-	want := map[string]bool{}
-	for _, r := range roles {
-		r = strings.TrimSpace(r)
-		switch r {
-		case "", models.RoleMember:
-			continue
-		case models.RoleAdmin:
-			return nil, services.ErrAgentAdmin
-		}
-		exists, err := models.RoleExists(ctx, s.pool, c.TenantID, r)
-		if err != nil {
-			return nil, fmt.Errorf("checking role: %w", err)
-		}
-		if !exists {
-			return nil, fmt.Errorf("%q: %w", r, services.ErrRoleNotFound)
-		}
-		want[r] = true
+	want, err := s.checkRoles(ctx, c.TenantID, roles)
+	if err != nil {
+		return nil, err
 	}
 	_, have, err := agentRoles(ctx, s.pool, c.TenantID, a.UserID)
 	if err != nil {
 		return nil, err
 	}
+	// The role service reports each change (services.OnAgentRolesChanged);
+	// this is one change, so it writes the one version itself.
+	inner := asBatch(ctx)
 	for _, r := range have {
 		if !want[r] {
-			if err := s.roles.Unassign(ctx, c, a.SlackUserID, r); err != nil {
+			if err := s.roles.Unassign(inner, c, a.SlackUserID, r); err != nil {
 				return nil, fmt.Errorf("removing role %q: %w", r, err)
 			}
 		}
 	}
 	for r := range want {
 		if !slices.Contains(have, r) {
-			if err := s.roles.Assign(ctx, c, a.SlackUserID, r); err != nil {
+			if err := s.roles.Assign(inner, c, a.SlackUserID, r); err != nil {
 				return nil, fmt.Errorf("adding role %q: %w", r, err)
 			}
 		}
 	}
-	return s.detail(ctx, c.TenantID, a.UserID)
+	return s.recorded(ctx, c, a.UserID)
 }
 
 // EffectiveTools is what a run of this agent may call: its grants plus
@@ -449,28 +437,4 @@ func (s *AgentService) detail(ctx context.Context, tenantID, agentID uuid.UUID) 
 		Effective:     effectiveTools(granted),
 		NeedsApproval: compilePolicy(granted, false).ForceGate,
 	}, nil
-}
-
-func (s *AgentService) inTx(ctx context.Context, fn func(pgx.Tx) error) error {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("beginning tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if err := fn(tx); err != nil {
-		return err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("committing: %w", err)
-	}
-	return nil
-}
-
-// nameTakenOr maps the unique-name index violation to ErrNameTaken.
-func nameTakenOr(err error) error {
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "users_agent_name_unique" {
-		return ErrNameTaken
-	}
-	return err
 }

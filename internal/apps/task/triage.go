@@ -66,10 +66,47 @@ func (a *TaskApp) registerTriage() {
 			"save_memory", "search_memories", "forget_memory",
 		},
 		NextStep: "to turn inbox triage on, call schedule_agent with agent=\"{agent}\", subjects=\"" + SubjectSetEmailIntake +
-			"\", cron_expr=\"6,21,36,51 * * * *\" and instructions=\"Triage the new mail.\" From then on {agent} reads the mailboxes and the built-in " +
+			"\", cron_expr=\"" + triageCron + "\" and instructions=\"" + triageInstructions + "\" From then on {agent} reads the mailboxes and the built-in " +
 			"email intake stops reading them; it picks up where the intake left off and replays nothing. To turn it off, pause or delete that " +
 			"schedule with update_agent_schedule (or disable {agent}): the built-in intake takes over again from where {agent} got to.",
+		Status: a.triageStatus,
+		Schedule: &agenthooks.BuiltinSchedule{
+			Name: "Inbox triage", Subjects: SubjectSetEmailIntake, CronExpr: triageCron, Instructions: triageInstructions,
+		},
 	})
+}
+
+// The schedule that turns inbox triage on. The minutes sit between the
+// built-in intake's own (6, 21, 36, 51), so the two never look at once.
+const (
+	triageCron         = "1,16,31,46 * * * *"
+	triageInstructions = "Triage the new mail."
+)
+
+// triageStatus is the Inbox Triage built-in's console status. Whether
+// this agent's schedule is on is the agents app's to say; this adds what
+// the built-in email intake is doing, which is decided per workspace.
+func (a *TaskApp) triageStatus(ctx context.Context, tenantID, _ uuid.UUID) (agenthooks.BuiltinStatus, error) {
+	on, err := a.triageOn(ctx, tenantID)
+	if err != nil {
+		return agenthooks.BuiltinStatus{}, err
+	}
+	var people int
+	if err := a.svc.pool.QueryRow(ctx,
+		`SELECT count(*) FROM app_task_email_intake WHERE tenant_id = $1 AND enabled`, tenantID).Scan(&people); err != nil {
+		return agenthooks.BuiltinStatus{}, fmt.Errorf("counting mailboxes with intake on: %w", err)
+	}
+	st := agenthooks.BuiltinStatus{On: on}
+	switch {
+	case on:
+		st.Legacy = "Kit's built-in email intake is standing down while an agent's triage schedule is on."
+	case people == 0:
+		st.Legacy = "Kit's built-in email intake has nothing to read: nobody has turned intake on for their mailbox."
+	default:
+		st.Legacy = "Kit's built-in email intake is reading the mailboxes."
+	}
+	st.Detail = fmt.Sprintf("%d people have email intake on for their mailbox (Tasks settings).", people)
+	return st, nil
 }
 
 // TriageOn reports whether an agent has taken over this workspace's

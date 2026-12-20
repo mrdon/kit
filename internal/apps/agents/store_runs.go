@@ -110,18 +110,6 @@ func getRunByJob(ctx context.Context, q querier, tenantID, jobID uuid.UUID) (*Ru
 		 ORDER BY created_at DESC LIMIT 1`, tenantID, jobID))
 }
 
-// listRuns returns recent runs, newest first, optionally for one agent.
-func listRuns(ctx context.Context, q querier, tenantID uuid.UUID, agentID *uuid.UUID, limit int) ([]Run, error) {
-	rows, err := q.Query(ctx,
-		`SELECT `+runColumns+` FROM agent_runs
-		 WHERE tenant_id = $1 AND ($2::uuid IS NULL OR agent_user_id = $2)
-		 ORDER BY created_at DESC LIMIT $3`, tenantID, agentID, limit)
-	if err != nil {
-		return nil, fmt.Errorf("listing agent runs: %w", err)
-	}
-	return collectRuns(rows)
-}
-
 // liveRunsForTask returns the live runs on a task (at most one, by index).
 func liveRunsForTask(ctx context.Context, q querier, tenantID, taskID uuid.UUID) ([]Run, error) {
 	rows, err := q.Query(ctx,

@@ -138,6 +138,9 @@ func (s *AgentService) CreateSchedule(ctx context.Context, c *services.Caller, i
 	if err != nil {
 		return nil, err
 	}
+	if err := s.recordVersion(ctx, c, a.UserID); err != nil {
+		return nil, err
+	}
 	return scheduleFromJob(job, a.Name), nil
 }
 
@@ -219,7 +222,7 @@ func (s *AgentService) UpdateSchedule(ctx context.Context, c *services.Caller, i
 		if _, err := models.DeleteAgentCronJobs(ctx, s.pool, c.TenantID, job.CreatedBy, &job.ID); err != nil {
 			return nil, err
 		}
-		return nil, nil //nolint:nilnil // deleted: there is no schedule to return
+		return nil, s.recordVersion(ctx, c, job.CreatedBy)
 	}
 	cfg, err := parseScheduleConfig(job.Config)
 	if err != nil {
@@ -255,6 +258,9 @@ func (s *AgentService) UpdateSchedule(ctx context.Context, c *services.Caller, i
 	job, err = models.GetJob(ctx, s.pool, c.TenantID, id)
 	if err != nil || job == nil {
 		return nil, errors.Join(err, ErrScheduleNotFound)
+	}
+	if err := s.recordVersion(ctx, c, job.CreatedBy); err != nil {
+		return nil, err
 	}
 	return scheduleFromJob(job, s.agentName(ctx, &Run{TenantID: c.TenantID, AgentUserID: job.CreatedBy})), nil
 }

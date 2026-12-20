@@ -131,17 +131,18 @@ var agentTools = []services.ToolMeta{
 	{
 		Name: "list_agent_runs",
 		Description: "List recent agent runs, newest first: status, what triggered each, cost, and the task it was for. " +
-			"Admins see every run. Anyone else sees only the runs that were about them (a scheduled run over their own mailbox, say).",
+			"Admins see every run, without the summary of a run that was about one person. Anyone else sees only the runs that were about them (a scheduled run over their own mailbox, say).",
 		Schema: services.Props(map[string]any{
-			"agent": services.Field("string", "Only this agent's runs (name or UUID). Omit for all agents."),
-			"limit": services.Field("integer", "How many to show (default 20, max 100)."),
+			"agent":   services.Field("string", "Only this agent's runs (name or UUID). Omit for all agents."),
+			"task_id": services.Field("string", "Only the runs on this task (its UUID)."),
+			"limit":   services.Field("integer", "How many to show (default 20, max 100)."),
 		}),
 	},
 	{
 		Name: "get_agent_run",
 		Description: "Show one agent run: status, cost, summary or error, and the transcript of what it did. " +
 			"A run that was about one person read that person's own data, so only they can open its transcript: " +
-			"an admin sees its status, cost and summary. Anyone can open a run that was about themself.",
+			"an admin sees its status, cost and token counts, not its summary. Anyone can open a run that was about themself.",
 		Schema: services.PropsReq(map[string]any{
 			"run_id": services.Field("string", "The run's UUID, from list_agent_runs."),
 		}, "run_id"),

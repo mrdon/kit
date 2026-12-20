@@ -1,8 +1,13 @@
 package agenthooks
 
 import (
+	"context"
 	"sort"
 	"sync"
+
+	"github.com/google/uuid"
+
+	"github.com/mrdon/kit/internal/services"
 )
 
 // Builtin describes an agent Kit knows how to set up in one step: its
@@ -28,6 +33,48 @@ type Builtin struct {
 	// NextStep tells the admin how to turn its work on. %s-free prose;
 	// the agent's name is substituted for the literal "{agent}".
 	NextStep string
+
+	// The three below let the console show whether the agent's work is
+	// on and switch it, without the admin typing the NextStep. All
+	// optional.
+
+	// Status reports whether this workspace has the work turned on for
+	// the given agent, and what the path it replaces is doing.
+	Status func(ctx context.Context, tenantID, agentUserID uuid.UUID) (BuiltinStatus, error)
+	// Switch turns the work on or off. It is the owning app's own tool
+	// logic, and makes that tool's permission checks itself.
+	Switch func(ctx context.Context, c *services.Caller, sw BuiltinSwitch) (string, error)
+	// Schedule, for a built-in whose work is a schedule rather than a
+	// setting of its app: the agents app turns it on by making this
+	// schedule and off by pausing it.
+	Schedule *BuiltinSchedule
+}
+
+// BuiltinStatus is whether a built-in's work is on.
+type BuiltinStatus struct {
+	On bool
+	// Detail says what is happening, in a sentence.
+	Detail string
+	// Legacy says what the path this agent replaces is doing right now
+	// (Kit's own email intake, say). Empty when there is none.
+	Legacy string
+}
+
+// BuiltinSwitch is a request to turn a built-in's work on or off.
+type BuiltinSwitch struct {
+	AgentUserID uuid.UUID
+	AgentName   string
+	On          bool
+	// Role is the role the work is for, when the built-in needs one.
+	Role string
+}
+
+// BuiltinSchedule is the schedule that turns a built-in's work on.
+type BuiltinSchedule struct {
+	Name         string
+	Subjects     string
+	CronExpr     string
+	Instructions string
 }
 
 var (

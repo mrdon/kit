@@ -62,28 +62,21 @@ func (s *AgentService) AddBuiltin(ctx context.Context, c *services.Caller, in Ad
 	if name == "" {
 		name = b.Name
 	}
-	d, err := s.Create(ctx, c, CreateInput{Name: name, Description: b.Charter, Model: b.Model, HomeChannel: in.HomeChannel})
+	d, err := s.CreateConfigured(ctx, c,
+		CreateInput{Name: name, Description: b.Charter, Model: b.Model, HomeChannel: in.HomeChannel}, in.Roles, b.Tools)
 	if err != nil {
 		return nil, b, err
 	}
-	// ref outlives d, which a failed step below sets to nil.
-	ref := d.UserID.String()
-	undo := func(cause error) (*AgentDetail, agenthooks.Builtin, error) {
-		if _, derr := s.Delete(ctx, c, ref); derr != nil {
+	// Which built-in it is, so the console can show that built-in's switch.
+	if _, err := s.pool.Exec(ctx, `UPDATE agent_profiles SET builtin_kind = $3 WHERE tenant_id = $1 AND user_id = $2`,
+		c.TenantID, d.UserID, b.Kind); err != nil {
+		cause := fmt.Errorf("marking the agent as built-in: %w", err)
+		if _, derr := s.Delete(ctx, c, d.UserID.String()); derr != nil {
 			return nil, b, errors.Join(cause, fmt.Errorf("removing the half-made agent: %w", derr))
 		}
 		return nil, b, cause
 	}
-	if len(in.Roles) > 0 {
-		if d, err = s.SetRoles(ctx, c, ref, in.Roles); err != nil {
-			return undo(err)
-		}
-	}
-	for _, tool := range b.Tools {
-		if d, err = s.GrantTool(ctx, c, ref, tool); err != nil {
-			return undo(fmt.Errorf("granting %s: %w", tool, err))
-		}
-	}
+	d.BuiltinKind = b.Kind
 	return d, b, nil
 }
 

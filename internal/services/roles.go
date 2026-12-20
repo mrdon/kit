@@ -153,7 +153,23 @@ func (s *RoleService) Assign(ctx context.Context, c *Caller, slackUserID, roleNa
 	if user.IsAgent && roleName == models.RoleAdmin {
 		return ErrAgentAdmin
 	}
-	return models.AssignRole(ctx, s.pool, c.TenantID, user.ID, roleName)
+	if err := models.AssignRole(ctx, s.pool, c.TenantID, user.ID, roleName); err != nil {
+		return err
+	}
+	return agentRolesChanged(ctx, c, user)
+}
+
+// OnAgentRolesChanged is told after an agent's role membership changed,
+// whichever surface changed it (the agents tools, assign_role, the roles
+// page). The agents app sets it to record a configuration version; an
+// error from it is returned to the caller, with the change already made.
+var OnAgentRolesChanged func(ctx context.Context, c *Caller, agentUserID uuid.UUID) error
+
+func agentRolesChanged(ctx context.Context, c *Caller, user *models.User) error {
+	if !user.IsAgent || OnAgentRolesChanged == nil {
+		return nil
+	}
+	return OnAgentRolesChanged(ctx, c, user.ID)
 }
 
 // GrantInstallerAdmin makes the workspace installer an admin during OAuth
@@ -203,7 +219,10 @@ func (s *RoleService) Unassign(ctx context.Context, c *Caller, slackUserID, role
 			return ErrLastAdmin
 		}
 	}
-	return models.UnassignRole(ctx, s.pool, c.TenantID, user.ID, roleName)
+	if err := models.UnassignRole(ctx, s.pool, c.TenantID, user.ID, roleName); err != nil {
+		return err
+	}
+	return agentRolesChanged(ctx, c, user)
 }
 
 // Update updates a role's description. Admin only.

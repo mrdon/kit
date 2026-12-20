@@ -54,7 +54,53 @@ func init() {
 		NeedsRole: true,
 		NextStep: "to have {agent} draft promo copy, call events_promo_copywriter with agent=\"{agent}\" and role set to one of its roles. " +
 			"To stop, call events_promo_copywriter with off=true.",
+		Status: copywriterStatus,
+		Switch: copywriterSwitch,
 	})
+}
+
+// copywriterStatus is the Copywriter built-in's console status: on when
+// this agent is the one set to draft promo copy.
+func copywriterStatus(ctx context.Context, tenantID, agentUserID uuid.UUID) (agenthooks.BuiltinStatus, error) {
+	if instance == nil || instance.pool == nil {
+		return agenthooks.BuiltinStatus{}, errors.New("events app not initialised")
+	}
+	cur, ok, err := getCopywriter(ctx, instance.pool, tenantID)
+	switch {
+	case err != nil:
+		return agenthooks.BuiltinStatus{}, err
+	case !ok:
+		return agenthooks.BuiltinStatus{Detail: "Promo copy drafting is off.", Legacy: "The promotion list is worked by hand."}, nil
+	case cur.AgentUserID != agentUserID:
+		return agenthooks.BuiltinStatus{Detail: "Promo copy is drafted by " + cur.AgentName + ", not this agent."}, nil
+	}
+	return agenthooks.BuiltinStatus{
+		On:     true,
+		Detail: fmt.Sprintf("Drafts a post for each promo item that comes due, for approval by the %s role.", cur.RoleName),
+		Legacy: "Items it has not drafted yet can still be worked by hand on the promotion list.",
+	}, nil
+}
+
+// copywriterSwitch is the console's on/off for the Copywriter: the same
+// code as the events_promo_copywriter tool, with the same checks.
+func copywriterSwitch(ctx context.Context, c *services.Caller, sw agenthooks.BuiltinSwitch) (string, error) {
+	if instance == nil || instance.svc == nil {
+		return "", errors.New("events app not initialised")
+	}
+	if !sw.On {
+		cur, ok, err := getCopywriter(ctx, instance.pool, c.TenantID)
+		if err != nil {
+			return "", err
+		}
+		if !ok || cur.AgentUserID != sw.AgentUserID {
+			return "Promo copy drafting was not on for " + sw.AgentName + ".", nil
+		}
+	}
+	raw, err := json.Marshal(map[string]any{"agent": sw.AgentName, "role": sw.Role, "off": !sw.On})
+	if err != nil {
+		return "", fmt.Errorf("encoding the switch: %w", err)
+	}
+	return corePromoCopywriter(ctx, c, instance.svc, raw)
 }
 
 // copywriterSetting is a workspace's promo copywriter.

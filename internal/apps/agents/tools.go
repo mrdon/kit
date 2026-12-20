@@ -88,7 +88,12 @@ func (a toolArgs) strings(key string) ([]string, bool) {
 // is the caller's own job when it is running inside the agent loop, which
 // is how finish_task_run finds the run it is ending.
 func (s *AgentService) callTool(ctx context.Context, c *services.Caller, name string, args toolArgs, jobID *uuid.UUID) (string, error) {
+	if note := args.str("note"); note != "" {
+		ctx = WithChangeNote(ctx, note)
+	}
 	switch name {
+	case toolSignals, toolConfigHistory, toolRestoreConfig, toolAgentReview:
+		return s.reviewTool(ctx, c, name, args)
 	case "list_agents":
 		return s.toolList(ctx, c)
 	case "get_agent":
@@ -233,7 +238,11 @@ func (s *AgentService) toolSetRoles(ctx context.Context, c *services.Caller, arg
 }
 
 func (s *AgentService) toolListRuns(ctx context.Context, c *services.Caller, args toolArgs) (string, error) {
-	runs, err := s.ListRuns(ctx, c, args.str("agent"), args.intOr("limit", 20))
+	taskID, err := parseTaskID(args.str("task_id"))
+	if err != nil {
+		return "", err
+	}
+	runs, err := s.ListRunsFiltered(ctx, c, RunFilter{Agent: args.str("agent"), TaskID: taskID, Limit: args.intOr("limit", 20)})
 	if err != nil {
 		return "", err
 	}
@@ -333,6 +342,7 @@ func (s *AgentService) runView(ctx context.Context, r *Run, names map[uuid.UUID]
 		v.TaskID = r.TaskID.String()
 	}
 	if r.OnBehalfOf != nil {
+		v.SummaryWithheld = r.Summary == "" && r.Status != StatusQueued && r.Status != StatusRunning
 		v.Subject = "(someone)"
 		if u, err := models.GetUserByID(ctx, s.pool, r.TenantID, *r.OnBehalfOf); err == nil && u != nil && u.DisplayName != nil {
 			v.Subject = *u.DisplayName

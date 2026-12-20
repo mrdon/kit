@@ -66,6 +66,8 @@ import (
 // modelCallSites is every call, outside tests, to a function that sends a
 // request to Anthropic. Key: "file:enclosing func -> callee".
 var modelCallSites = map[string]string{
+	"internal/apps/agents/digest.go:askForProposals -> CreateMessage": "The weekly agent review digest: one call per agent reviewed. " +
+		"RunReviewDigest stamps the tenant before the first one (internal/apps/agents/digest_test.go runs it under WatchUnstamped).",
 	"internal/agent/loop.go:callLLM -> CreateMessage": "The agent loop. agent.RunWithResult stamps the run's tenant before anything else, " +
 		"so every caller of the loop is covered: Slack messages, scheduled agent jobs, named-agent runs, card chat, " +
 		"console and poster chat, the public widget, email intake, run_job, onboarding.",
@@ -106,6 +108,7 @@ var stampPoints = map[string]string{
 	"internal/app.go:HandlePostInstall":                        "onboarding after install",
 	"internal/apps/agents/run.go:execute":                      "named-agent runs (and the key recorded on agent_runs)",
 	"internal/apps/agents/cron_run.go:executeCron":             "a named agent's scheduled runs",
+	"internal/apps/agents/digest.go:RunReviewDigest":           "the weekly agent review digest",
 	"internal/apps/task/categorize.go:runCategorizer":          "detached categorizer goroutine",
 	"internal/apps/task/resolutions.go:runResolutionSuggester": "detached resolution goroutine",
 	"internal/apps/task/email_intake.go:triggerEmailIntakeNow": "detached manual email scan",

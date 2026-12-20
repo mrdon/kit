@@ -140,9 +140,10 @@ func TestTriage_OneRunPerPersonEachWithOnlyTheirOwnMailAndMemory(t *testing.T) {
 	}
 	m.briefingsGoOnlyTo(map[string]uuid.UUID{"Confirm keg order briefing": m.maya.UserID, "Arrange produce delivery briefing": pat.UserID})
 
-	// An admin can see that the run happened and what it cost, not the mail.
+	// An admin can see that the run happened and what it cost, not the
+	// mail and not the summary written from it.
 	run := m.runsAbout(m.maya)[1]
-	if out := m.mustMCP(m.admin, "get_agent_run", map[string]any{"run_id": run.ID.String()}); strings.Contains(out, "MAYABODY") || strings.Contains(out, "MAYAMAIL") || !strings.Contains(out, "1 read, 1 task") {
+	if out := m.mustMCP(m.admin, "get_agent_run", map[string]any{"run_id": run.ID.String()}); strings.Contains(out, "MAYABODY") || strings.Contains(out, "MAYAMAIL") || strings.Contains(out, "1 read, 1 task") || !strings.Contains(out, "Cost: $") {
 		t.Errorf("an admin's view of a run about Maya: %s", out)
 	}
 	if out := m.mustMCP(m.maya, "get_agent_run", map[string]any{"run_id": run.ID.String()}); !strings.Contains(out, "MAYABODY") {

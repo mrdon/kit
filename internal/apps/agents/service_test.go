@@ -271,6 +271,10 @@ func TestAdminOnly_NonAdminsAndAgentsRefused(t *testing.T) {
 		toolUpdateSchedule:  {"schedule_id": uuid.NewString(), "paused": true},
 		toolListSchedules:   {},
 		toolAddBuiltin:      {"kind": "copywriter", "roles": []any{"kitchen"}},
+		toolSignals:         {"agent": a.Name},
+		toolConfigHistory:   {"agent": a.Name},
+		toolRestoreConfig:   {"agent": a.Name, "version": float64(1)},
+		toolAgentReview:     {"agent": a.Name},
 	}
 	// The two run-reading tools are not admin-only (a person may read a
 	// run that was about them), but this run is about nobody: a member
@@ -432,8 +436,8 @@ func TestTenantIsolation(t *testing.T) {
 	if runs, err := b.svc.ListRuns(b.ctx, b.admin, "", 50); err != nil || len(runs) != 0 {
 		t.Errorf("tenant B lists %d runs (err %v), want 0", len(runs), err)
 	}
-	if runs, err := b.svc.ListRuns(b.ctx, b.admin, promo.UserID.String(), 50); err != nil || len(runs) != 0 {
-		t.Errorf("tenant B lists %d runs of tenant A's agent (err %v), want 0", len(runs), err)
+	if runs, err := b.svc.ListRuns(b.ctx, b.admin, promo.UserID.String(), 50); !errors.Is(err, ErrAgentNotFound) || len(runs) != 0 {
+		t.Errorf("tenant B lists %d runs of tenant A's agent (err %v), want not found", len(runs), err)
 	}
 	if _, _, err := b.svc.GetRun(b.ctx, b.admin, runA.ID); !errors.Is(err, services.ErrNotFound) {
 		t.Errorf("tenant B reading tenant A's run: err = %v", err)
