@@ -136,8 +136,10 @@ func (rs *runnerSandbox) Reattach(ctx context.Context, req agents.SandboxOpenReq
 		err = sess.probe(ctx)
 	}
 	if err != nil {
+		// The session is registered, renewing its lease and holding a
+		// slot: whichever way this failed, let go of all of it.
+		_ = sess.Close(ctx)
 		if errors.Is(err, ErrSessionLost) {
-			_ = sess.Close(ctx)
 			return nil, nil, nil
 		}
 		return nil, nil, fmt.Errorf("re-attaching sandbox: %w", err)
@@ -192,15 +194,18 @@ func (s *session) settlePending(ctx context.Context, row *openRow) (*agents.Sand
 	for errors.Is(err, errDropped) {
 		resend, err = replay()
 	}
-	var re *jsonrpc2.Error
+	var ce *commandError
 	switch {
 	case err == nil && resend:
 		out.NotRun = true
 	case err == nil:
 		r := execResult(res)
 		out.Result = &r
-	case errors.Is(err, errResultLost), errors.As(err, &re):
+	case errors.Is(err, errResultLost):
 		out.ResultLost = true
+	case errors.As(err, &ce):
+		// The command ended in an error of its own: that is its outcome.
+		out.Result = &agents.SandboxExecResult{ExitCode: -1, Stderr: "the command failed: " + ce.Error()}
 	default:
 		return nil, err
 	}

@@ -57,7 +57,8 @@ func getSession(ctx context.Context, pool *pgxpool.Pool, tenantID, id uuid.UUID)
 // endSession moves an open session to closed or lost.
 func endSession(ctx context.Context, pool *pgxpool.Pool, tenantID, id uuid.UUID, status string) error {
 	_, err := pool.Exec(ctx, `
-		UPDATE sandbox_sessions SET status = $3, closed_at = now(), updated_at = now()
+		UPDATE sandbox_sessions SET status = $3, closed_at = now(), updated_at = now(),
+			pending_req_id = NULL, pending_req_hash = NULL
 		WHERE tenant_id = $1 AND id = $2 AND status = 'open'
 	`, tenantID, id, status)
 	if err != nil {

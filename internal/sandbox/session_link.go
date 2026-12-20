@@ -27,6 +27,12 @@ var errDropped = errors.New("the connection to the runner dropped")
 // errNotOwner means another Kit process holds the session's lease.
 var errNotOwner = errors.New("this Kit process no longer owns the sandbox session")
 
+// commandError is the error a replayed request itself ended with: a
+// finished outcome, as opposed to a failure to learn the outcome.
+type commandError struct{ error }
+
+func (e *commandError) Unwrap() error { return e.error }
+
 // errResultLost is returned for a request that ran on the runner whose
 // result can no longer be had. It is never sent again.
 var errResultLost = errors.New("the command ran, but the connection dropped and its result was lost")
@@ -217,7 +223,11 @@ func (s *session) replay(ctx context.Context, lr *liveRunner, conn *jsonrpc2.Con
 		return false, errResultLost
 	case proto.ReplayDone:
 		if rr.Error != nil {
-			return false, s.translate(&jsonrpc2.Error{Code: rr.Error.Code, Message: rr.Error.Message})
+			err := s.translate(&jsonrpc2.Error{Code: rr.Error.Code, Message: rr.Error.Message})
+			if errors.Is(err, ErrSessionLost) {
+				return false, err
+			}
+			return false, &commandError{err}
 		}
 		if result == nil || len(rr.Result) == 0 {
 			return false, nil
