@@ -114,6 +114,8 @@ func (a *TaskApp) handleRunEmailIntake(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.Is(err, models.ErrEmailIntakeNotFound):
 		taskErr(w, http.StatusBadRequest, "Save your intake settings first, then run a scan.")
+	case errors.Is(err, errIntakeTriageOn):
+		taskErr(w, http.StatusConflict, "An inbox-triage agent reads this workspace’s mail on its own schedule, so there is nothing to scan by hand.")
 	case errors.Is(err, errIntakeBusy):
 		taskErr(w, http.StatusConflict, "A scan is already running — give it a moment.")
 	case errors.Is(err, errIntakeUnavailable):

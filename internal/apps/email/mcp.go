@@ -2,7 +2,6 @@ package email
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
@@ -60,9 +59,9 @@ func mcpSearchEmails(a *App) mcpserver.ToolHandlerFunc {
 			since = d
 		}
 
-		acct, err := LoadAccount(ctx, a.pool, a.enc, caller.TenantID, caller.UserID)
-		if errors.Is(err, ErrNotConfigured) {
-			return mcp.NewToolResultError(notConfiguredMsg), nil
+		acct, refusal, err := a.accountFor(ctx, caller)
+		if refusal != "" {
+			return mcp.NewToolResultError(refusal), nil
 		}
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
@@ -75,7 +74,7 @@ func mcpSearchEmails(a *App) mcpserver.ToolHandlerFunc {
 		if len(summaries) == 0 {
 			return mcp.NewToolResultText("No messages matched."), nil
 		}
-		return mcp.NewToolResultText(formatSummaries(summaries)), nil
+		return mcp.NewToolResultText(formatSummariesFor(caller, summaries)), nil
 	})
 }
 
@@ -87,9 +86,9 @@ func mcpReadEmail(a *App) mcpserver.ToolHandlerFunc {
 		}
 		folder := req.GetString("folder", "")
 
-		acct, err := LoadAccount(ctx, a.pool, a.enc, caller.TenantID, caller.UserID)
-		if errors.Is(err, ErrNotConfigured) {
-			return mcp.NewToolResultError(notConfiguredMsg), nil
+		acct, refusal, err := a.accountFor(ctx, caller)
+		if refusal != "" {
+			return mcp.NewToolResultError(refusal), nil
 		}
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
@@ -99,7 +98,7 @@ func mcpReadEmail(a *App) mcpserver.ToolHandlerFunc {
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		return mcp.NewToolResultText(formatMessage(msg)), nil
+		return mcp.NewToolResultText(formatMessageFor(caller, msg)), nil
 	})
 }
 
@@ -112,9 +111,9 @@ func mcpMarkRead(a *App) mcpserver.ToolHandlerFunc {
 		read := req.GetBool("read", true)
 		folder := req.GetString("folder", "")
 
-		acct, err := LoadAccount(ctx, a.pool, a.enc, caller.TenantID, caller.UserID)
-		if errors.Is(err, ErrNotConfigured) {
-			return mcp.NewToolResultError(notConfiguredMsg), nil
+		acct, refusal, err := a.accountFor(ctx, caller)
+		if refusal != "" {
+			return mcp.NewToolResultError(refusal), nil
 		}
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil

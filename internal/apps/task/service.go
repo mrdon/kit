@@ -433,9 +433,19 @@ func (s *TaskService) Complete(ctx context.Context, c *services.Caller, taskID u
 // Cancel is a shortcut to soft-delete a task via the 'cancelled' status. The
 // row stays in the DB so an admin can recover it with an UPDATE; it just
 // drops off the swipe feed.
-func (s *TaskService) Cancel(ctx context.Context, c *services.Caller, taskID uuid.UUID) (*Task, error) {
+//
+// reason, when given, is kept on the task's log: why it was cancelled is
+// what the next person to find it wants to know.
+func (s *TaskService) Cancel(ctx context.Context, c *services.Caller, taskID uuid.UUID, reason string) (*Task, error) {
 	cancelled := "cancelled"
-	return s.Update(ctx, c, taskID, UpdateInput{Status: &cancelled})
+	t, err := s.Update(ctx, c, taskID, UpdateInput{Status: &cancelled})
+	if err != nil {
+		return nil, err
+	}
+	if reason = strings.TrimSpace(reason); reason != "" {
+		_ = appendEvent(ctx, s.pool, c.TenantID, taskID, &c.UserID, "comment", "Cancelled: "+reason, "", "")
+	}
+	return t, nil
 }
 
 // AddComment appends a comment to the activity log.

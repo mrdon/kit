@@ -18,7 +18,7 @@ func TestHumanTaskClosedFromSlackGetsNoReactions(t *testing.T) {
 	api := w.useFakeSlack()
 	for _, closeIt := range []func(*task.Task) (*task.Task, error){
 		func(tk *task.Task) (*task.Task, error) { return task.Service().Complete(w.ctx, w.maya, tk.ID) },
-		func(tk *task.Task) (*task.Task, error) { return task.Service().Cancel(w.ctx, w.maya, tk.ID) },
+		func(tk *task.Task) (*task.Task, error) { return task.Service().Cancel(w.ctx, w.maya, tk.ID, "") },
 	} {
 		tk, err := task.Service().Create(w.ctx, w.maya, task.CreateInput{
 			Title: "Order napkins", RoleName: roleMarketing, AssigneeUserID: &w.maya.UserID,

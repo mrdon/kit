@@ -422,7 +422,7 @@ func TestRun_GateFiledAfterTheTaskWasClosedIsCancelled(t *testing.T) {
 	)
 	w.llm.onCall = func(n int) {
 		if n == 2 { // a person cancels the task while the run is working
-			if _, err := task.Service().Cancel(w.ctx, w.maya, tk.ID); err != nil {
+			if _, err := task.Service().Cancel(w.ctx, w.maya, tk.ID, ""); err != nil {
 				t.Errorf("cancel: %v", err)
 			}
 		}

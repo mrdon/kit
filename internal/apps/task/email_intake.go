@@ -40,6 +40,9 @@ const (
 var (
 	errIntakeBusy        = errors.New("email intake scan already running")
 	errIntakeUnavailable = errors.New("email intake unavailable")
+	// errIntakeTriageOn means an agent's inbox-triage schedule reads this
+	// workspace's mailboxes, so the legacy scan does not.
+	errIntakeTriageOn = errors.New("inbox triage is on for this workspace")
 )
 
 // triggerEmailIntakeNow runs a one-off scan for a single user, bypassing the
@@ -50,6 +53,9 @@ var (
 func (a *TaskApp) triggerEmailIntakeNow(ctx context.Context, tenantID, userID uuid.UUID) error {
 	if a.agent == nil {
 		return errIntakeUnavailable
+	}
+	if a.legacyIntakeYields(ctx, tenantID) {
+		return errIntakeTriageOn
 	}
 	row, err := models.GetEmailIntake(ctx, a.svc.pool, tenantID, userID)
 	if err != nil {
@@ -85,9 +91,16 @@ func (a *TaskApp) registerEmailIntakeTask() {
 		LLMBound:    true,
 		AppliesTo:   a.hasEmailIntake,
 		Run: func(ctx context.Context, job models.Job) error {
-			return a.runEmailIntakeForTenant(ctx, job.TenantID)
+			return SweepEmailIntake(ctx, job.TenantID)
 		},
 	})
+}
+
+// SweepEmailIntake is the scheduled task's body: one pass of the legacy
+// intake over a tenant's mailboxes. It does nothing for a tenant whose
+// mailboxes an inbox-triage agent has taken over.
+func SweepEmailIntake(ctx context.Context, tenantID uuid.UUID) error {
+	return instance.runEmailIntakeForTenant(ctx, tenantID)
 }
 
 // hasEmailIntake reports whether this tenant has the app enabled and at
@@ -113,6 +126,11 @@ func (a *TaskApp) hasEmailIntake(ctx context.Context, tenantID uuid.UUID) bool {
 func (a *TaskApp) runEmailIntakeForTenant(ctx context.Context, tenantID uuid.UUID) error {
 	if a.agent == nil {
 		return nil // not configured (e.g. tests) — nothing to run
+	}
+	// An agent's inbox-triage schedule has these mailboxes: reading them
+	// here as well would process the same mail twice (triage.go).
+	if a.legacyIntakeYields(ctx, tenantID) {
+		return nil
 	}
 	pool := a.svc.pool
 	tenant, err := models.GetTenantByID(ctx, pool, tenantID)

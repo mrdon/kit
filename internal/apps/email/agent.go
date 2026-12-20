@@ -101,12 +101,9 @@ func handleSearchEmails(a *App) tools.HandlerFunc {
 			}
 		}
 		caller := ec.Caller()
-		acct, err := LoadAccount(ec.Ctx, a.pool, a.enc, caller.TenantID, caller.UserID)
-		if errors.Is(err, ErrNotConfigured) {
-			return notConfiguredMsg, nil
-		}
-		if err != nil {
-			return "", err
+		acct, refusal, err := a.accountFor(ec.Ctx, caller)
+		if refusal != "" || err != nil {
+			return refusal, err
 		}
 		var since time.Time
 		if inp.Since != "" {
@@ -123,7 +120,7 @@ func handleSearchEmails(a *App) tools.HandlerFunc {
 		if len(summaries) == 0 {
 			return "No messages matched.", nil
 		}
-		return formatSummaries(summaries), nil
+		return formatSummariesFor(caller, summaries), nil
 	}
 }
 
@@ -140,18 +137,15 @@ func handleReadEmail(a *App) tools.HandlerFunc {
 			return "uid is required.", nil
 		}
 		caller := ec.Caller()
-		acct, err := LoadAccount(ec.Ctx, a.pool, a.enc, caller.TenantID, caller.UserID)
-		if errors.Is(err, ErrNotConfigured) {
-			return notConfiguredMsg, nil
-		}
-		if err != nil {
-			return "", err
+		acct, refusal, err := a.accountFor(ec.Ctx, caller)
+		if refusal != "" || err != nil {
+			return refusal, err
 		}
 		msg, err := imapFetch(ec.Ctx, acct, inp.UID, inp.Folder)
 		if err != nil {
 			return "", err
 		}
-		return formatMessage(msg), nil
+		return formatMessageFor(caller, msg), nil
 	}
 }
 
@@ -173,12 +167,9 @@ func handleMarkRead(a *App) tools.HandlerFunc {
 			read = *inp.Read
 		}
 		caller := ec.Caller()
-		acct, err := LoadAccount(ec.Ctx, a.pool, a.enc, caller.TenantID, caller.UserID)
-		if errors.Is(err, ErrNotConfigured) {
-			return notConfiguredMsg, nil
-		}
-		if err != nil {
-			return "", err
+		acct, refusal, err := a.accountFor(ec.Ctx, caller)
+		if refusal != "" || err != nil {
+			return refusal, err
 		}
 		if err := imapMarkRead(ec.Ctx, acct, inp.UID, read, inp.Folder); err != nil {
 			return "", err
@@ -214,15 +205,12 @@ func handleSendEmail(a *App) tools.HandlerFunc {
 		}
 
 		caller := ec.Caller()
-		acct, err := LoadAccount(ec.Ctx, a.pool, a.enc, caller.TenantID, caller.UserID)
-		if errors.Is(err, ErrNotConfigured) {
-			return notConfiguredMsg, nil
-		}
-		if err != nil {
-			return "", err
+		acct, refusal, err := a.accountFor(ec.Ctx, caller)
+		if refusal != "" || err != nil {
+			return refusal, err
 		}
 
-		msgID, err := sendOnce(ec.Ctx, a.pool, resolveTok, caller.TenantID, caller.UserID, acct, args)
+		msgID, err := sendOnce(ec.Ctx, a.pool, resolveTok, caller.TenantID, owner(caller), acct, args)
 		if err != nil {
 			return "", err
 		}

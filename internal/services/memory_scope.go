@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mrdon/kit/internal/models"
 )
@@ -125,4 +126,10 @@ func (s *MemoryService) agentScope(ctx context.Context, c *Caller, agentName, cl
 		out.subjectID = &c.UserID
 	}
 	return out, nil
+}
+
+// NewMemoryService returns a MemoryService for code outside the tool
+// surfaces that saves a memory on a person's behalf, as that person.
+func NewMemoryService(pool *pgxpool.Pool) *MemoryService {
+	return &MemoryService{pool: pool}
 }

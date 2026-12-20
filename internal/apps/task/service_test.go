@@ -554,7 +554,7 @@ func TestCreateDedupKey(t *testing.T) {
 	}
 
 	// Cancel the original, then try again — a cancelled duplicate must stay dead.
-	if _, err := f.svc.Cancel(ctx, c, first.ID); err != nil {
+	if _, err := f.svc.Cancel(ctx, c, first.ID, ""); err != nil {
 		t.Fatalf("cancel: %v", err)
 	}
 	after, err := f.svc.Create(ctx, c, CreateInput{Title: "Pay Square bill (third try)", DedupKey: key})

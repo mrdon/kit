@@ -68,6 +68,9 @@ type Summary struct {
 	Date    time.Time
 	Snippet string
 	Unread  bool
+	// visible is the snippet as its reader would see it, hidden text
+	// removed. Shown to named agents in place of Snippet.
+	visible string
 }
 
 // Message is a fully-fetched message with body and attachment filenames.
@@ -83,6 +86,9 @@ type Message struct {
 	References  []string
 	Body        string
 	Attachments []string
+	// visible is the body as its reader would see it, hidden text
+	// removed. Shown to named agents in place of Body.
+	visible string
 }
 
 // SendArgs is the input shape of the send_email tool.
