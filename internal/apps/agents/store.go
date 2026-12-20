@@ -164,6 +164,8 @@ func softDeleteAgent(ctx context.Context, tx pgx.Tx, a *Agent) error {
 			[]any{a.TenantID, a.UserID}},
 		{"removing agent tools", `DELETE FROM agent_tools WHERE tenant_id = $1 AND agent_user_id = $2`,
 			[]any{a.TenantID, a.UserID}},
+		{"removing agent schedules", `DELETE FROM jobs WHERE tenant_id = $1 AND created_by = $2 AND job_type = $3`,
+			[]any{a.TenantID, a.UserID, models.JobTypeAgentCron}},
 		{"renaming deleted agent", `UPDATE users SET display_name = $3 WHERE tenant_id = $1 AND id = $2 AND is_agent`,
 			[]any{a.TenantID, a.UserID, fmt.Sprintf("%s (deleted %s)", a.Name, a.UserID.String()[:8])}},
 	}

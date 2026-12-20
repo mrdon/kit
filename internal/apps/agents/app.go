@@ -92,9 +92,12 @@ func (a *AgentsApp) Init(pool *pgxpool.Pool) {
 	task.OnAgentWork = task.AgentWorkHooks{
 		CheckAssign: a.svc.checkAssign,
 		Notify:      a.svc.onTaskEvent,
+		CheckCode:   a.svc.checkCodeTrigger,
+		CodeWake:    a.svc.codeWake,
 	}
 	cards.SetAgentAnswerHook(a.svc.onCardAnswered)
 	scheduler.RegisterJobRunner(&runner{app: a})
+	scheduler.RegisterJobRunner(&cronRunner{app: a})
 	a.registerSchedule()
 }
 

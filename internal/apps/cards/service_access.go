@@ -42,7 +42,11 @@ func (s *CardService) enforceScopeAccess(c *services.Caller, roleScopes []string
 		}
 	}
 	for _, uid := range userScopes {
-		if uid != c.UserID {
+		// An agent's run about one person may address that person: the
+		// subject is set by the code that started the run, never by the
+		// model, so this is not a way to reach anyone else.
+		aboutThem := c.AgentUser && c.SubjectUserID != nil && uid == *c.SubjectUserID
+		if uid != c.UserID && !aboutThem {
 			return services.ErrForbidden
 		}
 	}

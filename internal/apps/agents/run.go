@@ -86,6 +86,9 @@ func (a *AgentsApp) execute(ctx context.Context, job *models.Job) error {
 	if err != nil || rc == nil {
 		return err
 	}
+	if rc.isCron() {
+		return a.executeCron(ctx, rc) // no task: cron_run.go
+	}
 	// However this stretch ends, the message that asked for the work
 	// should say where it stands.
 	defer func() {
@@ -206,9 +209,9 @@ func (a *AgentsApp) preflight(ctx context.Context, rc *runCtx) (stop bool, err e
 		// the scheduler's stuck-row recovery handed the job back. What it
 		// had done is in the session; picking up mid-turn isn't safe.
 		return true, a.failRun(ctx, rc, interruptedText)
-	case rc.task == nil:
+	case rc.task == nil && !rc.isCron():
 		return true, a.failRun(ctx, rc, "the task this run was for no longer exists")
-	case task.IsClosed(rc.task.Status):
+	case rc.task != nil && task.IsClosed(rc.task.Status):
 		_, err := endRun(ctx, a.pool, rc.tenant.ID, rc.run.ID, StatusCompleted,
 			"The task was already closed, so the agent did not run.", "")
 		return true, err
@@ -346,6 +349,9 @@ func (a *AgentsApp) park(ctx context.Context, rc *runCtx) error {
 	rc.parked = true
 	if err := markRunWaiting(ctx, a.pool, rc.tenant.ID, rc.run.ID); err != nil {
 		return err
+	}
+	if rc.task == nil {
+		return nil // a scheduled run has no task to have been closed
 	}
 	t, err := task.Service().GetUnscoped(ctx, rc.tenant.ID, rc.task.ID)
 	if err != nil {

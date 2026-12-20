@@ -52,6 +52,11 @@ type AgentWorkHooks struct {
 	// Notify is told after the change has been written. It must not fail
 	// the caller's request: whatever goes wrong is the hook's to record.
 	Notify func(ctx context.Context, ev AgentWork)
+	// CheckCode and CodeWake are the two halves of OpenForAgent (see
+	// agent_trigger.go): whether an app's own code may open a task in
+	// this role for this agent, and the run to queue once it has.
+	CheckCode func(ctx context.Context, tenantID, agentID, roleID uuid.UUID) (skip string, err error)
+	CodeWake  func(ctx context.Context, t *Task) error
 }
 
 // OnAgentWork is installed by the agents app at Init. The zero value (no

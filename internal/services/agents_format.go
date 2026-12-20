@@ -53,6 +53,8 @@ type AgentRunView struct {
 	Error            string
 	CreatedAt        time.Time
 	Finished         *time.Time
+	// Subject is the person the run was about, when it had one.
+	Subject string
 }
 
 // FormatAgentLine renders one agent on a line, for lists.
@@ -131,6 +133,9 @@ func FormatAgentRunLine(r AgentRunView) string {
 	if r.TaskID != "" {
 		line += " task:" + r.TaskID
 	}
+	if r.Subject != "" {
+		line += " for:" + r.Subject
+	}
 	if r.Error != "" {
 		line += " — " + r.Error
 	}
@@ -158,6 +163,9 @@ func FormatAgentRunDetail(r AgentRunView, transcript string) string {
 		r.ID, r.AgentName, r.Status, r.Trigger, r.Model)
 	if r.TaskID != "" {
 		fmt.Fprintf(&b, "Task: %s\n", r.TaskID)
+	}
+	if r.Subject != "" {
+		fmt.Fprintf(&b, "About: %s\n", r.Subject)
 	}
 	fmt.Fprintf(&b, "Started: %s\n", r.CreatedAt.UTC().Format(time.RFC3339))
 	if r.Finished != nil {

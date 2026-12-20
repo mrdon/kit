@@ -32,6 +32,7 @@ var errAgentOutsideRun = errors.New("an agent can only create cards while it is 
 type AgentCardAnswer struct {
 	JobID       uuid.UUID
 	CardTitle   string
+	OptionID    string
 	OptionLabel string
 	// ToolName and ToolResult are set when the option ran a tool.
 	ToolName   string
@@ -83,6 +84,7 @@ func (s *CardService) tellAgentTask(ctx context.Context, c *services.Caller, job
 	s.agentAnswer(ctx, c, AgentCardAnswer{
 		JobID:       *jobID,
 		CardTitle:   card.Title,
+		OptionID:    opt.OptionID,
 		OptionLabel: opt.Label,
 		ToolName:    opt.ToolName,
 		ToolResult:  truncateForReplay(toolResult, 2048),
@@ -90,29 +92,36 @@ func (s *CardService) tellAgentTask(ctx context.Context, c *services.Caller, job
 }
 
 // agentCardInput bends a card an agent is creating to the rules for agent
-// cards. The model's own role_scopes are ignored: the card goes to the
-// role that owns the task the run is working, exactly like a gate card,
-// so the people who own the work are the ones asked. An option may only
-// call a tool the run would itself need approval for; anything else the
-// agent can either do directly or may not do at all.
-func agentCardInput(ec *tools.ExecContext, options []DecisionOption) ([]string, error) {
-	if len(ec.GateRoleScopes) == 0 {
-		return nil, errAgentOutsideRun
+// cards and returns who it goes to. The model's own role_scopes are
+// ignored: the card goes to the role that owns the task the run is
+// working, exactly like a gate card, so the people who own the work are
+// the ones asked. A scheduled run about one person has no such role, and
+// what it read is that person's: its cards go to them alone. An option may
+// only call a tool the run would itself need approval for; anything else
+// the agent can either do directly or may not do at all.
+func agentCardInput(ec *tools.ExecContext, options []DecisionOption) (roles []string, users []uuid.UUID, err error) {
+	switch {
+	case len(ec.GateRoleScopes) > 0:
+		roles = ec.GateRoleScopes
+	case ec.SubjectUserID != nil:
+		users = []uuid.UUID{*ec.SubjectUserID}
+	default:
+		return nil, nil, errAgentOutsideRun
 	}
 	for _, o := range options {
 		if o.ToolName != "" && !ec.JobPolicy.ForcesGate(o.ToolName) {
-			return nil, fmt.Errorf("option %q calls %q, which you have not been granted as a tool that needs approval; an option can only call one of those", o.OptionID, o.ToolName)
+			return nil, nil, fmt.Errorf("option %q calls %q, which you have not been granted as a tool that needs approval; an option can only call one of those", o.OptionID, o.ToolName)
 		}
 	}
-	return ec.GateRoleScopes, nil
+	return roles, users, nil
 }
 
-// refuseUnscopedAgentCard stops an agent creating a card with no role
-// scope, which would be tenant-wide. The tool handler always sets the
-// task's role; this is the service-level backstop.
+// refuseUnscopedAgentCard stops an agent creating a card with no scope,
+// which would be tenant-wide. The tool handler always sets the task's
+// role or the run's subject; this is the service-level backstop.
 func refuseUnscopedAgentCard(c *services.Caller, in CardCreateInput) error {
-	if c.AgentUser && len(in.RoleScopes) == 0 {
-		return errors.New("a card created by an agent must be scoped to a role")
+	if c.AgentUser && len(in.RoleScopes) == 0 && len(in.UserScopes) == 0 {
+		return errors.New("a card created by an agent must be scoped to a role or to the person its run is about")
 	}
 	return nil
 }

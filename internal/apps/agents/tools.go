@@ -117,6 +117,8 @@ func (s *AgentService) callTool(ctx context.Context, c *services.Caller, name st
 		return s.toolListRuns(ctx, c, args)
 	case "get_agent_run":
 		return s.toolGetRun(ctx, c, args)
+	case toolScheduleAgent, toolUpdateSchedule, toolListSchedules:
+		return s.scheduleTool(ctx, c, name, args)
 	case toolHandoff:
 		return s.toolHandoffCall(ctx, c, args)
 	case toolFinishTaskRun:
@@ -152,6 +154,9 @@ func (s *AgentService) toolGet(ctx context.Context, c *services.Caller, args too
 		return "", err
 	}
 	out := services.FormatAgentDetail(agentView(d))
+	if scheds, err := s.ListSchedules(ctx, c, d.UserID.String()); err == nil && len(scheds) > 0 {
+		out += "\n\nSchedules:\n" + formatSchedules(scheds)
+	}
 	if args.boolean("show_grantable") {
 		out += "\n\nTools that can be granted:\n" + grantableText()
 	}
@@ -248,7 +253,11 @@ func (s *AgentService) toolGetRun(ctx context.Context, c *services.Caller, args 
 		return "", err
 	}
 	view := s.runView(ctx, run, map[uuid.UUID]string{})
-	return services.FormatAgentRunDetail(view, services.FormatSessionEvents(events)), nil
+	transcript := services.FormatSessionEvents(events)
+	if !mayReadTranscript(c, run) {
+		transcript = "(withheld: this run was about " + view.Subject + ", and it read their own data. Only they can open its transcript.)"
+	}
+	return services.FormatAgentRunDetail(view, transcript), nil
 }
 
 func (s *AgentService) toolFinish(ctx context.Context, c *services.Caller, args toolArgs, jobID *uuid.UUID) (string, error) {
@@ -293,52 +302,6 @@ func formatFinish(res *FinishResult) string {
 	}
 }
 
-// ListRuns returns recent runs, optionally for one agent. Admin only.
-func (s *AgentService) ListRuns(ctx context.Context, c *services.Caller, agentRef string, limit int) ([]Run, error) {
-	if err := requireAdmin(c); err != nil {
-		return nil, err
-	}
-	if limit < 1 || limit > 100 {
-		limit = 20
-	}
-	var agentID *uuid.UUID
-	if agentRef != "" {
-		// Deleted agents keep their runs; allow looking them up by id.
-		if id, err := uuid.Parse(agentRef); err == nil {
-			agentID = &id
-		} else {
-			a, err := s.resolve(ctx, c.TenantID, agentRef)
-			if err != nil {
-				return nil, err
-			}
-			agentID = &a.UserID
-		}
-	}
-	return listRuns(ctx, s.pool, c.TenantID, agentID, limit)
-}
-
-// GetRun returns one run and its transcript. Admin only.
-func (s *AgentService) GetRun(ctx context.Context, c *services.Caller, runID uuid.UUID) (*Run, []models.SessionEvent, error) {
-	if err := requireAdmin(c); err != nil {
-		return nil, nil, err
-	}
-	run, err := getRun(ctx, s.pool, c.TenantID, runID)
-	if err != nil {
-		return nil, nil, err
-	}
-	if run == nil {
-		return nil, nil, services.ErrNotFound
-	}
-	if run.SessionID == nil {
-		return run, nil, nil
-	}
-	events, err := models.GetSessionEvents(ctx, s.pool, c.TenantID, *run.SessionID)
-	if err != nil {
-		return nil, nil, fmt.Errorf("loading run transcript: %w", err)
-	}
-	return run, events, nil
-}
-
 func agentView(d *AgentDetail) services.AgentView {
 	return services.AgentView{
 		ID: d.UserID.String(), Name: d.Name, Description: d.Description,
@@ -367,6 +330,12 @@ func (s *AgentService) runView(ctx context.Context, r *Run, names map[uuid.UUID]
 	if r.TaskID != nil {
 		v.TaskID = r.TaskID.String()
 	}
+	if r.OnBehalfOf != nil {
+		v.Subject = "(someone)"
+		if u, err := models.GetUserByID(ctx, s.pool, r.TenantID, *r.OnBehalfOf); err == nil && u != nil && u.DisplayName != nil {
+			v.Subject = *u.DisplayName
+		}
+	}
 	return v
 }
 
@@ -384,6 +353,8 @@ func toolError(err error) string {
 	switch {
 	case errors.Is(err, services.ErrForbidden):
 		return "Only admins can manage agents."
+	case errors.Is(err, models.ErrJobNotFound):
+		return ErrScheduleNotFound.Error()
 	case errors.Is(err, ErrAgentNotFound):
 		return "No such agent. list_agents shows the ones there are."
 	case errors.Is(err, services.ErrNotFound):

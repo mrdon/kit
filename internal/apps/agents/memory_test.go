@@ -42,15 +42,18 @@ func (w *world) remember(c *services.Caller, in services.MemorySave) uuid.UUID {
 // assignAbout creates a marketing task for an agent with a subject user.
 func (w *world) assignAbout(title string, agentID uuid.UUID, subject *services.Caller) *task.Task {
 	w.t.Helper()
-	in := task.CreateInput{Title: title, RoleName: roleMarketing, AssigneeUserID: &agentID}
-	if subject != nil {
-		in.OnBehalfOf = &subject.UserID
+	if subject == nil {
+		return w.assign(title, agentID)
 	}
-	t, err := task.Service().Create(w.ctx, w.maya, in)
-	if err != nil {
-		w.t.Fatalf("creating task: %v", err)
+	// A subject is only ever set by code: the trigger an app's sync uses.
+	res, err := task.Service().OpenForAgent(w.ctx, task.AgentTask{
+		TenantID: w.tenant.ID, App: "test", AgentUserID: agentID, RoleName: roleMarketing,
+		Title: title, DedupKey: "test:" + uuid.NewString(), Subject: &subject.UserID,
+	})
+	if err != nil || res.Task == nil || res.Skipped != "" {
+		w.t.Fatalf("opening task: %v (skipped %q)", err, res.Skipped)
 	}
-	return t
+	return res.Task
 }
 
 func TestMemoryRun_IndexInPromptBodyByGetMemoryScopedBySubject(t *testing.T) {

@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/mrdon/kit/internal/apps/agents/agenthooks"
 	"github.com/mrdon/kit/internal/apps/cards"
 	"github.com/mrdon/kit/internal/apps/task"
 	"github.com/mrdon/kit/internal/models"
@@ -200,7 +201,7 @@ func (s *AgentService) refreshLivePolicies(ctx context.Context, a *Agent) error 
 		if err := json.Unmarshal(job.Config, &cfg); err != nil {
 			return fmt.Errorf("parsing run config: %w", err)
 		}
-		config, err := models.SetConfigPolicy(job.Config, compilePolicy(granted, cfg.canReply()))
+		config, err := models.SetConfigPolicy(job.Config, cfg.policy(granted))
 		if err != nil {
 			return fmt.Errorf("encoding run policy: %w", err)
 		}
@@ -231,4 +232,10 @@ func (s *AgentService) onCardAnswered(ctx context.Context, c *services.Caller, a
 	if err := task.Service().AddCommentAnswering(ctx, c, *run.TaskID, text); err != nil {
 		slog.Error("agent card answered: commenting", "task_id", *run.TaskID, "error", err)
 	}
+	// The app whose code opened this task, if one did, acts on the answer
+	// itself: a decision the agent drafted never carries an internal tool.
+	agenthooks.DraftAnswered(ctx, agenthooks.DraftAnswer{
+		TenantID: c.TenantID, TaskID: *run.TaskID,
+		OptionID: a.OptionID, OptionLabel: a.OptionLabel, AnsweredBy: c.UserID,
+	})
 }

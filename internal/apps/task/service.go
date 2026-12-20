@@ -78,8 +78,6 @@ type CreateInput struct {
 	OriginSlackThreadTS string
 	// OriginSlackMessageTS is the message itself, for status reactions.
 	OriginSlackMessageTS string
-	// OnBehalfOf is the task's subject user, carried into agent runs.
-	OnBehalfOf *uuid.UUID
 }
 
 // UpdateInput mirrors CreateInput but is sparse — set only the fields you
@@ -132,7 +130,6 @@ func newTask(c *services.Caller, in CreateInput, scopeID uuid.UUID) (*Task, erro
 		OriginSlackChannel:   in.OriginSlackChannel,
 		OriginSlackThreadTS:  in.OriginSlackThreadTS,
 		OriginSlackMessageTS: in.OriginSlackMessageTS,
-		OnBehalfOf:           in.OnBehalfOf,
 	}
 	if t.Status == "" {
 		t.Status = "open"

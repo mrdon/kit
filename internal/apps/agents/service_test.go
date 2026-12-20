@@ -267,8 +267,26 @@ func TestAdminOnly_NonAdminsAndAgentsRefused(t *testing.T) {
 		"grant_agent_tool":  {"agent": a.Name, "tool": "post_to_channel"},
 		"revoke_agent_tool": {"agent": a.Name, "tool": "list_tasks"},
 		"set_agent_roles":   {"agent": a.Name, "roles": []any{"kitchen"}},
-		"list_agent_runs":   {},
-		"get_agent_run":     {"run_id": run.ID.String()},
+		toolScheduleAgent:   {"agent": a.Name, "cron_expr": "0 9 * * *", "instructions": "x"},
+		toolUpdateSchedule:  {"schedule_id": uuid.NewString(), "paused": true},
+		toolListSchedules:   {},
+	}
+	// The two run-reading tools are not admin-only (a person may read a
+	// run that was about them), but this run is about nobody: a member
+	// can't open it and an agent can't use either tool at all.
+	if out, isErr := w.mcp(w.maya, "get_agent_run", map[string]any{"run_id": run.ID.String()}); !isErr {
+		t.Errorf("get_agent_run as a member on someone else's run: %s", out)
+	}
+	if out := w.mustMCP(w.maya, "list_agent_runs", map[string]any{}); !strings.Contains(out, "No agent runs") {
+		t.Errorf("list_agent_runs as a member should be empty: %s", out)
+	}
+	for _, name := range []string{"list_agent_runs", "get_agent_run"} {
+		if out, isErr := w.mcp(agentCaller, name, map[string]any{"run_id": run.ID.String()}); !isErr {
+			t.Errorf("%s as an agent should be refused: %s", name, out)
+		}
+		if _, ok := tools.NewRegistry(w.ctx, agentCaller, true).Policies()[name]; ok {
+			t.Errorf("agent registry offers %s", name)
+		}
 	}
 	admin := 0
 	for _, meta := range agentTools {

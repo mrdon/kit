@@ -105,6 +105,7 @@ var stampPoints = map[string]string{
 	"internal/app.go:HandleSlackEvent":                         "Slack messages and file uploads",
 	"internal/app.go:HandlePostInstall":                        "onboarding after install",
 	"internal/apps/agents/run.go:execute":                      "named-agent runs (and the key recorded on agent_runs)",
+	"internal/apps/agents/cron_run.go:executeCron":             "a named agent's scheduled runs",
 	"internal/apps/task/categorize.go:runCategorizer":          "detached categorizer goroutine",
 	"internal/apps/task/resolutions.go:runResolutionSuggester": "detached resolution goroutine",
 	"internal/apps/task/email_intake.go:triggerEmailIntakeNow": "detached manual email scan",
