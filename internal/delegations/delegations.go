@@ -197,6 +197,21 @@ func PermissionNames() []string {
 	return names
 }
 
+// Resolve checks a grant without making it: the caller is a person, the
+// permission is known and the agent exists and is live. It returns the
+// agent's id and name and the permission as stored, so a card can name
+// exactly what approving it would do.
+func (s *Service) Resolve(ctx context.Context, c *services.Caller, agentRef, permission string) (agent uuid.UUID, name, perm string, err error) {
+	if err = requirePerson(c); err != nil {
+		return uuid.Nil, "", "", err
+	}
+	if perm, err = checkPermission(permission); err != nil {
+		return uuid.Nil, "", "", err
+	}
+	agent, name, err = s.resolveAgent(ctx, c.TenantID, agentRef)
+	return agent, name, perm, err
+}
+
 // Grant lets the agent do something with the person's own data. The
 // person is c itself: there is no way to name another.
 func (s *Service) Grant(ctx context.Context, c *services.Caller, agentRef, permission string) (string, error) {

@@ -49,9 +49,9 @@ func createCardTx(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID, i
 		}
 		d := in.Decision
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO app_card_decisions (tenant_id, card_id, priority, recommended_option_id, origin_job_id, origin_session_id, is_gate_artifact)
-			VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-			tenantID, cardID, d.Priority, nilIfEmpty(d.RecommendedOptionID), d.OriginJobID, d.OriginSessionID, d.IsGateArtifact,
+			INSERT INTO app_card_decisions (tenant_id, card_id, priority, recommended_option_id, origin_job_id, origin_session_id, is_gate_artifact, built_by_gate)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+			tenantID, cardID, d.Priority, nilIfEmpty(d.RecommendedOptionID), d.OriginJobID, d.OriginSessionID, d.IsGateArtifact, d.BuiltByGate,
 		); err != nil {
 			return nil, fmt.Errorf("inserting decision: %w", err)
 		}

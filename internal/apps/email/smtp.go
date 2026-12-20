@@ -29,6 +29,10 @@ const htmlTemplate = `<!doctype html>
 // safe for concurrent use.
 var mdSanitizer = bluemonday.UGCPolicy()
 
+// maxReferences caps the References header: a thread this long needs no
+// more, and the model's list is untrusted.
+const maxReferences = 20
+
 // renderHTML converts markdown to sanitized HTML wrapped in the email
 // template. Returns empty string on empty input.
 func renderHTML(md string) string {
@@ -118,6 +122,9 @@ func smtpSend(ctx context.Context, acct *Account, args SendArgs) (string, error)
 	}
 	var refs []string
 	for _, r := range args.References {
+		if len(refs) == maxReferences {
+			break
+		}
 		if id := CleanMessageID(r); id != "" {
 			refs = append(refs, id)
 		}

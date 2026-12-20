@@ -101,6 +101,7 @@ func gatePlan(ec *ExecContext, def Def, input json.RawMessage) (GateCardPreview,
 		preview.SkipLabel = custom.SkipLabel
 	}
 	preview.GateScopes = plan.Preview.GateScopes
+	preview.Private = plan.Preview.Private || custom.Private
 	// A tool with no prepared plan may still name its card's roles
 	// through GateCardPreview (an action only admins may approve).
 	if len(preview.RoleScopes) == 0 && len(preview.UserScopes) == 0 {

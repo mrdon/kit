@@ -13,6 +13,7 @@ import (
 	"github.com/mrdon/kit/internal/agent"
 	"github.com/mrdon/kit/internal/anthropic"
 	"github.com/mrdon/kit/internal/apps"
+	"github.com/mrdon/kit/internal/apps/task"
 	"github.com/mrdon/kit/internal/auth"
 	"github.com/mrdon/kit/internal/crypto"
 	"github.com/mrdon/kit/internal/scheduler"
@@ -166,7 +167,9 @@ func purgeFileServerTool() mcpserver.ServerTool {
 // marshaling InputSchema for tools built with mcp.NewTool.
 func wrapAppTool(t mcpserver.ServerTool, appName string) mcpserver.ServerTool {
 	if t.Tool.Name == "grant_delegation" {
-		t.Handler = grantDelegationMCP()
+		t.Handler = grantDelegationMCP(func(ctx context.Context, c *services.Caller, agent, perm string) (tools.GateCardPreview, json.RawMessage, string, error) {
+			return task.Service().GrantCard(ctx, c, agent, perm)
+		})
 	}
 	var schemaBytes []byte
 	if len(t.Tool.RawInputSchema) > 0 {

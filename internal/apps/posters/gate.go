@@ -4,8 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 
-	"github.com/google/uuid"
-
 	"github.com/mrdon/kit/internal/tools"
 )
 
@@ -18,11 +16,11 @@ func (a *App) gateWhenOnPublishedEvent(ec *tools.ExecContext, args json.RawMessa
 	}
 	var in setOnEventArg
 	if json.Unmarshal(args, &in) != nil {
-		return false
+		return true // unreadable: gate rather than guess
 	}
-	pid, err := uuid.Parse(in.PosterID)
+	pid, err := parseID(in.PosterID, "poster_id") // as the handler reads it
 	if err != nil {
-		return false
+		return true
 	}
 	poster, _, err := a.loadPoster(ec.Ctx, ec.Tenant.ID, pid)
 	if errors.Is(err, ErrNotFound) {

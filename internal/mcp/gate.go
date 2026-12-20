@@ -9,7 +9,6 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 
-	"github.com/mrdon/kit/internal/apps/task"
 	"github.com/mrdon/kit/internal/auth"
 	"github.com/mrdon/kit/internal/services"
 	"github.com/mrdon/kit/internal/tools"
@@ -143,11 +142,14 @@ func argsWithoutRequireApproval(req mcp.CallToolRequest) (json.RawMessage, error
 	return json.Marshal(cleaned)
 }
 
+// grantCardFunc resolves a grant request into its card (task.TaskService.GrantCard).
+type grantCardFunc func(ctx context.Context, c *services.Caller, agent, perm string) (tools.GateCardPreview, json.RawMessage, string, error)
+
 // grantDelegationMCP is the MCP side of grant_delegation: a call never grants
 // anything, it files a card for the person alone, and the grant is made
 // when they approve it (the same registry path the chat surface uses).
 // Only people may ask; an agent or device caller is refused.
-func grantDelegationMCP() mcpserver.ToolHandlerFunc {
+func grantDelegationMCP(grantCard grantCardFunc) mcpserver.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		caller := auth.CallerFromContext(ctx)
 		if caller == nil {
@@ -159,11 +161,13 @@ func grantDelegationMCP() mcpserver.ToolHandlerFunc {
 		if currentGateCreator == nil {
 			return mcp.NewToolResultError("grant_delegation needs approval, and approval cards are not configured on this server."), nil
 		}
-		argsJSON, err := argsWithoutRequireApproval(req)
+		preview, argsJSON, refusal, err := grantCard(ctx, caller, req.GetString("agent", ""), req.GetString("permission", ""))
 		if err != nil {
-			return nil, fmt.Errorf("re-marshaling args for gate card: %w", err)
+			return nil, err
 		}
-		preview := task.GrantCardPreview(caller.UserID, req.GetString("agent", ""), req.GetString("permission", ""))
+		if refusal != "" {
+			return mcp.NewToolResultError(refusal), nil
+		}
 		cardID, cardURL, err := currentGateCreator.CreateGateCardForCaller(ctx, caller, "grant_delegation", argsJSON, preview)
 		if err != nil {
 			return nil, fmt.Errorf("creating approval card for grant_delegation: %w", err)

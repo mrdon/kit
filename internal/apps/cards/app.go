@@ -88,6 +88,14 @@ func ConfigurePolicyLookup(lookup PolicyLookup) {
 	instance.svc.ConfigurePolicyLookup(lookup)
 }
 
+// ConfigureOwnCardLookup wires the tools that build their own approval card.
+func ConfigureOwnCardLookup(lookup func(toolName string) bool) {
+	if instance == nil || instance.svc == nil {
+		return
+	}
+	instance.svc.ConfigureOwnCardLookup(lookup)
+}
+
 // ConfigureToolExecutor wires the per-caller tool executor used by
 // ResolveDecision to invoke a gated tool after approval. Call once
 // from main.go alongside the other Configure* wiring.

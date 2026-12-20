@@ -203,6 +203,13 @@ func TestCards_ApprovalRefusesToolsTheAgentDoesNotHold(t *testing.T) {
 					ToolArguments: json.RawMessage(`{"to":"x@example.com","subject":"s","body":"b","content":"c","card_id":"x"}`)}},
 			},
 		})
+		if tool == "send_email" {
+			// A tool with a card of its own cannot be named by a card anyone writes.
+			if err == nil {
+				t.Errorf("a card that calls %s was filed", tool)
+			}
+			continue
+		}
 		if err != nil {
 			t.Fatalf("creating card for %s: %v", tool, err)
 		}

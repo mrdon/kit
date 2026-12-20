@@ -75,8 +75,20 @@ func TestUpdateEvent_GatedForAnAgentOnlyWhenPublished(t *testing.T) {
 	if !gate(failed, args(draft.ID)) {
 		t.Error("a failed read let the call through ungated")
 	}
-	if gate(ec(true, f.tenant.ID), json.RawMessage(`{"title":"x"}`)) {
-		t.Error("a call naming no event was gated")
+	// Spaces around the id are ignored by the handler, so by the gate.
+	spaced := func(id uuid.UUID) json.RawMessage {
+		b, _ := json.Marshal(map[string]any{"event_id": " " + id.String() + "\n", "title": "x"})
+		return b
+	}
+	if !gate(ec(true, f.tenant.ID), spaced(live.ID)) {
+		t.Error("an id with spaces around it skipped the gate")
+	}
+	if gate(ec(true, f.tenant.ID), spaced(draft.ID)) {
+		t.Error("a draft's id with spaces around it was gated")
+	}
+	// An id the gate cannot read is gated, not guessed at.
+	if !gate(ec(true, f.tenant.ID), json.RawMessage(`{"title":"x"}`)) || !gate(ec(true, f.tenant.ID), json.RawMessage(`{"event_id":"nope"}`)) {
+		t.Error("a call whose event id cannot be read was not gated")
 	}
 }
 

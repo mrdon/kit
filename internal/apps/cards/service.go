@@ -55,11 +55,12 @@ type CardService struct {
 	pool         *pgxpool.Pool
 	enc          *crypto.Encryptor // set by CardsApp.RegisterMCPTools; used for DM lookup
 	kicker       TaskKicker        // set by CardsApp.ConfigureKicker; optional
-	policyLookup PolicyLookup      // set by CardsApp.ConfigurePolicyLookup; nil = all-allow
-	toolExec     ToolExecutor      // set by CardsApp.ConfigureToolExecutor; required for resolve-with-tool
-	baseURL      string            // set by CardsApp.Configure; used to build HALTED card URLs
-	pushNotifier PushNotifier      // set by CardsApp.ConfigurePushNotifier; optional out-of-band alerting
-	agentAnswer  AgentAnswerHook   // set by SetAgentAnswerHook; nil without the agents app
+	ownCard      func(string) bool
+	policyLookup PolicyLookup    // set by CardsApp.ConfigurePolicyLookup; nil = all-allow
+	toolExec     ToolExecutor    // set by CardsApp.ConfigureToolExecutor; required for resolve-with-tool
+	baseURL      string          // set by CardsApp.Configure; used to build HALTED card URLs
+	pushNotifier PushNotifier    // set by CardsApp.ConfigurePushNotifier; optional out-of-band alerting
+	agentAnswer  AgentAnswerHook // set by SetAgentAnswerHook; nil without the agents app
 }
 
 // PushNotifier is the small slice of Messenger CardService uses to send
@@ -122,10 +123,38 @@ func (s *CardService) CreateDecision(ctx context.Context, c *services.Caller, in
 	if err = refuseUnscopedAgentCard(c, in); err != nil {
 		return nil, err
 	}
-	if in.Private, err = s.delegatedRun(ctx, c); err != nil {
+	if err = s.refuseOwnCardTools(in); err != nil {
 		return nil, err
 	}
+	var private bool
+	if private, err = s.delegatedRun(ctx, c); err != nil {
+		return nil, err
+	}
+	in.Private = in.Private || private
 	return s.createDecisionImpl(ctx, c.TenantID, in)
+}
+
+// ConfigureOwnCardLookup wires the set of tools that build their own
+// approval card (send_email, grant_delegation, drive_replace, approve_script):
+// create_decision refuses an option naming one, because a card written by a
+// caller has none of the protections the tool's own card has.
+func (s *CardService) ConfigureOwnCardLookup(lookup func(toolName string) bool) {
+	s.ownCard = lookup
+}
+
+// refuseOwnCardTools stops a caller-written decision from carrying an option
+// that runs a tool which prepares its own card. Only the registry's gate
+// path (BuiltByGate) may name one.
+func (s *CardService) refuseOwnCardTools(in CardCreateInput) error {
+	if s.ownCard == nil || in.Decision == nil || in.Decision.BuiltByGate {
+		return nil
+	}
+	for _, o := range in.Decision.Options {
+		if o.ToolName != "" && s.ownCard(o.ToolName) {
+			return fmt.Errorf("option %q runs %s, which asks for approval on a card of its own; call the tool itself and it files that card", o.OptionID, o.ToolName)
+		}
+	}
+	return nil
 }
 
 // delegatedRun reports whether the card is filed by a named agent in a run

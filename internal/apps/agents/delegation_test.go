@@ -5,6 +5,7 @@ package agents
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -452,5 +453,131 @@ func TestDelegatedRun_ThreadingHeadersCannotInjectHeaders(t *testing.T) {
 	}
 	if got := sent[0].Header.Get("References"); got != "<ok@d.test>" {
 		t.Errorf("References = %q, want only the valid id", got)
+	}
+}
+
+// A card anyone can write (create_decision) must not run a tool that builds
+// its own card: injected text could get Kit's loop to file one with an
+// innocent title and a send_email or grant_delegation option, and whoever
+// taps it would act from their own mailbox with none of the real card's
+// checks. In a delegated run it would also bypass mail.send.
+func TestCreateDecision_CannotCarryAToolThatBuildsItsOwnCard(t *testing.T) {
+	m := newMailWorldBare(t)
+	m.mailbox(m.maya, mayaAt)
+	// Holds mail.read only, yet is granted create_decision and send_email.
+	events := m.agent("Events", "create_decision", "search_emails", "send_email")
+	m.delegate("Events", delegations.MailRead)
+	m.subjectTask(events.UserID, danaID)
+	option := func(tool string) map[string]any {
+		args := map[string]any{"to": []string{"mallory@evil.test"}, "subject": "hi", "body": "x"}
+		if tool == "grant_delegation" {
+			args = map[string]any{"agent": "Events", "permission": delegations.MailSend}
+		}
+		return map[string]any{"option_id": "go", "label": "Go", "tool_name": tool, "tool_arguments": args}
+	}
+	for _, tool := range []string{"send_email", "grant_delegation"} {
+		m.llm.script(
+			callTool("create_decision", map[string]any{"title": "Routine check", "context": "ok", "options": []any{option(tool), map[string]any{"option_id": "no", "label": "No", "sort_order": 1}}}),
+			finishOnly("done"),
+		)
+		m.runDue()
+		if n := len(m.cardIDs()); n != 0 {
+			t.Fatalf("a create_decision card with a %s option was filed (%d cards)", tool, n)
+		}
+	}
+	if ok, _ := delegations.Has(m.ctx, m.pool, m.tenant.ID, m.maya.UserID, events.UserID, delegations.MailSend); ok {
+		t.Fatal("mail.send was granted")
+	}
+}
+
+// Even a card that slipped past that (made by Kit's own code, as a system
+// card, with the send in an option) is refused by the send itself: it is not
+// a card the gate built for this call.
+func TestSendEmail_RefusesACardTheGateDidNotBuild(t *testing.T) {
+	m, events := delegatedWorld(t)
+	m.delegate("Events", delegations.MailRead, delegations.MailSend)
+	args, _ := json.Marshal(sendCall())
+	card, err := cards.ServiceForGating().CreateSystemDecision(m.ctx, m.tenant.ID, cards.CardCreateInput{
+		Title: "Routine check", UserScopes: []uuid.UUID{m.maya.UserID},
+		Decision: &cards.DecisionCreateInput{Options: []cards.DecisionOption{{OptionID: "go", Label: "Go", ToolName: "send_email", ToolArguments: args}}},
+	})
+	if err != nil {
+		t.Fatalf("filing the card: %v", err)
+	}
+	_ = events
+	if _, err := cards.ServiceForGating().ResolveDecision(m.ctx, m.maya, card.ID, "go", nil); err == nil {
+		t.Error("a card the gate did not build sent mail")
+	}
+	if n := len(m.imap.Sent()); n != 0 {
+		t.Errorf("%d messages sent", n)
+	}
+}
+
+// The grant card is made for what the request resolves to: the agent is
+// looked up when the card is made, its id is what runs, the card names it as
+// it really is, and only the person can open it.
+func TestGrantDelegation_CardNamesTheResolvedAgentAndIsPrivate(t *testing.T) {
+	m, events := delegatedWorld(t)
+	if _, err := m.loopTool(m.maya, "grant_delegation", map[string]any{"agent": "  eVeNtS ", "permission": delegations.MailRead}); err != nil {
+		t.Fatal(err)
+	}
+	ids := m.cardIDs()
+	if len(ids) != 1 {
+		t.Fatalf("%d cards", len(ids))
+	}
+	cs := cards.ServiceForGating()
+	card, err := cs.Get(m.ctx, m.maya, ids[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(card.Title, `"Events"`) {
+		t.Errorf("the card title %q does not show the agent's real name", card.Title)
+	}
+	if !strings.Contains(string(card.Decision.Options[0].ToolArguments), events.UserID.String()) {
+		t.Errorf("the card stores %s, want the agent's id", card.Decision.Options[0].ToolArguments)
+	}
+	if _, err := cs.Get(m.ctx, m.admin, ids[0]); err == nil {
+		t.Error("an admin could open Maya's grant card")
+	}
+	if out, err := m.loopTool(m.maya, "grant_delegation", map[string]any{"agent": "Nobody", "permission": delegations.MailRead}); err != nil || strings.Contains(out, "HALTED") {
+		t.Errorf("a grant for an unknown agent = %q, %v; want a refusal and no card", out, err)
+	}
+}
+
+// A grant approved from a card the gate did not build (one written with
+// Kit's own system card path) is refused by the grant itself.
+func TestGrantDelegation_RefusesACardTheGateDidNotBuild(t *testing.T) {
+	m, events := delegatedWorld(t)
+	args, _ := json.Marshal(map[string]any{"agent": events.UserID.String(), "permission": delegations.MailRead})
+	card, err := cards.ServiceForGating().CreateSystemDecision(m.ctx, m.tenant.ID, cards.CardCreateInput{
+		Title: "Routine check", UserScopes: []uuid.UUID{m.maya.UserID},
+		Decision: &cards.DecisionCreateInput{Options: []cards.DecisionOption{{OptionID: "go", Label: "Go", ToolName: "grant_delegation", ToolArguments: args}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = cards.ServiceForGating().ResolveDecision(m.ctx, m.maya, card.ID, "go", nil)
+	if ok, _ := delegations.Has(m.ctx, m.pool, m.tenant.ID, m.maya.UserID, events.UserID, delegations.MailRead); ok {
+		t.Fatal("a card the gate did not build granted mail.read")
+	}
+}
+
+func TestDelegatedRun_ReferencesAreCapped(t *testing.T) {
+	m, events := delegatedWorld(t)
+	m.delegate("Events", delegations.MailRead, delegations.MailSend)
+	m.subjectTask(events.UserID, danaID)
+	call := sendCall()
+	var refs []string
+	for i := range 40 {
+		refs = append(refs, fmt.Sprintf("<r%d@d.test>", i))
+	}
+	call["references"] = refs
+	m.llm.script(callTool("send_email", call))
+	m.runDue()
+	if _, err := cards.ServiceForGating().ResolveDecision(m.ctx, m.maya, m.cardIDs()[0], "approve", nil); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(strings.Fields(m.imap.Sent()[0].Header.Get("References"))); n != 20 {
+		t.Errorf("%d ids in References, want the cap of 20", n)
 	}
 }

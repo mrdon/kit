@@ -8,18 +8,19 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mrdon/kit/internal/gatecheck"
 	"github.com/mrdon/kit/internal/services"
 	"github.com/mrdon/kit/internal/tools"
 	"github.com/mrdon/kit/internal/tools/approval"
 )
 
-// ToolPolicies is the default policy of every email tool, whoever the
-// caller: the registry only offers them to someone with a mailbox, so a
+// SnapshotRegistry is a registry holding every email tool, whoever the
+// caller: the real registry offers them only to someone with a mailbox, so a
 // snapshot built from a registry for a throwaway caller never sees them.
-func ToolPolicies(ctx context.Context) map[string]tools.Policy {
+func SnapshotRegistry(ctx context.Context) *tools.Registry {
 	r := tools.NewRegistry(ctx, &services.Caller{IsAdmin: true}, false)
 	registerEmailAgentTools(r, &App{}, true, true)
-	return r.Policies()
+	return r
 }
 
 func registerEmailAgentTools(r *tools.Registry, a *App, withRead, withSend bool) {
@@ -220,7 +221,7 @@ func handleSendEmail(a *App) tools.HandlerFunc {
 		}
 
 		caller := ec.Caller()
-		if err := checkSendCard(ec.Ctx, a.pool, caller.TenantID, cardID, input); err != nil {
+		if err := gatecheck.Verify(ec.Ctx, a.pool, caller.TenantID, cardID, "send_email", input); err != nil {
 			return "", err
 		}
 		acct, refusal, err := a.accountFor(ec.Ctx, caller, Send)

@@ -40,6 +40,13 @@ func TestSetPosterOnEvent_GatedForAnAgentOnAPublishedEvent(t *testing.T) {
 	if f.app.gateWhenOnPublishedEvent(ec(f.ctx, true, uuid.New()), args) {
 		t.Error("another tenant's poster reached this event")
 	}
+	spaced, _ := json.Marshal(map[string]any{"poster_id": "\t" + poster.ID.String() + " "})
+	if !f.app.gateWhenOnPublishedEvent(ec(f.ctx, true, f.tenant.ID), spaced) {
+		t.Error("a poster id with spaces around it skipped the gate")
+	}
+	if !f.app.gateWhenOnPublishedEvent(ec(f.ctx, true, f.tenant.ID), json.RawMessage(`{"poster_id":"nope"}`)) {
+		t.Error("a poster id that cannot be read was not gated")
+	}
 	dead, cancel := context.WithCancel(f.ctx)
 	cancel()
 	if !f.app.gateWhenOnPublishedEvent(ec(dead, true, f.tenant.ID), args) {

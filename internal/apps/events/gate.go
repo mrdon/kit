@@ -25,7 +25,9 @@ func GateWhenPublished(eventID func(ec *tools.ExecContext, args json.RawMessage)
 		}
 		id, ok := eventID(ec, args)
 		if !ok {
-			return false // names no event: the handler says so, nothing changes
+			// An id the gate cannot read is one the handler may still
+			// read differently: gate rather than guess.
+			return true
 		}
 		app := Instance()
 		return app == nil || app.svc.NeedsGate(ec.Ctx, ec.Tenant.ID, id)
@@ -45,14 +47,10 @@ func (s *Service) NeedsGate(ctx context.Context, tenantID, id uuid.UUID) bool {
 	return err != nil || ev == nil || ev.Status == StatusPublished
 }
 
-// eventIDArg reads event_id from a call's input.
+// eventIDArg reads event_id from a call's input with the same parser the
+// handlers use (spaces around the id are ignored), so the gate and the
+// handler can never disagree about which event a call names.
 func eventIDArg(_ *tools.ExecContext, args json.RawMessage) (uuid.UUID, bool) {
-	var in struct {
-		EventID string `json:"event_id"`
-	}
-	if json.Unmarshal(args, &in) != nil {
-		return uuid.Nil, false
-	}
-	id, err := uuid.Parse(in.EventID)
-	return id, err == nil
+	id, _, ok := parseEventID(args)
+	return id, ok
 }

@@ -88,6 +88,7 @@ func (s *CardService) CreateGateCard(
 			Priority:            DecisionPriorityHigh,
 			RecommendedOptionID: "approve",
 			IsGateArtifact:      true,
+			BuiltByGate:         true,
 			OriginJobID:         ec.TaskID,
 			OriginSessionID:     originSessionID,
 			Options: []DecisionOption{
@@ -109,6 +110,7 @@ func (s *CardService) CreateGateCard(
 	}
 
 	in.RoleScopes, in.UserScopes = gateScopes(ec, preview)
+	in.Private = preview.Private
 	card, err := s.CreateDecision(ctx, caller, in)
 	if err != nil {
 		return uuid.Nil, "", fmt.Errorf("creating gate card: %w", err)

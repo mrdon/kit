@@ -279,6 +279,8 @@ type GateCardPreview struct {
 	ApproveLabel string
 	// SkipLabel overrides the "Skip" button label. E.g. "Don't send".
 	SkipLabel string
+	// Private hides the card from admins outside its scopes.
+	Private bool
 	GateScopes
 }
 
@@ -368,6 +370,18 @@ func (r *Registry) Register(d Def) {
 // requireApprovalField aliases services.RequireApprovalField so in-file
 // references stay short without duplicating the constant value.
 const requireApprovalField = services.RequireApprovalField
+
+// OwnCardTools names the gated tools that prepare their own approval card
+// (GatePrepare): a card written by anyone else must not run them.
+func (r *Registry) OwnCardTools() map[string]bool {
+	out := map[string]bool{}
+	for _, d := range r.defs {
+		if d.DefaultPolicy == PolicyGate && d.GatePrepare != nil {
+			out[d.Name] = true
+		}
+	}
+	return out
+}
 
 // Policies returns a snapshot of tool-name -> DefaultPolicy for every
 // Def in this registry. Used at startup by cmd/kit to build a static

@@ -27,7 +27,7 @@ func registerTaskAgentTools(r *tools.Registry, isAdmin bool, svc *TaskService) {
 		}
 		if meta.Name == toolGrantDelegation {
 			def.DefaultPolicy = tools.PolicyGate
-			def.GatePrepare = grantDelegationGatePrepare
+			def.GatePrepare = grantDelegationGatePrepare(svc)
 		}
 		r.Register(def)
 	}

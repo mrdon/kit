@@ -8,6 +8,7 @@ package agents
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -22,6 +23,7 @@ import (
 	"github.com/mrdon/kit/internal/anthropic"
 	"github.com/mrdon/kit/internal/apps"
 	"github.com/mrdon/kit/internal/apps/cards"
+	"github.com/mrdon/kit/internal/apps/email"
 	"github.com/mrdon/kit/internal/apps/task"
 	"github.com/mrdon/kit/internal/auth"
 	"github.com/mrdon/kit/internal/models"
@@ -229,8 +231,20 @@ func (w *world) wireSingletons(loop *agent.Agent) {
 	instance.slackFor = func(context.Context, *models.Tenant) (*kitslack.Client, error) { return w.slack, nil }
 
 	cardSvc := cards.ServiceForGating()
-	policies := tools.NewRegistry(w.ctx, &services.Caller{TenantID: w.tenant.ID, IsAdmin: true}, false).Policies()
-	cards.ConfigurePolicyLookup(func(name string) tools.Policy { return policies[name] })
+	// As cmd/kit does: the tools registered only for some callers (send_email)
+	// are read from a registry of their own, and unknown names fail closed.
+	reg := tools.NewRegistry(w.ctx, &services.Caller{TenantID: w.tenant.ID, IsAdmin: true}, false)
+	policies, ownCard := reg.Policies(), reg.OwnCardTools()
+	mail := email.SnapshotRegistry(w.ctx)
+	maps.Copy(policies, mail.Policies())
+	maps.Copy(ownCard, mail.OwnCardTools())
+	cards.ConfigurePolicyLookup(func(name string) tools.Policy {
+		if p, ok := policies[name]; ok {
+			return p
+		}
+		return tools.PolicyGate
+	})
+	cards.ConfigureOwnCardLookup(func(name string) bool { return ownCard[name] })
 	cards.ConfigureToolExecutor(w.resolveExecutor)
 	tools.SetGateCreator(cardSvc)
 	w.t.Cleanup(func() { tools.SetGateCreator(nil) })

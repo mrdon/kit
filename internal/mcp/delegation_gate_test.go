@@ -1,9 +1,12 @@
 package mcp
 
 import (
+	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/mark3labs/mcp-go/mcp"
 
 	"github.com/mrdon/kit/internal/auth"
@@ -25,7 +28,9 @@ func TestGrantDelegationOverMCP_OnlyFilesACard(t *testing.T) {
 		var req mcp.CallToolRequest
 		req.Params.Name = "grant_delegation"
 		req.Params.Arguments = map[string]any{"agent": "Events", "permission": "mail.read"}
-		res, err := grantDelegationMCP()(auth.WithCaller(w.ctx, c), req)
+		res, err := grantDelegationMCP(func(_ context.Context, c *services.Caller, _, _ string) (tools.GateCardPreview, json.RawMessage, string, error) {
+			return tools.GateCardPreview{Private: true, GateScopes: tools.GateScopes{UserScopes: []uuid.UUID{c.UserID}}}, json.RawMessage(`{}`), "", nil
+		})(auth.WithCaller(w.ctx, c), req)
 		if err != nil {
 			t.Fatal(err)
 		}

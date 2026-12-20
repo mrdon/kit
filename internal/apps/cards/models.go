@@ -264,6 +264,11 @@ type DecisionCreateInput struct {
 	// refuses to execute a PolicyGate option unless this flag is true.
 	// Callers normally leave this false; the service layer decides.
 	IsGateArtifact bool
+	// BuiltByGate is set only by CreateGateCard: the card was made by the
+	// tool registry for one gated call, through the tool's own card plan.
+	// No tool argument can set it. A tool that prepares its own card
+	// accepts an approval from such a card only.
+	BuiltByGate bool
 }
 
 // BriefingCreateInput holds the briefing-specific fields for creation.

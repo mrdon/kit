@@ -21,6 +21,7 @@ import (
 
 	"github.com/mrdon/kit/internal/apps/email"
 	"github.com/mrdon/kit/internal/delegations"
+	"github.com/mrdon/kit/internal/gatecheck"
 	"github.com/mrdon/kit/internal/mcpauth"
 	"github.com/mrdon/kit/internal/services"
 	"github.com/mrdon/kit/internal/tools"
@@ -89,43 +90,61 @@ func delegationToolText(ctx context.Context, svc *TaskService, c *services.Calle
 // that reaches the model (a message, a fetched page, an email) could talk it
 // into opening a mailbox. The card is the person's own, and the grant is
 // made when they approve it. Only the settings page grants directly.
-func grantDelegationGatePrepare(ec *tools.ExecContext, input json.RawMessage) (tools.GatePlan, error) {
-	c := ec.Caller()
-	if c.UserID == uuid.Nil || c.AgentUser || !c.IsUser() {
-		return tools.GatePlan{}, &tools.GateRefused{Reason: delegations.ErrPeopleOnly.Error() + "."}
+func grantDelegationGatePrepare(svc *TaskService) func(*tools.ExecContext, json.RawMessage) (tools.GatePlan, error) {
+	return func(ec *tools.ExecContext, input json.RawMessage) (tools.GatePlan, error) {
+		var inp struct {
+			Agent      string `json:"agent"`
+			Permission string `json:"permission"`
+		}
+		if err := json.Unmarshal(input, &inp); err != nil {
+			return tools.GatePlan{}, &tools.GateRefused{Reason: "Say which agent and which permission."}
+		}
+		preview, args, refusal, err := svc.GrantCard(ec.Ctx, ec.Caller(), inp.Agent, inp.Permission)
+		if err != nil {
+			return tools.GatePlan{}, err
+		}
+		if refusal != "" {
+			return tools.GatePlan{}, &tools.GateRefused{Reason: refusal}
+		}
+		return tools.GatePlan{Preview: preview, Args: args}, nil
 	}
-	var inp struct {
-		Agent      string `json:"agent"`
-		Permission string `json:"permission"`
-	}
-	if err := json.Unmarshal(input, &inp); err != nil {
-		return tools.GatePlan{}, &tools.GateRefused{Reason: "Say which agent and which permission."}
-	}
-	return tools.GatePlan{Preview: GrantCardPreview(c.UserID, inp.Agent, inp.Permission)}, nil
 }
 
-// GrantCardPreview is the card text for a grant request, scoped to the
-// person alone. Both surfaces use it, so the card reads the same however it
-// was asked for. The names are the model's words: quoted.
-func GrantCardPreview(user uuid.UUID, agent, perm string) tools.GateCardPreview {
-	what := delegations.Permissions[strings.TrimSpace(perm)]
-	if what == "" {
-		what = "act on your data"
+// GrantCard resolves a grant request when its card is made: the agent is
+// looked up then, its id (not the model's spelling of its name) is what the
+// card stores and runs, and the card shows its real name. The card is the
+// person's alone, hidden even from admins. refusal is text for the caller
+// when the request cannot be carded (not a person, no such agent...).
+func (s *TaskService) GrantCard(ctx context.Context, c *services.Caller, agent, perm string) (preview tools.GateCardPreview, args json.RawMessage, refusal string, err error) {
+	id, name, perm, err := delegations.NewService(s.pool).Resolve(ctx, c, agent, perm)
+	if errors.Is(err, delegations.ErrPeopleOnly) || errors.Is(err, delegations.ErrNoSuchAgent) || errors.Is(err, delegations.ErrUnknownPermission) {
+		return preview, nil, err.Error() + ".", nil
+	}
+	if err != nil {
+		return preview, nil, "", err
+	}
+	args, err = json.Marshal(map[string]string{"agent": id.String(), "permission": perm})
+	if err != nil {
+		return preview, nil, "", fmt.Errorf("encoding the grant: %w", err)
 	}
 	return tools.GateCardPreview{
-		Title: "Let " + strconv.Quote(email.CleanLine(agent)) + " " + what + "?",
-		Body: "Kit was asked to give this agent a permission over your own data (" + strconv.Quote(email.CleanLine(perm)) + "). " +
+		Title: "Let " + strconv.Quote(email.CleanLine(name)) + " " + delegations.Permissions[perm] + "?",
+		Body: "Kit was asked to give this agent the permission " + strconv.Quote(perm) + " over your own data. " +
 			"Approve only if you asked for this. You can take it back at any time in Tasks settings.",
-		GateScopes:   tools.GateScopes{UserScopes: []uuid.UUID{user}},
-		ApproveLabel: "Allow", SkipLabel: "Don't allow",
-	}
+		GateScopes:   tools.GateScopes{UserScopes: []uuid.UUID{c.UserID}},
+		ApproveLabel: "Allow", SkipLabel: "Don't allow", Private: true,
+	}, args, "", nil
 }
 
 func delegationAgentHandler(svc *TaskService, tool string) tools.HandlerFunc {
 	return func(ec *tools.ExecContext, input json.RawMessage) (string, error) {
 		if tool == toolGrantDelegation {
-			if _, _, ok := approval.FromCtx(ec.Ctx); !ok {
+			cardID, _, ok := approval.FromCtx(ec.Ctx)
+			if !ok {
 				return "", errors.New("grant_delegation needs the person's approval on a card")
+			}
+			if err := gatecheck.Verify(ec.Ctx, svc.pool, ec.Caller().TenantID, cardID, toolGrantDelegation, input); err != nil {
+				return "", err
 			}
 		}
 		var inp struct {

@@ -35,20 +35,23 @@ import (
 // Tools that never set DefaultPolicy are
 // implicitly PolicyAllow — safe to miss here.
 func snapshotToolPolicies(ctx context.Context) map[string]tools.Policy {
-	// Build a throwaway registry using an admin caller so we see every
-	// registered tool (AdminOnly defs are included). DefaultPolicy
-	// lives on Def and doesn't vary by caller, so one snapshot is
-	// sufficient. Tools that never set
-	// DefaultPolicy so they're implicitly PolicyAllow — safe to miss.
-	dummy := &services.Caller{IsAdmin: true}
-	reg := tools.NewRegistry(ctx, dummy, false)
-	// A tool an app registers only for some callers (send_email: only for
-	// someone with a mailbox) is absent from that registry, so each such
-	// app adds its own policies here. A tool missing from both is treated
-	// as gated by toolPolicyLookup.
-	policies := reg.Policies()
-	maps.Copy(policies, email.ToolPolicies(ctx))
+	policies, _ := snapshotTools(ctx)
 	return policies
+}
+
+// snapshotTools reads, from a registry built for a throwaway admin caller,
+// every tool's default policy and which tools build an approval card of
+// their own. A tool an app registers only for some callers (send_email: only
+// for someone with a mailbox) is absent from that registry, so each such app
+// adds a registry of its own here. A tool missing from all is treated as
+// gated by toolPolicyLookup.
+func snapshotTools(ctx context.Context) (policies map[string]tools.Policy, ownCard map[string]bool) {
+	reg := tools.NewRegistry(ctx, &services.Caller{IsAdmin: true}, false)
+	policies, ownCard = reg.Policies(), reg.OwnCardTools()
+	mail := email.SnapshotRegistry(ctx)
+	maps.Copy(policies, mail.Policies())
+	maps.Copy(ownCard, mail.OwnCardTools())
+	return policies, ownCard
 }
 
 // toolPolicyLookup is the card service's view of tool policies. It fails

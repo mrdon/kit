@@ -220,11 +220,16 @@ func ScenarioApprovalRules(t *testing.T, f SandboxFactory) {
 			{OptionID: "approve", Label: "Yes", ToolName: "approve_script", ToolArguments: args},
 		}},
 	})
-	if err != nil {
-		t.Fatalf("creating a hand-made card: %v", err)
+	// Refused at creation (a tool with a card of its own cannot be named by a
+	// card anyone writes); were one made some other way, approving it still
+	// approves nothing.
+	if err == nil {
+		if err := sw.resolve(sw.admin, handMade.ID); err == nil || sw.scriptStatus(id) != "draft" {
+			t.Fatalf("a hand-made card approved a script (err %v, status %s)", err, sw.scriptStatus(id))
+		}
 	}
-	if err := sw.resolve(sw.admin, handMade.ID); err == nil || sw.scriptStatus(id) != "draft" {
-		t.Fatalf("a hand-made card approved a script (err %v, status %s)", err, sw.scriptStatus(id))
+	if sw.scriptStatus(id) != "draft" {
+		t.Fatalf("a hand-made card approved a script (status %s)", sw.scriptStatus(id))
 	}
 
 	// Maya wrote the draft. Her card goes to her role; she cannot answer

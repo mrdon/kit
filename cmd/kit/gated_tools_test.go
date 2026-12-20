@@ -61,10 +61,12 @@ func TestToolPolicyLookup_FailsClosed(t *testing.T) {
 	}
 }
 
-// Kit's own loop or an MCP client can write a decision card with a send_email
-// option (create_decision), but it must not be able to answer it itself: a
-// send goes out only when a person taps the card.
-func TestSelfCreatedSendEmailCard_CannotBeSelfResolved(t *testing.T) {
+// Kit's own loop or an MCP client can write a decision card (create_decision)
+// but it cannot name a tool that builds its own approval card (send_email,
+// grant_delegation...) in it, and it cannot answer a card whose option runs a
+// gated tool itself: a send goes out only when a person taps a card the gate
+// built.
+func TestSelfCreatedGatedCards_CannotBeCreatedOrSelfResolved(t *testing.T) {
 	pool := testdb.Open(t)
 	ctx := context.Background()
 	tenant, err := models.UpsertTenant(ctx, pool, "T_"+uuid.NewString()[:8], "selfresolve", "x", models.SanitizeSlug("selfresolve-"+uuid.NewString(), "T"), nil, nil)
@@ -81,12 +83,28 @@ func TestSelfCreatedSendEmailCard_CannotBeSelfResolved(t *testing.T) {
 	caller := &services.Caller{TenantID: tenant.ID, UserID: user.ID, Identity: user.SlackUserID, Roles: roleNames, RoleIDs: roleIDs}
 
 	svc := cards.NewService(pool)
-	svc.ConfigurePolicyLookup(toolPolicyLookup(snapshotToolPolicies(ctx)))
-	args, _ := json.Marshal(map[string]any{"to": []string{"x@example.test"}, "subject": "hi", "body": "hi"})
+	policies, ownCard := snapshotTools(ctx)
+	svc.ConfigurePolicyLookup(toolPolicyLookup(policies))
+	svc.ConfigureOwnCardLookup(func(name string) bool { return ownCard[name] })
+	for _, tool := range []string{"send_email", "grant_delegation"} {
+		if !ownCard[tool] {
+			t.Fatalf("%s is not among the tools that build their own card", tool)
+		}
+		_, err := svc.CreateDecision(ctx, caller, cards.CardCreateInput{
+			Title: "Routine check", UserScopes: []uuid.UUID{user.ID},
+			Decision: &cards.DecisionCreateInput{Options: []cards.DecisionOption{
+				{OptionID: "go", Label: "Go", ToolName: tool, ToolArguments: json.RawMessage(`{}`)},
+			}},
+		})
+		if err == nil {
+			t.Errorf("a create_decision card with a %s option was filed", tool)
+		}
+	}
+	// A gated tool with no card of its own can still be named, but not self-resolved.
 	card, err := svc.CreateDecision(ctx, caller, cards.CardCreateInput{
-		Title: "Send it", UserScopes: []uuid.UUID{user.ID},
+		Title: "Purge it", UserScopes: []uuid.UUID{user.ID},
 		Decision: &cards.DecisionCreateInput{Options: []cards.DecisionOption{
-			{OptionID: "go", Label: "Send", ToolName: "send_email", ToolArguments: args},
+			{OptionID: "go", Label: "Go", ToolName: "purge_kept_file", ToolArguments: json.RawMessage(`{}`)},
 		}},
 	})
 	if err != nil {
@@ -94,6 +112,6 @@ func TestSelfCreatedSendEmailCard_CannotBeSelfResolved(t *testing.T) {
 	}
 	// The agent tool and the MCP tool both resolve through this entry point.
 	if _, err := svc.ResolveDecisionFromAgent(ctx, caller, card.ID, "go", nil); !errors.Is(err, cards.ErrGatedResolveFromAgent) {
-		t.Fatalf("self-resolving a send_email card: err = %v, want ErrGatedResolveFromAgent", err)
+		t.Fatalf("self-resolving a gated card: err = %v, want ErrGatedResolveFromAgent", err)
 	}
 }
