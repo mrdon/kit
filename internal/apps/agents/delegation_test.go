@@ -367,3 +367,34 @@ func TestDelegatedTask_OnlyThePersonWakesIt(t *testing.T) {
 		t.Fatalf("Maya's own comment started %d runs, want 1", got-before)
 	}
 }
+
+// In Kit's own loop grant_delegation files a card for the person and grants
+// nothing until they approve it: text that talked the model into it (a
+// message, a page) still cannot open a mailbox.
+func TestGrantDelegation_InChatNeedsThePersonsCard(t *testing.T) {
+	m, events := delegatedWorld(t)
+	out, err := m.loopTool(m.maya, "grant_delegation", map[string]any{"agent": "Events", "permission": delegations.MailRead})
+	if err != nil {
+		t.Fatalf("grant_delegation: %v", err)
+	}
+	if !strings.Contains(out, "HALTED") {
+		t.Fatalf("grant_delegation answered %q, want a halt on a card", out)
+	}
+	if ok, _ := delegations.Has(m.ctx, m.pool, m.tenant.ID, m.maya.UserID, events.UserID, delegations.MailRead); ok {
+		t.Fatal("the grant was made before anyone approved it")
+	}
+	scopes := m.pendingScopes()
+	if len(scopes) != 1 || len(scopes[0].Users) != 1 || scopes[0].Users[0] != m.maya.UserID || scopes[0].Roles != 0 {
+		t.Fatalf("card scopes = %+v, want Maya alone", scopes)
+	}
+	if _, err := cards.ServiceForGating().ResolveDecision(m.ctx, m.maya, m.cardIDs()[0], "approve", nil); err != nil {
+		t.Fatalf("Maya approving: %v", err)
+	}
+	if ok, _ := delegations.Has(m.ctx, m.pool, m.tenant.ID, m.maya.UserID, events.UserID, delegations.MailRead); !ok {
+		t.Fatal("approving the card did not grant mail.read")
+	}
+	// Taking it back stays one step.
+	if out, err := m.loopTool(m.maya, "revoke_delegation", map[string]any{"agent": "Events", "permission": delegations.MailRead}); err != nil || strings.Contains(out, "HALTED") {
+		t.Fatalf("revoke_delegation = %q, %v; want immediate", out, err)
+	}
+}

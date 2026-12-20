@@ -18,13 +18,18 @@ func registerTaskAgentTools(r *tools.Registry, isAdmin bool, svc *TaskService) {
 		if meta.AdminOnly && !isAdmin {
 			continue
 		}
-		r.Register(tools.Def{
+		def := tools.Def{
 			Name:        meta.Name,
 			Description: meta.Description,
 			Schema:      meta.Schema,
 			AdminOnly:   meta.AdminOnly,
 			Handler:     taskAgentHandler(meta.Name, svc),
-		})
+		}
+		if meta.Name == toolGrantDelegation {
+			def.DefaultPolicy = tools.PolicyGate
+			def.GatePrepare = grantDelegationGatePrepare
+		}
+		r.Register(def)
 	}
 }
 

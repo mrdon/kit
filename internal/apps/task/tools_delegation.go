@@ -12,15 +12,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 
+	"github.com/mrdon/kit/internal/apps/email"
 	"github.com/mrdon/kit/internal/delegations"
 	"github.com/mrdon/kit/internal/mcpauth"
 	"github.com/mrdon/kit/internal/services"
 	"github.com/mrdon/kit/internal/tools"
+	"github.com/mrdon/kit/internal/tools/approval"
 )
 
 const (
@@ -80,8 +84,50 @@ func delegationToolText(ctx context.Context, svc *TaskService, c *services.Calle
 	return text, false, err
 }
 
+// grantDelegationGatePrepare is the card a chat call to grant_delegation
+// files: a grant never happens on the model's say alone, because anything
+// that reaches the model (a message, a fetched page, an email) could talk it
+// into opening a mailbox. The card is the person's own, and the grant is
+// made when they approve it. Only the settings page grants directly.
+func grantDelegationGatePrepare(ec *tools.ExecContext, input json.RawMessage) (tools.GatePlan, error) {
+	c := ec.Caller()
+	if c.UserID == uuid.Nil || c.AgentUser || !c.IsUser() {
+		return tools.GatePlan{}, &tools.GateRefused{Reason: delegations.ErrPeopleOnly.Error() + "."}
+	}
+	var inp struct {
+		Agent      string `json:"agent"`
+		Permission string `json:"permission"`
+	}
+	if err := json.Unmarshal(input, &inp); err != nil {
+		return tools.GatePlan{}, &tools.GateRefused{Reason: "Say which agent and which permission."}
+	}
+	return tools.GatePlan{Preview: GrantCardPreview(c.UserID, inp.Agent, inp.Permission)}, nil
+}
+
+// GrantCardPreview is the card text for a grant request, scoped to the
+// person alone. Both surfaces use it, so the card reads the same however it
+// was asked for. The names are the model's words: quoted.
+func GrantCardPreview(user uuid.UUID, agent, perm string) tools.GateCardPreview {
+	what := delegations.Permissions[strings.TrimSpace(perm)]
+	if what == "" {
+		what = "act on your data"
+	}
+	return tools.GateCardPreview{
+		Title: "Let " + strconv.Quote(email.CleanLine(agent)) + " " + what + "?",
+		Body: "Kit was asked to give this agent a permission over your own data (" + strconv.Quote(email.CleanLine(perm)) + "). " +
+			"Approve only if you asked for this. You can take it back at any time in Tasks settings.",
+		GateScopes:   tools.GateScopes{UserScopes: []uuid.UUID{user}},
+		ApproveLabel: "Allow", SkipLabel: "Don't allow",
+	}
+}
+
 func delegationAgentHandler(svc *TaskService, tool string) tools.HandlerFunc {
 	return func(ec *tools.ExecContext, input json.RawMessage) (string, error) {
+		if tool == toolGrantDelegation {
+			if _, _, ok := approval.FromCtx(ec.Ctx); !ok {
+				return "", errors.New("grant_delegation needs the person's approval on a card")
+			}
+		}
 		var inp struct {
 			Agent      string `json:"agent"`
 			Permission string `json:"permission"`
@@ -98,6 +144,10 @@ func delegationAgentHandler(svc *TaskService, tool string) tools.HandlerFunc {
 
 func mcpDelegation(svc *TaskService, tool string) mcpserver.ToolHandlerFunc {
 	return mcpauth.WithCaller(func(ctx context.Context, req mcp.CallToolRequest, caller *services.Caller) (*mcp.CallToolResult, error) {
+		if tool == toolGrantDelegation {
+			// The MCP server files the approval card itself (it never gets here).
+			return mcp.NewToolResultError("grant_delegation needs the person's approval on a card."), nil
+		}
 		text, refused, err := delegationToolText(ctx, svc, caller, tool, req.GetString("agent", ""), req.GetString("permission", ""))
 		return mcpText(text, refused, err)
 	})

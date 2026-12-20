@@ -165,6 +165,9 @@ func purgeFileServerTool() mcpserver.ServerTool {
 // InputSchema struct, so we read RawInputSchema first and fall back to
 // marshaling InputSchema for tools built with mcp.NewTool.
 func wrapAppTool(t mcpserver.ServerTool, appName string) mcpserver.ServerTool {
+	if t.Tool.Name == "grant_delegation" {
+		t.Handler = grantDelegationMCP()
+	}
 	var schemaBytes []byte
 	if len(t.Tool.RawInputSchema) > 0 {
 		schemaBytes = t.Tool.RawInputSchema
