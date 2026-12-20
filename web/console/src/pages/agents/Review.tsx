@@ -126,9 +126,15 @@ export default function Review({ agentId, reviewId, proposal, onOpen }: Props) {
                   <strong>{p.title}</strong>
                   <p>{p.why}</p>
                   {p.field ? (
-                    <button className="btn btn-ghost btn-sm" onClick={() => onOpen(p)}>
-                      Open as an edit
-                    </button>
+                    <>
+                      <div className="agent-proposed">
+                        <div className="agent-proposed-head">Proposed change to {p.field}:</div>
+                        <pre className="agent-proposed-text">{p.value}</pre>
+                      </div>
+                      <button className="btn btn-ghost btn-sm" onClick={() => onOpen(p)}>
+                        Open as an edit
+                      </button>
+                    </>
                   ) : (
                     <span className="field-note">Advice only: make this change by hand if you agree.</span>
                   )}

@@ -345,3 +345,24 @@
 .agent-head .page-head-actions {
   flex-wrap: wrap;
 }
+
+.agent-proposed {
+  border-left: 3px solid var(--accent);
+  background: var(--off-bg);
+  color: var(--ink);
+  padding: 0.5rem 0.8rem;
+  margin: 0.4rem 0 0.7rem;
+}
+
+.agent-proposed-head {
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.agent-proposed-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 0.3rem 0 0.5rem;
+  font: inherit;
+  font-size: 0.9rem;
+}

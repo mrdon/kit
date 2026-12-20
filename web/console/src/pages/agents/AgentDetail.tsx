@@ -50,6 +50,9 @@ export default function AgentDetail() {
   const [meta, setMeta] = useState<AgentMeta | null>(null);
   const [draft, setDraft] = useState<AgentDraft | null>(null);
   const [prefilled, setPrefilled] = useState<string | null>(null);
+  // A proposal opened from a review: shown in full above the form, and put
+  // into the form only when the admin presses "Apply this change".
+  const [pending, setPending] = useState<ReviewProposal | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -89,6 +92,7 @@ export default function AgentDetail() {
       setAgent(a);
       setDraft(draftOf(a));
       setPrefilled(null);
+      setPending(null);
       setSaved(done);
     } catch (e) {
       setErr((e as Error).message);
@@ -112,10 +116,15 @@ export default function AgentDetail() {
   };
   const openProposal = (p: ReviewProposal) => {
     if (!agent) return;
-    setDraft(applyProposal(draftOf(agent), p));
-    setPrefilled(p.title);
+    setPending(p);
     setSaved(null);
     setTab('setup');
+  };
+  const applyPending = () => {
+    if (!agent || !pending) return;
+    setDraft(applyProposal(draftOf(agent), pending));
+    setPrefilled(pending.title);
+    setPending(null);
   };
 
   const dirty = agent && draft && JSON.stringify(draft) !== JSON.stringify(draftOf(agent));
@@ -183,6 +192,24 @@ export default function AgentDetail() {
 
           {tab === 'setup' && meta && draft && (
             <section className="panel">
+              {pending && (
+                <div className="banner agent-proposed" role="group" aria-label="Proposed change">
+                  <div className="agent-proposed-head">
+                    Proposed change to {pending.field}: <strong>{pending.title}</strong>
+                  </div>
+                  <pre className="agent-proposed-text">{pending.value}</pre>
+                  <p className="field-note">
+                    Nothing is in the form yet. Read the exact text above; it goes into the form
+                    only when you apply it, and is saved only when you press Save.
+                  </p>
+                  <button className="btn btn-sm" onClick={applyPending}>
+                    Apply this change
+                  </button>{' '}
+                  <button className="agent-link" onClick={() => setPending(null)}>
+                    Discard
+                  </button>
+                </div>
+              )}
               {prefilled && (
                 <div className="banner agent-prefilled">
                   Prefilled from a proposal: <strong>{prefilled}</strong>. Nothing is saved until

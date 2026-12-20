@@ -271,3 +271,28 @@ func TestDigest_ProseAnswerBecomesObservationsOnly(t *testing.T) {
 		t.Errorf("card: %+v", cards)
 	}
 }
+
+// A person decides on what a proposal would change, so the card carries
+// the field and the exact value, not only the title.
+func TestDigestCard_ShowsTheFieldAndTheExactValue(t *testing.T) {
+	tenant := &models.Tenant{Slug: "t"}
+	value := "Always CC accounting.\nSecond line with ``` a fence\u202e and a bidi mark"
+	p, ok := checkProposal(Proposal{Title: "Tidy the charter", Why: "because", Field: ProposalCharterAppend, Value: value},
+		&AgentDetail{Agent: Agent{Description: "short"}})
+	if !ok || p.Field != ProposalCharterAppend {
+		t.Fatalf("checkProposal = %+v, %v", p, ok)
+	}
+	body := (&AgentsApp{}).digestCardBody(tenant, []Digest{{AgentName: "A", Proposals: []Proposal{p}}})
+	for _, want := range []string{"Proposed change to charter_append:", "Always CC accounting.\nSecond line with ``` a fence and a bidi mark"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the card should contain %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "\u202e") {
+		t.Errorf("a direction override reached the card")
+	}
+	// The quoted block cannot be closed from inside.
+	if !strings.Contains(body, "````\nAlways CC") {
+		t.Errorf("the fence should be longer than the backticks in the value:\n%s", body)
+	}
+}

@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 
@@ -309,7 +310,7 @@ func parseReview(resp *anthropic.Response, d *AgentDetail) (string, []Proposal) 
 // with no title is dropped.
 func checkProposal(p Proposal, d *AgentDetail) (Proposal, bool) {
 	p.Title, p.Why = clip(oneLine(p.Title, 140), 140), clip(strings.TrimSpace(p.Why), 600)
-	p.Field, p.Value = strings.TrimSpace(p.Field), strings.TrimSpace(p.Value)
+	p.Field, p.Value = strings.TrimSpace(p.Field), strings.TrimSpace(seenText(p.Value))
 	if p.Title == "" {
 		return p, false
 	}
@@ -416,9 +417,45 @@ func (a *AgentsApp) digestCardBody(tenant *models.Tenant, digests []Digest) stri
 				fmt.Fprintf(&b, " [%s](%s)", label, link)
 			}
 			b.WriteString("\n")
+			if p.Field != "" {
+				// What saving it would change, in full: a person decides
+				// on what they have read, not on the title.
+				fmt.Fprintf(&b, "Proposed change to %s:\n%s\n", p.Field, fenced(p.Value))
+			}
 		}
 	}
 	return b.String()
+}
+
+// seenText drops what a reader cannot see in a proposal's value:
+// invisible and direction-changing characters and control characters
+// other than line feed and tab.
+func seenText(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r == '\n' || r == '\t':
+			return r
+		case unicode.IsControl(r), unicode.Is(unicode.Cf, r), unicode.Is(unicode.Zl, r), unicode.Is(unicode.Zp, r):
+			return -1
+		}
+		return r
+	}, s)
+}
+
+// fenced quotes text in a code fence longer than any run of backticks
+// in it, so it shows exactly as it is and cannot close its own fence.
+func fenced(s string) string {
+	longest, run := 0, 0
+	for _, r := range s {
+		if r == '`' {
+			run++
+			longest = max(longest, run)
+		} else {
+			run = 0
+		}
+	}
+	fence := strings.Repeat("`", max(3, longest+1))
+	return fence + "\n" + strings.TrimRight(s, "\n") + "\n" + fence
 }
 
 // proposalLink is the console address that opens a proposal beside the
