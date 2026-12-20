@@ -149,7 +149,7 @@ Turn it on:
 
 1. `add_builtin_agent` with `kind: inbox_triage`. It does nothing yet.
 2. `schedule_agent` with `agent: Inbox Triage`, `subjects: email_intake`,
-   `cron_expr: 6,21,36,51 * * * *` and `instructions: Triage the new mail.`
+   `cron_expr: 1,16,31,46 * * * *` and `instructions: Triage the new mail.`
 
 From then on the original intake stops reading this workspace's mailboxes and the
 agent reads them instead. Nothing is read twice and nothing is replayed: the agent
@@ -159,9 +159,26 @@ their mailbox is read; the agent's schedule is how often Kit checks who is due.
 
 What is different from the original intake:
 
-- Every new message is handled, however many arrive between runs (40 per run, oldest
-  first, until it has caught up).
-- A message sent to several people is triaged once for the workspace.
+- Every new message is handled, however many arrive between runs: 10 per run, oldest
+  first, until it has caught up. The built-in is given 40 turns a run so a full batch
+  fits.
+- A run that fails for a reason that is not the mail's (the model API, the key, the
+  budget, a restart) costs nothing: the same messages are read again next time.
+- A batch the agent cannot get through (it runs out of turns, or twice stops without
+  finishing) is halved and tried again, down to one message. Only a single message
+  that fails three times on its own is passed over. Kit then tells the person which
+  one (its sender and subject) and tells admins that one was skipped, without what it
+  said.
+- A message sent to several people is triaged for each of them. A second copy of a
+  message in the same mailbox is not triaged again.
+- The agent makes tasks only from the messages its run was given, and no more tasks
+  or briefings in a run than that batch could call for.
+- It saves what it learns about a person with that person and nowhere else, and it
+  cannot change or forget a rule a person gave it.
+- Admins get a briefing when triage stops working: the first time in a day the agent
+  is out of budget, and when a mailbox (or the schedule) has failed three times
+  running. A mailbox that will not open is then tried once an hour rather than every
+  time, and does not hold up the others.
 - Hidden text in a message (comments, invisible characters, text styled not to show)
   is removed before the agent sees it, and long messages are cut.
 - Tasks go in the person's primary role, assigned to them. Someone in more than one
@@ -171,7 +188,8 @@ What is different from the original intake:
 - **You can teach it.** Cancel a task it made and give a reason (`cancel_task` with
   `reason`, or tell Kit "cancel that, I never read these"). Kit asks whether to
   ignore similar mail from now on. Say yes and the agent has that rule in front of it
-  on every later run about you, and only you.
+  on every later run about you, and only you. The rule names the sender's address
+  and your reason, nothing else from the email.
 - An admin can see that a run happened, how it ended and what it cost
   (`list_agent_runs`, `get_agent_run`, or the console), but not what it read or what
   it wrote about it: the transcript and the summary of a run about a person open

@@ -635,6 +635,54 @@ As built (P5), and where it differs from the list above:
   that instruction; code does not filter mail by rule. Cancelling through `update_task`
   or the swipe card does not offer it.
 
+Changed after the P5 review (these replace what the list above says):
+
+- **Triage is on** while the schedule row is `active` or `running` (it is `running`
+  for the moment it fires). The suggested cron is `1,16,31,46`, clear of the legacy
+  intake's own minutes.
+- **Batches** (`triage_batch.go`, migration 149): 10 messages a run, 40 turns for the
+  built-in. How a run ended reaches the subject set as an `agenthooks.Outcome`. An
+  infrastructure failure (API or key error, budget, cancelled, interrupted) counts for
+  nothing. `stopped_limit`, or a second genuine failure, halves the batch (down to
+  one); a finished batch doubles it back up to 10. Only one message failing three
+  times alone is passed over: its owner gets a briefing with the sender and subject,
+  admins one with a count.
+- **Dedupe is per mailbox**: unique on `(tenant_id, user_id, message_id)`. Migration
+  147 was edited for this (the tenant-wide index is gone from it); a database that ran
+  the earlier 147 keeps the old index until it is dropped by hand
+  (`DROP INDEX app_task_triage_mail_message`), and until then a message sent to two
+  people is still triaged once.
+- **Watermark**: triage moves the legacy `last_scanned_at` to `min(newest date, now)`
+  and never backwards.
+- **UIDVALIDITY change**: re-placed from `last_scanned_at`, not the end of the folder.
+  Tasks made after a renumbering are keyed `email:<user>:<uidvalidity>:<uid>`; before
+  one the shared `email:<user>:<uid>` key stays.
+- **`source_email_uid`** must be a UID recorded for this run's batch; a run makes at
+  most batch size + 3 tasks and as many briefings (`takeRunQuota`, counted on the
+  mailbox row; briefings through `SubjectSet.BeforeBriefing`).
+- **Memory in any subject run** (`services/memory_scope.go`, `models/memory_access.go`):
+  saves go to `agent_user` for that subject only; rows a person wrote cannot be
+  overwritten or forgotten by the agent; the agent's own `agent`-scope rows that it
+  wrote itself are not readable there (rows a person wrote in that scope are). The 200
+  cap counts agent-written and person-written rows apart.
+- **Hidden text**: `visible_css.go`, `visible_html.go`, `visible_colour.go` cover
+  spaced `! important`, CSS comments and escapes, near-white ink on a light background
+  (own, `<font color>`, nearest painted ancestor), font-size up to 2px, opacity under
+  0.1, clip and clip-path, scale near zero, boxes up to 1px, offsets past -100px or
+  1000px, element, attribute and descendant selectors (matched on the last compound,
+  so wider than a browser), `<noframes>`, `<iframe>`, closed `<dialog>`, U+034F and
+  variation selectors. Not covered: colours set by a stylesheet class, media queries,
+  anything needing layout.
+- **Ignore rules** keep the sender's address (parsed as an address) and the person's
+  reason, and are named per cancelled task so a second does not replace the first. A
+  sender line that is not an address gets no rule.
+- **Health** (`agents/cron_health.go`): a briefing to admins on the first
+  `skipped_budget` of a day and when the last three runs of a schedule for one subject
+  failed (once per streak). A mailbox whose last three runs could not open it is
+  retried hourly and sorted after healthy ones before the cap of 25. A `queued` cron
+  run whose job is gone is failed at the next fire rather than blocking its subject.
+- `read_attachment` is no longer granted to the built-in.
+
 ## Tests
 
 - Tenant isolation on every new table and column.

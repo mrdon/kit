@@ -202,10 +202,15 @@ func checkMemoryCap(ctx context.Context, tx pgx.Tx, w MemoryWrite, scopeID uuid.
 	if w.Cap <= 0 {
 		return nil
 	}
+	// An agent's rows and people's rows are counted apart, each against
+	// the cap: an agent that fills its side cannot stop a person saving.
 	var n int
 	if err := tx.QueryRow(ctx,
-		`SELECT count(*) FROM memories WHERE `+exactScope+` AND (expires_at IS NULL OR expires_at > now())`,
-		w.TenantID, scopeID, w.SubjectUserID).Scan(&n); err != nil {
+		`SELECT count(*) FROM memories m WHERE m.tenant_id = $1 AND m.scope_id = $2
+		   AND m.subject_user_id IS NOT DISTINCT FROM $3
+		   AND (m.expires_at IS NULL OR m.expires_at > now())
+		   AND `+memByPerson+` = $4`,
+		w.TenantID, scopeID, w.SubjectUserID, !w.Writer.Agent).Scan(&n); err != nil {
 		return fmt.Errorf("counting memories in scope: %w", err)
 	}
 	if n >= w.Cap {

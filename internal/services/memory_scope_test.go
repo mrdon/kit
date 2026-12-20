@@ -62,8 +62,16 @@ func TestMemory_AgentScopeIsolation(t *testing.T) {
 	})
 
 	w.wantRead("the agent, no subject", w.writer, id, name, marker, true)
-	w.wantRead("the agent, in a run about Don", about(w.writer, w.don), id, name, marker, true)
-	w.wantRead("the agent, in a run about Eve", about(w.writer, w.eve), id, name, marker, true)
+	// In a run about one person it reads that person's material, so a
+	// note it left itself (which may have come out of someone else's)
+	// is kept from it. What an admin wrote for it is not.
+	w.wantRead("the agent, in a run about Don", about(w.writer, w.don), id, name, marker, false)
+	w.wantRead("the agent, in a run about Eve", about(w.writer, w.eve), id, name, marker, false)
+	const adminMarker, adminName = "HOUSE-style-from-ada", "house-style"
+	adminID := w.save(w.ada, MemoryToolArgs{Content: adminMarker + ": sign off as the taproom team", Scope: "agent", Agent: "Copywriter",
+		Name: adminName, Description: "House style"})
+	w.wantRead("the agent, an admin's note, no subject", w.writer, adminID, adminName, adminMarker, true)
+	w.wantRead("the agent, an admin's note, in a run about Don", about(w.writer, w.don), adminID, adminName, adminMarker, true)
 	w.wantRead("another agent in the same role", w.triage, id, name, marker, false)
 	w.wantRead("another agent, in a run about Don", about(w.triage, w.don), id, name, marker, false)
 	w.wantRead("Don, in the agent's role", w.don, id, name, marker, false)

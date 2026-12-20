@@ -129,6 +129,9 @@ func (s *AgentService) fire(ctx context.Context, job *models.Job) (int, error) {
 		if out.queued {
 			queued++
 		}
+		if out.overBudget != "" {
+			tellAdmins(ctx, tenant.ID, "An agent has spent its daily budget", out.overBudget)
+		}
 		if out.stop {
 			break
 		}
@@ -142,6 +145,9 @@ type cronQueued struct {
 	// stop: the agent can't run at all right now (off, or out of budget),
 	// so there is no point trying the remaining subjects.
 	stop bool
+	// overBudget is set the first time in a day the schedule is refused
+	// for budget: what to tell the admins.
+	overBudget string
 }
 
 // enqueueCronTx queues one scheduled run. The guards are the ones a task
@@ -167,7 +173,13 @@ func (s *AgentService) enqueueCronTx(ctx context.Context, tx pgx.Tx, tenant *mod
 		return cronQueued{}, err
 	}
 	if last != nil && last.IsLive() {
-		return cronQueued{}, nil // the last one is still going
+		orphaned, err := failOrphanedQueued(ctx, tx, last)
+		if err != nil {
+			return cronQueued{}, err
+		}
+		if !orphaned {
+			return cronQueued{}, nil // the last one is still going
+		}
 	}
 	run := &Run{
 		ID: uuid.New(), TenantID: tenant.ID, AgentUserID: a.UserID, Trigger: TriggerCron,
@@ -187,7 +199,7 @@ func (s *AgentService) enqueueCronTx(ctx context.Context, tx pgx.Tx, tenant *mod
 		run.Summary = fmt.Sprintf(
 			"%s has spent $%.2f today, which reaches its daily budget of $%.2f, so its schedule %q did not run. It runs again tomorrow, or an admin can raise the budget (update_agent daily_budget_usd).",
 			a.Name, spent, a.DailyBudgetUSD, job.Description)
-		return cronQueued{stop: true}, insertRun(ctx, tx, run)
+		return cronQueued{stop: true, overBudget: run.Summary}, insertRun(ctx, tx, run)
 	}
 	runJob, err := s.insertCronRunJob(ctx, tx, tenant, a, job, run.ID, subject)
 	if err != nil {

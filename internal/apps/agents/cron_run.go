@@ -36,8 +36,19 @@ type cronCtx struct {
 	set      *agenthooks.SubjectSet
 }
 
-// executeCron runs one stretch of a scheduled run.
+// executeCron runs one stretch of a scheduled run and, if that makes
+// three failures in a row, says so.
 func (a *AgentsApp) executeCron(ctx context.Context, rc *runCtx) error {
+	err := a.runCron(ctx, rc)
+	if !rc.parked {
+		sctx, cancel := detached(ctx)
+		defer cancel()
+		a.alertIfFailing(sctx, rc)
+	}
+	return err
+}
+
+func (a *AgentsApp) runCron(ctx context.Context, rc *runCtx) error {
 	ctx = llmkeys.Stamp(ctx, a.pool, a.enc, rc.tenant.ID)
 	key := a.agent.LLM().KeyInfo(ctx)
 	if stop, err := a.preflight(ctx, rc); stop || err != nil {
@@ -74,7 +85,7 @@ func (a *AgentsApp) executeCron(ctx context.Context, rc *runCtx) error {
 		slog.Error("recording agent run usage", "run_id", rc.run.ID, "error", err)
 	}
 	err = a.settle(sctx, rc, res, runErr, interrupted)
-	a.cronSettled(sctx, rc, cc)
+	a.cronSettled(sctx, rc, cc, runErr != nil || interrupted)
 	return err
 }
 
@@ -130,7 +141,7 @@ func (cc *cronCtx) hookRun(rc *runCtx) agenthooks.Run {
 }
 
 // cronSettled tells the subject set how the run ended, once it has.
-func (a *AgentsApp) cronSettled(ctx context.Context, rc *runCtx, cc *cronCtx) {
+func (a *AgentsApp) cronSettled(ctx context.Context, rc *runCtx, cc *cronCtx, infra bool) {
 	if cc.set == nil || cc.set.Finished == nil {
 		return
 	}
@@ -138,7 +149,7 @@ func (a *AgentsApp) cronSettled(ctx context.Context, rc *runCtx, cc *cronCtx) {
 	if err != nil || now == nil || now.IsLive() {
 		return // parked on an approval: not over yet
 	}
-	cc.set.Finished(ctx, cc.hookRun(rc), now.Status == StatusCompleted)
+	cc.set.Finished(ctx, cc.hookRun(rc), cronOutcome(now.Status, infra))
 }
 
 // buildCronInput assembles the loop's input for a scheduled run.

@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/mail"
 	"regexp"
 	"strings"
 	"time"
@@ -64,13 +65,21 @@ func (s *TaskService) CreateForSubject(ctx context.Context, c *services.Caller, 
 	in.RoleName, in.AssigneeUserID, in.DedupKey = "", &subject, ""
 	in.OriginSlackChannel, in.OriginSlackThreadTS, in.OriginSlackMessageTS = "", "", ""
 	if sourceEmailUID != 0 {
-		in.DedupKey = emailDedupKey(subject, sourceEmailUID)
+		if in.DedupKey, err = s.triageDedupKey(ctx, c.TenantID, subject, sourceEmailUID); err != nil {
+			return nil, err
+		}
 	}
 	t, err := newTask(c, in, scopeID)
 	if err != nil {
 		return nil, err
 	}
+	if err := takeRunQuota(ctx, s.pool, c.TenantID, subject, "pending_tasks"); err != nil {
+		return nil, err
+	}
 	existed, err := createTask(ctx, s.pool, t)
+	if err != nil || existed {
+		returnRunQuota(ctx, s.pool, c.TenantID, subject)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("creating task: %w", err)
 	}
@@ -88,6 +97,27 @@ func (s *TaskService) CreateForSubject(ctx context.Context, c *services.Caller, 
 		go runCategorizer(s.pool, s.app.llm, *person, *t)
 	}
 	return t, nil
+}
+
+// triageDedupKey is the key for a task made from a message of the batch
+// in flight; a UID from anywhere else is refused (errNotInBatch). It is
+// the key the built-in intake uses, so the two paths cannot both make a
+// task for one message, until the mail server has renumbered the
+// mailbox: from then on a bare UID may name two different messages, and
+// the key carries the numbering it belongs to.
+func (s *TaskService) triageDedupKey(ctx context.Context, tenantID, subject uuid.UUID, uid uint32) (string, error) {
+	m, err := mailInFlight(ctx, s.pool, tenantID, subject, uid)
+	if err != nil {
+		return "", err
+	}
+	again, err := renumbered(ctx, s.pool, tenantID, subject)
+	if err != nil {
+		return "", err
+	}
+	if again {
+		return fmt.Sprintf("email:%s:%d:%d", subject, m.UIDValidity, uid), nil
+	}
+	return emailDedupKey(subject, uid), nil
 }
 
 // SimilarTask is one find_similar_tasks hit.
@@ -253,10 +283,16 @@ func (s *TaskService) CancelWithReason(ctx context.Context, c *services.Caller, 
 	if !ignoreSimilar || !res.CanTeach {
 		return res, nil
 	}
-	rule := ignoreRule(s.userDisplayName(ctx, c.TenantID, c.UserID), src, reason)
+	sender := senderAddress(src.From)
+	if sender == "" {
+		// Nothing safe to key a rule on: the sender line is not an address.
+		res.CanTeach = false
+		return res, nil
+	}
+	rule := ignoreRule(s.userDisplayName(ctx, c.TenantID, c.UserID), sender, reason)
 	_, err = services.NewMemoryService(s.pool).SaveMemory(ctx, c, services.MemorySave{
 		Scope: models.MemoryClassAgentUser, Agent: res.AgentName, Kind: models.MemoryKindFeedback,
-		Name:        ignoreRuleName(src),
+		Name:        ignoreRuleName(sender, taskID),
 		Description: "Mail to ignore, from a task that was cancelled",
 		Content:     rule,
 	})
@@ -275,27 +311,37 @@ func (s *TaskService) userDisplayName(ctx context.Context, tenantID, userID uuid
 	return *u.DisplayName
 }
 
-// ignoreRule is the instruction saved for the agent. The sender and
-// subject came from an email, so they are quoted and short; they were
-// already cut to one line with nothing invisible when the mail was read.
-func ignoreRule(person string, src triageSource, reason string) string {
+// senderAddress is the bare address of a From line, or "" when it does
+// not parse as one. Only the address goes into a standing instruction:
+// the display name and the subject are whatever a stranger chose to
+// write, and a rule is read by the agent on every later run.
+func senderAddress(from string) string {
+	addr, err := mail.ParseAddress(strings.TrimSpace(from))
+	if err != nil || len(addr.Address) > 254 || strings.ContainsAny(addr.Address, " \t\r\n\"<>") {
+		return ""
+	}
+	return strings.ToLower(addr.Address)
+}
+
+// ignoreRule is the instruction saved for the agent: the sender's
+// address and the person's own reason, nothing else from the email.
+func ignoreRule(person, sender, reason string) string {
 	if person == "" {
 		person = "They"
 	}
-	rule := fmt.Sprintf("Do not create tasks for mail like this one: from %q, subject %q. %s cancelled the task it produced and asked for similar mail to be ignored.",
-		clip(src.From, 120), clip(src.Subject, 120), person)
+	rule := fmt.Sprintf("Do not create tasks for mail from %s. %s cancelled a task made from such a message and asked for similar mail to be ignored.",
+		sender, person)
 	if reason = strings.TrimSpace(reason); reason != "" {
-		rule += " Their reason: " + clip(strings.Join(strings.Fields(reason), " "), 300)
+		rule += " Their reason, in their words: " + clip(strings.Join(strings.Fields(reason), " "), 300)
 	}
 	return rule
 }
 
-func ignoreRuleName(src triageSource) string {
-	who := src.From
-	if who == "" {
-		who = src.Subject
-	}
-	return "ignore: " + clip(who, 60)
+// ignoreRuleName names the rule after the sender and the task that was
+// cancelled, so a second rule about the same sender is kept beside the
+// first instead of replacing it.
+func ignoreRuleName(sender string, taskID uuid.UUID) string {
+	return fmt.Sprintf("ignore: %s (%s)", clip(sender, 60), taskID.String()[:8])
 }
 
 func clip(s string, n int) string {

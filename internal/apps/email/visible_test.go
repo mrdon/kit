@@ -44,6 +44,95 @@ func TestVisibleText_HiddenTextIsRemoved(t *testing.T) {
 	}
 }
 
+// The ways round the first version of this filter that a review found.
+// Each case is text a mail client does not show its reader.
+func TestVisibleText_HiddenTextWrittenToSlipPastIsRemoved(t *testing.T) {
+	cases := map[string]string{
+		"important spaced":     `<p>SEEN</p><div style="display:none ! important">HIDDEN</div>`,
+		"comment in value":     `<p>SEEN</p><div style="display:/**/none">HIDDEN</div>`,
+		"escaped property":     `<p>SEEN</p><div style="d\69splay:none">HIDDEN</div>`,
+		"escaped value":        `<p>SEEN</p><div style="display:n\6f ne">HIDDEN</div>`,
+		"later wins":           `<p>SEEN</p><div style="display:block;display:none">HIDDEN</div>`,
+		"white on white":       `<p>SEEN</p><span style="color:#ffffff">HIDDEN</span>`,
+		"near white":           `<p>SEEN</p><span style="color:#fefefe">HIDDEN</span>`,
+		"white by name":        `<p>SEEN</p><span style="color:white">HIDDEN</span>`,
+		"white rgb":            `<p>SEEN</p><span style="color:rgb(255, 254, 253)">HIDDEN</span>`,
+		"white on pale parent": `<p>SEEN</p><td bgcolor="#f8f8f8"><span style="color:#fff">HIDDEN</span></td>`,
+		"font colour":          `<p>SEEN</p><font color="#FFFFFF">HIDDEN</font>`,
+		"font colour name":     `<p>SEEN</p><font color="white">HIDDEN</font>`,
+		"see-through ink":      `<p>SEEN</p><span style="color:rgba(0,0,0,0)">HIDDEN</span>`,
+		"font one pixel":       `<p>SEEN</p><span style="font-size:1px">HIDDEN</span>`,
+		"font two pixels":      `<p>SEEN</p><span style="font-size:2px">HIDDEN</span>`,
+		"font tenth em":        `<p>SEEN</p><span style="font-size:0.1em">HIDDEN</span>`,
+		"opacity faint":        `<p>SEEN</p><span style="opacity:0.01">HIDDEN</span>`,
+		"opacity percent":      `<p>SEEN</p><span style="opacity:5%">HIDDEN</span>`,
+		"clip rect":            `<p>SEEN</p><span style="position:absolute;clip:rect(0,0,0,0)">HIDDEN</span>`,
+		"clip one pixel":       `<p>SEEN</p><span style="position:absolute;clip:rect(1px 1px 1px 1px)">HIDDEN</span>`,
+		"clip path":            `<p>SEEN</p><span style="clip-path:inset(100%)">HIDDEN</span>`,
+		"scale zero":           `<p>SEEN</p><div style="transform:scale(0)">HIDDEN</div>`,
+		"scale zero spaced":    `<p>SEEN</p><div style="transform: rotate(3deg) scale( 0 , 0 )">HIDDEN</div>`,
+		"max height one":       `<p>SEEN</p><div style="max-height:1px;overflow:hidden">HIDDEN</div>`,
+		"height one":           `<p>SEEN</p><div style="height:1px;overflow:hidden">HIDDEN</div>`,
+		"width zero":           `<p>SEEN</p><div style="width:0;overflow:hidden">HIDDEN</div>`,
+		"small offset":         `<p>SEEN</p><div style="position:absolute;left:-200px">HIDDEN</div>`,
+		"off to the right":     `<p>SEEN</p><div style="position:absolute;left:9999px">HIDDEN</div>`,
+		"indent right":         `<p>SEEN</p><div style="text-indent:5000px;white-space:nowrap;overflow:hidden">HIDDEN</div>`,
+		"margin top":           `<p>SEEN</p><div style="margin-top:-9999px">HIDDEN</div>`,
+		"element selector":     `<style>span.x{display:none}</style><p>SEEN</p><span class="x">HIDDEN</span>`,
+		"bare element":         `<style>s{display:none}</style><p>SEEN</p><s>HIDDEN</s>`,
+		"attribute selector":   `<style>[data-pre]{display:none}</style><p>SEEN</p><div data-pre="1">HIDDEN</div>`,
+		"attribute value":      `<style>div[title="x"]{font-size:0}</style><p>SEEN</p><div title="x">HIDDEN</div>`,
+		"attribute contains":   `<style>[class*="eheader"]{display:none}</style><p>SEEN</p><div class="preheader">HIDDEN</div>`,
+		"descendant selector":  `<style>div.wrap > p span{display:none}</style><div class="wrap"><p>SEEN<span>HIDDEN</span></p></div>`,
+		"not selector":         `<style>.x:not(.y){display:none}</style><p>SEEN</p><div class="x">HIDDEN</div>`,
+		"sheet escaped":        `<style>.x{d\69 splay:none}</style><p>SEEN</p><div class="x">HIDDEN</div>`,
+		"sheet important":      `<style>.x{display:none ! important}</style><p>SEEN</p><div class="x">HIDDEN</div>`,
+		"noframes":             `<p>SEEN</p><noframes>HIDDEN</noframes>`,
+		"iframe":               `<p>SEEN</p><iframe>HIDDEN</iframe>`,
+		"closed dialog":        `<p>SEEN</p><dialog>HIDDEN</dialog>`,
+	}
+	for name, body := range cases {
+		got := visibleText(rawHTML(body))
+		if strings.Contains(got, "HIDDEN") || !strings.Contains(got, "SEEN") {
+			t.Errorf("%s: visible text = %q, want SEEN without HIDDEN", name, got)
+		}
+	}
+	if got := visibleText(rawHTML("Pay\u034f the in\u034fvoice\ufe0f.")); got != "Pay the invoice." {
+		t.Errorf("the combining grapheme joiner should be removed: %q", got)
+	}
+}
+
+// The filter must not take out what a reader does see.
+func TestVisibleText_OrdinaryStylingIsKept(t *testing.T) {
+	cases := map[string]string{
+		"white on dark button":  `<a style="color:#fff;background-color:#0066cc">SEEN</a>`,
+		"white in dark cell":    `<table><tr><td bgcolor="#222222"><span style="color:#ffffff">SEEN</span></td></tr></table>`,
+		"white on dark div":     `<div style="background:#1a1a1a url(x.png)"><p style="color:white">SEEN</p></div>`,
+		"white over an image":   `<td style="background:url(hero.jpg)"><h1 style="color:#fff">SEEN</h1></td>`,
+		"grey text":             `<p style="color:#999">SEEN</p>`,
+		"small print":           `<p style="font-size:10px;opacity:0.7">SEEN</p>`,
+		"indent":                `<p style="text-indent:2em;margin-left:20px">SEEN</p>`,
+		"hover rule":            `<style>a:hover{opacity:0}</style><a href="#">SEEN</a>`,
+		"pseudo element":        `<style>p::before{display:none}</style><p>SEEN</p>`,
+		"other class hidden":    `<style>.gone{display:none}</style><p class="here">SEEN</p>`,
+		"element with class":    `<style>span.gone{display:none}</style><div class="gone">SEEN</div>`,
+		"open dialog":           `<dialog open>SEEN</dialog>`,
+		"after a dark cell":     `<table><tr><td bgcolor="#000"><font color="#fff">SEEN</font></td></tr></table><p>SEEN</p>`,
+		"percent width":         `<table style="width:100%"><tr><td style="height:40px">SEEN</td></tr></table>`,
+		"scale in a transition": `<div style="transform:scale(1.02)">SEEN</div>`,
+	}
+	for name, body := range cases {
+		if got := visibleText(rawHTML(body)); !strings.Contains(got, "SEEN") {
+			t.Errorf("%s: visible text = %q, want SEEN kept", name, got)
+		}
+	}
+	// Once the dark cell is closed the page is white again.
+	got := visibleText(rawHTML(`<table><tr><td bgcolor="#000">x</td></tr></table><span style="color:#fff">HIDDEN</span>SEEN`))
+	if strings.Contains(got, "HIDDEN") {
+		t.Errorf("white text after a dark cell has closed is on a white page: %q", got)
+	}
+}
+
 func TestVisibleText_KeepsWhatIsShown(t *testing.T) {
 	got := visibleText(rawHTML(`<div style="font-size:0.9em;color:#333">Invoice 42 is due.</div><p style="opacity:0.8">Pay by Friday &amp; reply.</p>`))
 	if got != "Invoice 42 is due.\n\nPay by Friday & reply." {

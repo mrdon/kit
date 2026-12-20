@@ -160,6 +160,11 @@ func createForSubjectTool(ctx context.Context, svc *TaskService, c *services.Cal
 	case errors.Is(err, ErrDuplicateTask):
 		return fmt.Sprintf("Skipped: a task already exists for this email (uid %d): [%s] %s (status: %s). Not creating a duplicate.",
 			sourceEmailUID, t.ID, t.Title, t.Status), nil
+	case errors.Is(err, errNotInBatch):
+		return fmt.Sprintf("Not created: uid %d is not one of the messages in this run's batch. source_email_uid must be the uid of a message "+
+			"from the list this run was given; a number found anywhere else is not accepted.", sourceEmailUID), nil
+	case errors.Is(err, errRunQuota):
+		return "Not created: this run has already made as many tasks as its batch allows. Finish with what you have and say so in the briefing.", nil
 	case errors.Is(err, ErrSubjectHasNoRole):
 		return "Not created: this person is in several roles and has not chosen a primary one, so Kit cannot tell which team the task belongs to. " +
 			"Do not retry. Say in your briefing that they need to set a primary role for their mail to become tasks.", nil

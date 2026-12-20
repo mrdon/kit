@@ -28,10 +28,11 @@ CREATE TABLE app_task_triage_mailboxes (
 );
 
 -- Every message a triage run was shown. It is the claim that makes a
--- message handled once per workspace (the unique index on message_id: the
--- same email sent to three people is triaged for the first), and the link
--- from a task back to the mail it came from, which is what lets "ignore
--- mail like this" be offered when such a task is cancelled.
+-- message handled once per mailbox (the unique index on message_id: a
+-- second copy of one email in the same mailbox is not triaged again; the
+-- same email sent to three people is triaged for each of them), and the
+-- link from a task back to the mail it came from, which is what lets
+-- "ignore mail like this" be offered when such a task is cancelled.
 CREATE TABLE app_task_triage_mail (
     tenant_id     UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
     user_id       UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -46,8 +47,8 @@ CREATE TABLE app_task_triage_mail (
     created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (tenant_id, user_id, uid_validity, uid)
 );
-CREATE UNIQUE INDEX app_task_triage_mail_message
-    ON app_task_triage_mail (tenant_id, message_id) WHERE message_id <> '';
+CREATE UNIQUE INDEX app_task_triage_mail_mailbox_message
+    ON app_task_triage_mail (tenant_id, user_id, message_id) WHERE message_id <> '';
 CREATE INDEX app_task_triage_mail_task
     ON app_task_triage_mail (tenant_id, task_id) WHERE task_id IS NOT NULL;
 

@@ -27,6 +27,9 @@ type Builtin struct {
 	Model string
 	// Tools are granted at creation. Each must be grantable.
 	Tools []string
+	// MaxTurnsPerRun, when set, replaces the default turn limit: for a
+	// built-in whose run is handed a batch that must fit in one run.
+	MaxTurnsPerRun int
 	// NeedsRole is true when the agent must be given at least one role to
 	// be useful (it works tasks owned by a team).
 	NeedsRole bool

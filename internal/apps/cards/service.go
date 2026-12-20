@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/mrdon/kit/internal/apps/agents/agenthooks"
 	"github.com/mrdon/kit/internal/crypto"
 	"github.com/mrdon/kit/internal/models"
 	"github.com/mrdon/kit/internal/services"
@@ -190,6 +191,13 @@ func (s *CardService) CreateBriefing(ctx context.Context, c *services.Caller, in
 	}
 	if err := refuseUnscopedAgentCard(c, in); err != nil {
 		return nil, err
+	}
+	if c.AgentUser && c.SubjectUserID != nil {
+		// A run about one person files as many briefings as its work
+		// calls for and no more (the app that owns the run decides).
+		if err := agenthooks.BriefingAllowed(ctx, c.TenantID, *c.SubjectUserID); err != nil {
+			return nil, err
+		}
 	}
 	return s.createBriefingImpl(ctx, c.TenantID, in)
 }

@@ -63,7 +63,8 @@ func (s *AgentService) AddBuiltin(ctx context.Context, c *services.Caller, in Ad
 		name = b.Name
 	}
 	d, err := s.CreateConfigured(ctx, c,
-		CreateInput{Name: name, Description: b.Charter, Model: b.Model, HomeChannel: in.HomeChannel}, in.Roles, b.Tools)
+		CreateInput{Name: name, Description: b.Charter, Model: b.Model, HomeChannel: in.HomeChannel, MaxTurnsPerRun: b.MaxTurnsPerRun},
+		in.Roles, b.Tools)
 	if err != nil {
 		return nil, b, err
 	}

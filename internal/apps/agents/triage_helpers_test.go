@@ -79,7 +79,7 @@ func (m *mailWorld) on() {
 	m.t.Helper()
 	out := m.mustMCP(m.admin, toolScheduleAgent, map[string]any{
 		"agent": triageName, "subjects": task.SubjectSetEmailIntake,
-		"cron_expr": "6,21,36,51 * * * *", "instructions": "Triage the new mail.",
+		"cron_expr": "1,16,31,46 * * * *", "instructions": "Triage the new mail.",
 	})
 	list, err := m.svc.ListSchedules(m.ctx, m.admin, "")
 	if err != nil || len(list) != 1 {

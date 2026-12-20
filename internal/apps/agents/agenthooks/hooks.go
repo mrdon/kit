@@ -10,6 +10,7 @@ package agenthooks
 
 import (
 	"context"
+	"errors"
 	"sort"
 	"sync"
 
@@ -48,8 +49,75 @@ type SubjectSet struct {
 	// any model call.
 	Prepare func(ctx context.Context, r Run) (Prepared, error)
 	// Finished, when set, is told how a run that Prepare let through
-	// ended. completed is true only when the agent finished it properly.
-	Finished func(ctx context.Context, r Run, completed bool)
+	// ended.
+	Finished func(ctx context.Context, r Run, out Outcome)
+	// BeforeBriefing, when set, is asked before a run about one of the
+	// set's people files a briefing. An error refuses it; the text is
+	// shown to the model.
+	BeforeBriefing func(ctx context.Context, tenantID, subject uuid.UUID) error
+}
+
+// Outcome is how a scheduled run ended, as far as a subject set needs to
+// tell the cases apart.
+type Outcome int
+
+const (
+	// OutcomeCompleted: the agent finished the run properly.
+	OutcomeCompleted Outcome = iota
+	// OutcomeLimit: the run reached its turn limit before finishing.
+	OutcomeLimit
+	// OutcomeFailed: the model stopped without finishing, with nothing
+	// wrong underneath it.
+	OutcomeFailed
+	// OutcomeInfra: the run never had a fair try: the model API or the
+	// key failed, the budget ran out, or it was cut off. Says nothing
+	// about the work it was given.
+	OutcomeInfra
+)
+
+// Notice is something Kit tells people on a briefing card, outside any
+// run. User nil sends it to the workspace's admins.
+type Notice struct {
+	TenantID uuid.UUID
+	User     *uuid.UUID
+	Title    string
+	Body     string
+}
+
+var notifier func(ctx context.Context, n Notice) error
+
+// SetNotifier is called by the agents app, which can file cards.
+func SetNotifier(f func(ctx context.Context, n Notice) error) {
+	mu.Lock()
+	defer mu.Unlock()
+	notifier = f
+}
+
+// Notify files a notice. It reports an error when nothing can file one.
+func Notify(ctx context.Context, n Notice) error {
+	mu.RLock()
+	f := notifier
+	mu.RUnlock()
+	if f == nil {
+		return errNoNotifier
+	}
+	return f(ctx, n)
+}
+
+var errNoNotifier = errors.New("nothing is registered to file notices")
+
+// BriefingAllowed asks every subject set whether a run about subject may
+// file one more briefing.
+func BriefingAllowed(ctx context.Context, tenantID, subject uuid.UUID) error {
+	for _, s := range SubjectSets() {
+		if s.BeforeBriefing == nil {
+			continue
+		}
+		if err := s.BeforeBriefing(ctx, tenantID, subject); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 var (

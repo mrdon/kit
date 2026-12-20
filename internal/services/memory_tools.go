@@ -95,7 +95,7 @@ func IsMemoryToolRefusal(err error) bool {
 		return true
 	}
 	for _, known := range []error{ErrAgentTenantMemory, ErrMemoryNoSubject, ErrMemoryOtherAgent, ErrMemoryAgentAdmin,
-		ErrMemoryNeedsAgent, ErrMemoryNoUser, ErrMemoryGone, ErrMemoryFull, ErrForbidden, ErrNotFound, models.ErrMemoryNameTaken,
+		ErrMemoryNeedsAgent, ErrMemoryNoUser, ErrSubjectRunMemory, ErrMemoryGone, ErrMemoryFull, ErrForbidden, ErrNotFound, models.ErrMemoryNameTaken,
 		models.ErrMemoryNameHeld, ErrAgentMemberMemory, ErrAgentRoleFeedback, ErrTenantFeedbackAdmin, ErrMemoryFeedbackEdit} {
 		if errors.Is(err, known) {
 			return true
