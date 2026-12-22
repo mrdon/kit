@@ -70,8 +70,15 @@ func TestCalendarDaysAcrossAClockChange(t *testing.T) {
 func TestReport_OneQueryPerMonthAndSplitsAFullPage(t *testing.T) {
 	d1, d2 := twoDays()
 	w := newReportWorld(t, fixtureRows(d1, d2))
-	start := time.Now().AddDate(0, 0, -100).Format(time.DateOnly)
-	end := time.Now().AddDate(0, 0, -1).Format(time.DateOnly)
+	// Days in the tenant's zone, not the machine's: in the Denver evening
+	// UTC is already tomorrow, so a UTC "yesterday" is Denver's today.
+	loc, err := time.LoadLocation("America/Denver")
+	if err != nil {
+		t.Skip("no tz database")
+	}
+	now := time.Now().In(loc)
+	start := now.AddDate(0, 0, -100).Format(time.DateOnly)
+	end := now.AddDate(0, 0, -1).Format(time.DateOnly)
 	if _, err := w.app.SalesReport(context.Background(), w.caller(w.tenant, w.admin), reportInput{Report: "sales", Start: start, End: end}); err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +107,7 @@ func TestReport_OneQueryPerMonthAndSplitsAFullPage(t *testing.T) {
 		t.Errorf("full pages were not split: %d queries", w.fake.calls()-before)
 	}
 	w.fake.full = func(reportingQuery) bool { return true }
-	if _, err := w.app.SalesReport(context.Background(), w.caller(w.tenant, w.admin), reportInput{Report: "sales", Start: end, End: time.Now().Format(time.DateOnly)}); err == nil ||
+	if _, err := w.app.SalesReport(context.Background(), w.caller(w.tenant, w.admin), reportInput{Report: "sales", Start: end, End: now.Format(time.DateOnly)}); err == nil ||
 		!strings.Contains(err.Error(), "narrow") {
 		t.Errorf("a single day over a page = %v", err)
 	}
