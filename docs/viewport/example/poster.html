@@ -1,0 +1,46 @@
+<!doctype html>
+<!-- Viewport example poster, 1080 x 1350. Open it in a browser. The event is made up: replace the words and photo. -->
+<html lang="en">
+<meta charset="utf-8">
+<title>Viewport example poster</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Saira:wght@400;600&display=block">
+<style>
+@font-face { font-family: "Gravity Title"; src: url("../fonts/gravity-title.ttf"); font-weight: 400; }
+* { box-sizing: border-box; margin: 0; }
+.poster { position: relative; width: 1080px; height: 1350px; overflow: hidden; background: #0d1e38; color: #eff2f4; font-family: Saira, sans-serif; }
+
+/* The view: one real photo, with its own color */
+.photo { position: absolute; top: 0; left: 0; width: 1080px; height: 860px; display: block; }
+
+/* The frame: a soft gradient whose top color matches the scan lines */
+.panel { position: absolute; top: 860px; left: 0; right: 0; bottom: 0; padding: 26px 64px; background: linear-gradient(180deg, #1b4b8b, #0d1e38); }
+.scan { position: absolute; top: 750px; left: 0; width: 1080px; height: 110px; display: block; }
+
+h1 { font: 400 124px/1 "Gravity Title", sans-serif; margin-left: -6px; white-space: nowrap; }
+.when { margin-top: 26px; font-size: 44px; font-weight: 600; line-height: 1.2; color: #a5c6e3; }
+.more { margin-top: 16px; font-size: 34px; line-height: 1.32; }
+.logo { position: absolute; right: 62px; bottom: 54px; width: 180px; }
+</style>
+<div class="poster">
+  <img class="photo" src="photo.jpg" alt="A pint of beer on the patio at dusk">
+<svg class="scan" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 110" fill="#1b4b8b">
+  <rect y="9.6" width="1080" height="0.9"/>
+  <rect y="19.1" width="1080" height="1.8"/>
+  <rect y="28.6" width="1080" height="2.7"/>
+  <rect y="38.2" width="1080" height="3.6"/>
+  <rect y="47.8" width="1080" height="4.5"/>
+  <rect y="57.2" width="1080" height="5.5"/>
+  <rect y="66.8" width="1080" height="6.4"/>
+  <rect y="76.3" width="1080" height="7.3"/>
+  <rect y="85.9" width="1080" height="8.2"/>
+  <rect y="95.5" width="1080" height="9.1"/>
+  <rect y="105.0" width="1080" height="10.0"/>
+</svg>
+  <div class="panel">
+    <h1>Winter Social</h1>
+    <p class="when">Wednesday, 6 to 8 pm</p>
+    <p class="more">One line on what it is.<br>One line on what it costs.<br>One line on how to join.</p>
+    <img class="logo" src="logo-white.png" alt="Gravity Brewing, Louisville Colorado">
+  </div>
+</div>
+</html>
