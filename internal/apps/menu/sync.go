@@ -68,6 +68,10 @@ const refreshTimeout = 8 * time.Second
 // request to Untappd for the identical answer.
 var pulls singleflight.Group
 
+// squareRuns does the same for the Square check run outside the nightly job
+// (see squareNow).
+var squareRuns singleflight.Group
+
 // EnsureFresh returns the board, pulling from upstream first when the stored
 // copy has gone stale.
 //
@@ -167,6 +171,7 @@ func (a *App) syncBoard(ctx context.Context, tenantID uuid.UUID, row *BoardRow) 
 			"tenant_id", tenantID, "error", err)
 		board = &Board{}
 	}
+	back := addedTaps(board.Taps, taps)
 	board.Taps = taps
 
 	if err := board.Validate(); err != nil {
@@ -199,7 +204,30 @@ func (a *App) syncBoard(ctx context.Context, tenantID uuid.UUID, row *BoardRow) 
 	a.pruneEightySix(ctx, tenantID, taps)
 	a.retireStandIns(ctx, tenantID, taps)
 	res.Changed = true
+	if len(back) > 0 {
+		// A beer put back on Untappd during service is being poured now, so
+		// Square follows now rather than at 4am. Off the pull: a page render
+		// is waiting on this sync, and the check takes several Square calls.
+		go a.squareNow(context.WithoutCancel(ctx), tenantID, "square check after a beer came back on the board")
+	}
 	return res
+}
+
+// addedTaps is the names in next that prev did not have: a new beer, or one
+// back on the board after it was taken off.
+func addedTaps(prev, next []Tap) []string {
+	had := make(map[string]bool, len(prev))
+	for _, t := range prev {
+		had[nameKey(t.Name)] = true
+	}
+	var added []string
+	for _, t := range next {
+		if k := nameKey(t.Name); !had[k] {
+			had[k] = true
+			added = append(added, t.Name)
+		}
+	}
+	return added
 }
 
 func (a *App) stampError(ctx context.Context, tenantID uuid.UUID, cause error) {

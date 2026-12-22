@@ -65,3 +65,17 @@ func TestHeadlinePourRules(t *testing.T) {
 		})
 	}
 }
+
+// A beer back on the board is what sends Square a check mid-service; a
+// reshuffle or a beer going off is not.
+func TestAddedTaps(t *testing.T) {
+	prev := []Tap{{Name: "Little Dipper"}, {Name: "Wicked Nebula"}}
+	next := []Tap{{Name: "wicked  nebula"}, {Name: "Winter Array"}, {Name: "Little Dipper"}, {Name: "Winter Array"}}
+	got := addedTaps(prev, next)
+	if len(got) != 1 || got[0] != "Winter Array" {
+		t.Errorf("addedTaps = %v, want [Winter Array]", got)
+	}
+	if got := addedTaps(next, prev); len(got) != 0 {
+		t.Errorf("a beer going off should add nothing, got %v", got)
+	}
+}

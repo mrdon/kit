@@ -171,7 +171,18 @@ func (a *App) squareAfterAdd(ctx context.Context, tenantID uuid.UUID) []string {
 // squareNow runs the nightly Square check now and says what it changed,
 // including the to-go listings, flight options and archives it took off or
 // put back. A failure is reported in the list, never as an error.
+//
+// Runs for one tenant are coalesced: a sync that brings a beer back can land
+// while someone presses the sync button, and two checks at once would each
+// add the same missing item.
 func (a *App) squareNow(ctx context.Context, tenantID uuid.UUID, logMsg string) []string {
+	v, _, _ := squareRuns.Do(tenantID.String(), func() (any, error) {
+		return a.squareNowOnce(ctx, tenantID, logMsg), nil
+	})
+	return v.([]string)
+}
+
+func (a *App) squareNowOnce(ctx context.Context, tenantID uuid.UUID, logMsg string) []string {
 	run, err := a.checkSquare(ctx, tenantID, true)
 	if errors.Is(err, square.ErrNotConfigured) {
 		return []string{}
