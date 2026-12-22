@@ -20,7 +20,8 @@ COPY web/console/package.json ./console/
 COPY web/shared/package.json ./shared/
 RUN --mount=type=cache,target=/root/.npm npm ci
 COPY web/ ./
-RUN npm run build --workspaces --if-present
+# Both apps at once; a failure in either fails the build.
+RUN npm run build -w kit-app & app=$!; npm run build -w kit-console && wait $app
 
 # Poster renderer stage — installs the Node deps (isolated-vm compiles
 # against this image's node, which is why the runtime below is the same
@@ -33,16 +34,11 @@ RUN --mount=type=cache,target=/root/.npm npm ci
 COPY renderer/ ./
 RUN npm run build && npm prune --omit=dev
 
-# Whisper build stage — compiles whisper-cli and downloads the model.
-# Pinned to a release tag so the layer cache is stable; bumping the tag
-# is the only thing that invalidates this stage.
+# Whisper model stage. whisper-cli itself is Alpine's package, installed in
+# the runtime stage: compiling it here cost about 2.5 minutes on every
+# deploy that found the server's build cache expired.
 FROM alpine:3.19 AS whisper
-ARG WHISPER_TAG=v1.8.4
-RUN apk add --no-cache build-base cmake git curl
-WORKDIR /src
-RUN git clone --depth 1 --branch ${WHISPER_TAG} https://github.com/ggerganov/whisper.cpp .
-RUN cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
- && cmake --build build --config Release -j --target whisper-cli
+RUN apk add --no-cache curl
 RUN curl -sSL -o /ggml-base.en.bin \
     https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin
 
@@ -115,19 +111,19 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
 # stage, so its compiled modules load.
 FROM node:22-alpine
 
-# ffmpeg normalizes browser uploads to 16kHz mono wav; libstdc++ is the
-# whisper-cli runtime dep (whisper.cpp is C++).
-RUN apk add --no-cache ca-certificates tzdata poppler-utils ffmpeg libstdc++
+# ffmpeg normalizes browser uploads to 16kHz mono wav; whisper.cpp brings
+# whisper-cli, with a build for each CPU generation picked at run time.
+RUN apk add --no-cache ca-certificates tzdata poppler-utils ffmpeg libstdc++ whisper.cpp \
+    && test -x /usr/bin/whisper-cli
 
 COPY --from=builder /kit /usr/local/bin/kit
 COPY --from=runner /runner-dist /usr/local/share/kit-runner
-COPY --from=whisper /src/build/bin/whisper-cli /usr/local/bin/whisper-cli
 COPY --from=whisper /ggml-base.en.bin /models/ggml-base.en.bin
 COPY --from=renderer /renderer/dist /renderer/dist
 COPY --from=renderer /renderer/node_modules /renderer/node_modules
 COPY --from=renderer /renderer/package.json /renderer/package.json
 
-ENV WHISPER_BIN=/usr/local/bin/whisper-cli \
+ENV WHISPER_BIN=/usr/bin/whisper-cli \
     WHISPER_MODEL=/models/ggml-base.en.bin \
     POSTER_RENDERER_DIR=/renderer \
     POSTER_RENDERER_CACHE_DIR=/tmp/kit-poster-renderer
