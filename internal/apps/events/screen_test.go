@@ -298,7 +298,7 @@ func TestRenderScreenWithNothingOn(t *testing.T) {
 }
 
 func TestScreenPosterFitsAndKeepsShape(t *testing.T) {
-	raw := solidPNG(t, 2000, 3000)
+	raw := solidPNG(t, 720, 1080) // just over the limit: big images are slow under -race
 	out, err := screenPoster(raw)
 	if err != nil {
 		t.Fatalf("screenPoster: %v", err)

@@ -70,10 +70,15 @@ func (s *session) ReadFile(ctx context.Context, path string) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("reading %q: %w", path, err)
 	}
-	if base64.StdEncoding.DecodedLen(len(res.Data)) > proto.MaxFileBytes+3 {
+	return decodeRead(path, res.Data)
+}
+
+// decodeRead checks and decodes the file a runner sent back.
+func decodeRead(path, encoded string) ([]byte, error) {
+	if base64.StdEncoding.DecodedLen(len(encoded)) > proto.MaxFileBytes+3 {
 		return nil, fmt.Errorf("reading %q: file is over the 25 MB cap: %w", path, errBadAnswer)
 	}
-	data, err := base64.StdEncoding.DecodeString(res.Data)
+	data, err := base64.StdEncoding.DecodeString(encoded)
 	if err != nil {
 		return nil, fmt.Errorf("reading %q: bad data: %w", path, errBadAnswer)
 	}

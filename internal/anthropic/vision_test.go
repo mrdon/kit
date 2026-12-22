@@ -56,7 +56,7 @@ func TestTargetDims(t *testing.T) {
 }
 
 func TestDownscaleToJPEG(t *testing.T) {
-	src := pngBytes(t, 3000, 2000)
+	src := pngBytes(t, 1650, 550) // just over the limit: big images are slow under -race
 	out, err := downscaleToJPEG(src, visionMaxDim)
 	if err != nil {
 		t.Fatalf("downscaleToJPEG: %v", err)

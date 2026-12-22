@@ -31,8 +31,9 @@ func openOn(t *testing.T, k *kit, tenantID uuid.UUID) agents.SandboxSession {
 // Kit holds a runner's answers to the protocol's caps itself: output
 // size, file size, listing length and the shape of every listed path.
 func TestKitEnforcesCapsOnRunnerAnswers(t *testing.T) {
-	// The fake spends a while encoding megabytes of JSON before a byte
-	// moves; do not let the test's 300 ms ping call that a dead runner.
+	// Encoding megabytes of JSON is slow under -race; do not let the test's
+	// 300 ms ping call that a dead runner. Sizes here are just past the caps
+	// for the same reason.
 	k := newKit(t, Options{PingInterval: 10 * time.Second})
 	c := k.tenant()
 	f := k.connectFake(c, NewRunner{}, proto.HelloParams{})
@@ -40,7 +41,7 @@ func TestKitEnforcesCapsOnRunnerAnswers(t *testing.T) {
 	ctx := context.Background()
 
 	f.answer = func(string) (any, *jsonrpc2.Error) {
-		return proto.ExecResult{Stdout: strings.Repeat("A", 5<<20), Stderr: strings.Repeat("B", 3<<20)}, nil
+		return proto.ExecResult{Stdout: strings.Repeat("A", proto.MaxOutputBytes+64<<10), Stderr: strings.Repeat("B", proto.MaxOutputBytes+64<<10)}, nil
 	}
 	res, err := sess.Exec(ctx, "true", time.Minute)
 	if err != nil {
@@ -53,11 +54,13 @@ func TestKitEnforcesCapsOnRunnerAnswers(t *testing.T) {
 		t.Error("clipped output is not marked")
 	}
 
-	f.answer = func(string) (any, *jsonrpc2.Error) {
-		return proto.ReadResult{Data: base64.StdEncoding.EncodeToString(make([]byte, proto.MaxFileBytes+1))}, nil
-	}
-	if _, err := sess.ReadFile(ctx, "keep/big"); !errors.Is(err, errBadAnswer) {
-		t.Fatalf("a file over the cap came through ReadFile: %v", err)
+	// Checked without the socket: 33 MB of JSON takes most of a minute under
+	// -race. The bad base64 below proves ReadFile goes through decodeRead.
+	for _, over := range []int{1, 1 << 20} {
+		big := strings.Repeat("A", base64.StdEncoding.EncodedLen(proto.MaxFileBytes+over))
+		if _, err := decodeRead("keep/big", big); !errors.Is(err, errBadAnswer) {
+			t.Fatalf("a file %d bytes over the cap was accepted: %v", over, err)
+		}
 	}
 	f.answer = func(string) (any, *jsonrpc2.Error) { return proto.ReadResult{Data: "!!not base64!!"}, nil }
 	if _, err := sess.ReadFile(ctx, "keep/x"); !errors.Is(err, errBadAnswer) {
@@ -66,7 +69,7 @@ func TestKitEnforcesCapsOnRunnerAnswers(t *testing.T) {
 }
 
 func TestKitValidatesRunnerListings(t *testing.T) {
-	k := newKit(t, Options{})
+	k := newKit(t, Options{PingInterval: 10 * time.Second}) // big messages: see above
 	c := k.tenant()
 	f := k.connectFake(c, NewRunner{}, proto.HelloParams{})
 	sess := openOn(t, k, c.TenantID)
@@ -175,9 +178,14 @@ func TestHelloIsClippedSanitizedAndOnce(t *testing.T) {
 // Pings are rate limited, and a message over the control cap drops the
 // connection: only a file Kit asked for may be large.
 func TestRunnerCannotFloodKit(t *testing.T) {
-	k := newKit(t, Options{})
+	k := newKit(t, Options{PingInterval: 10 * time.Second}) // big messages: see above
 	c := k.tenant()
 	f := k.connectFake(c, NewRunner{}, proto.HelloParams{})
+	// Before the flood: once the budget is spent Kit answers nothing at all.
+	var rerr *jsonrpc2.Error
+	if err := f.call("no.such.method", struct{}{}, nil); !errors.As(err, &rerr) || rerr.Code != jsonrpc2.CodeMethodNotFound {
+		t.Fatalf("an unknown method got %v, want method not found", err)
+	}
 	refused := 0
 	for range 60 {
 		if err := f.call(proto.MethodPing, struct{}{}, nil); err != nil {
@@ -193,9 +201,6 @@ func TestRunnerCannotFloodKit(t *testing.T) {
 	// exec.output is dropped, not answered and not queued.
 	for range 2000 {
 		_ = f.conn.Notify(context.Background(), proto.MethodExecOutput, proto.ExecOutputParams{Data: "x"})
-	}
-	if err := f.call("no.such.method", struct{}{}, nil); err == nil {
-		t.Fatal("an unknown method was answered without error")
 	}
 
 	_ = f.conn.Notify(context.Background(), proto.MethodExecOutput, proto.ExecOutputParams{Data: strings.Repeat("x", proto.MaxControlBytes+1)})

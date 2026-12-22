@@ -143,7 +143,7 @@ func TestToGoCacheReadsSquareOnceAndKeepsALastGoodCopy(t *testing.T) {
 	t.Cleanup(func() { timeNow = prev })
 
 	var buf bytes.Buffer
-	if err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 2000, 1000))); err != nil {
+	if err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 1000, 500))); err != nil {
 		t.Fatal(err)
 	}
 	reads, photos := 0, 0
@@ -187,7 +187,7 @@ func TestToGoCacheReadsSquareOnceAndKeepsALastGoodCopy(t *testing.T) {
 
 func TestShrinkJPEGFitsTheLongEdge(t *testing.T) {
 	var buf bytes.Buffer
-	if err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 1440, 2880))); err != nil {
+	if err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 400, 800))); err != nil {
 		t.Fatal(err)
 	}
 	out, err := shrinkJPEG(buf.Bytes(), 720, nil)
