@@ -90,7 +90,7 @@ Needs Go, Node (with npm) and Docker installed.
 make dev-setup                       # once: .env, local Postgres, build, a dev brewery with sample tanks
 make serve                           # build and run Kit locally
 go test -race ./internal/apps/cogs/  # just the COGS tests, fast
-make prepush                         # everything; must pass before shipping
+make prepush                         # format, lint, build; must pass before shipping
 ```
 
 `make dev-setup` picks ports nothing else is using and prints the links to

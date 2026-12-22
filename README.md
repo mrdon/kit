@@ -103,7 +103,7 @@ make build       # Build binary to ./dist/kit (includes app-build)
 make test        # Run tests with race detection
 make lint        # Run golangci-lint
 make format      # Format code + tidy modules
-make prepush     # format + lint + test + build
+make prepush     # format + lint + typecheck + build
 make db          # Connect to local Postgres
 make db-reset    # Wipe and restart Postgres
 make app-init    # Install frontend deps (web/app)

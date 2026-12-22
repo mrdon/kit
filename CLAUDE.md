@@ -19,7 +19,7 @@ make build       # Build binary to ./dist/kit
 make test        # Run tests with race detection
 make lint        # Run golangci-lint
 make format      # Format code + tidy modules
-make prepush     # format + lint + test + build
+make prepush     # format + lint + typecheck + build (quick; CI runs the tests)
 make renderer-test  # poster renderer's own tests (offline, Node)
 make runner-dist    # cross-compile kit-runner (linux amd64+arm64) into dist/runner
 make db          # Connect to local Postgres
@@ -31,7 +31,7 @@ make db-reset    # Wipe and restart Postgres
 - **Only Don commits to `main`.** Anyone else changing Kit uses the
   `/kit-change` skill: a branch and a pull request that Don reviews and merges.
 - For Don, this project does **not** use pull requests — commits land directly on `main`.
-- **Every push to `main` on GitHub deploys.** `git push origin main` runs the
+- **Every push to `main` on GitHub deploys**, unless it only touches `docs/`. `git push origin main` runs the
   Test workflow; when it passes, its Deploy job pushes that commit to Dokku
   (apps.twdata.org). Merging a PR deploys it the same way. Don't
   `git push dokku main` by hand: it skips the tests.
@@ -53,7 +53,8 @@ make db-reset    # Wipe and restart Postgres
 
 ## Code Rules
 
-- **Run `make prepush` before every commit.** This formats, lints, tests, and builds. Do not commit code that fails prepush.
+- **Run `make prepush` before every commit that changes code.** It formats, lints, typechecks and builds; do not commit code that fails it. It runs no tests: run the ones for the packages you changed (`go test -race ./internal/apps/cogs/`). CI runs every test before a deploy, and anything worth testing must run there. A commit that only touches `docs/` needs no prepush, and pushing it neither tests nor deploys.
+- **Keep CI under 5 minutes.** Its jobs run side by side (`.github/workflows/test.yml`). A new test should take well under a second; megabytes of data are 10 times slower under `-race`, so use sizes just past the limit being tested.
 - No file over 500 lines. Split into focused files when approaching the limit.
 - No function over 60 lines. Extract helpers when complexity grows.
 - Every tenant-scoped table MUST have a `tenant_id UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE` column — including child tables (one-to-one extensions, option lists, join tables). The only exceptions are the `tenants` table itself and globally-shared tables like `oauth_clients`. This lets every query filter by tenant_id directly without joining through a parent.

@@ -61,8 +61,11 @@ Name branches `<name>/<short-topic>`, where `<name>` is the first word of
 
 ```bash
 make up
-make prepush
+go test -race ./internal/apps/<app>/   # the app you changed
+make prepush                           # format, lint, build
 ```
+
+The pull request runs every test.
 
 Fix failures in the code you changed. If something fails in code you didn't
 touch, stop: tell the person it looks like an existing problem and don't

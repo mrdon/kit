@@ -1,18 +1,80 @@
 name: Test
 
+# Three jobs side by side, so the wait is the slowest one, not the sum. The
+# target is under 5 minutes; if it creeps past that, look at the slowest
+# tests first (`go test -v` prints times). Megabytes of data under -race is
+# the usual culprit.
 on:
   push:
     branches:
       - main
+    # Nothing under docs/ is built into Kit, so a docs-only push neither
+    # tests nor deploys.
+    paths-ignore:
+      - 'docs/**'
   pull_request:
     branches:
       - main
+    paths-ignore:
+      - 'docs/**'
+
+env:
+  # Exact patch, matching the Makefile's GOTOOLCHAIN pin. '1.25' floats to
+  # the newest 1.25.x, which can drift away from what contributors run
+  # locally and from what golangci-lint v2.8.0 can decode.
+  GO_VERSION: '1.25.1'
 
 jobs:
-  test:
-    name: Test
+  check:
+    name: Lint and build
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
 
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build frontends (required by //go:embed)
+        run: |
+          cd web
+          npm ci
+          npm run build --workspaces --if-present
+
+      - name: Check formatting
+        run: |
+          if [ -n "$(gofmt -l .)" ]; then
+            echo "Go code is not formatted. Run 'go fmt ./...' to fix:"
+            gofmt -d .
+            exit 1
+          fi
+          go mod tidy -diff
+
+      - name: Lint
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/HEAD/install.sh | sh -s -- -b "$(go env GOPATH)/bin" v2.8.0
+          golangci-lint run
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Build
+        run: go build -o /dev/null ./cmd/kit
+
+  go:
+    name: Go tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     services:
       postgres:
         image: pgvector/pgvector:pg16
@@ -38,11 +100,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v7
         with:
-          # Exact patch, matching the Makefile's GOTOOLCHAIN pin. '1.25'
-          # floats to the newest 1.25.x, which can drift away from what
-          # contributors run locally and from what golangci-lint v2.8.0
-          # can decode.
-          go-version: '1.25.1'
+          go-version: ${{ env.GO_VERSION }}
 
       - name: Set up Node
         uses: actions/setup-node@v7
@@ -57,27 +115,31 @@ jobs:
           npm ci
           npm run build --workspaces --if-present
 
-      - name: Check formatting
-        run: |
-          if [ -n "$(gofmt -l .)" ]; then
-            echo "Go code is not formatted. Run 'go fmt ./...' to fix:"
-            gofmt -d .
-            exit 1
-          fi
-
-      - name: Lint
-        run: |
-          curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/HEAD/install.sh | sh -s -- -b "$(go env GOPATH)/bin" v2.8.0
-          golangci-lint run
-
       - name: Test
-        run: |
-          go mod tidy
-          go vet ./...
-          go test -v -race -cover ./...
+        run: go test -v -race -cover ./...
 
-      - name: Build
-        run: make build
+  renderer:
+    name: Poster renderer tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: Typecheck and test
+        run: make renderer-typecheck renderer-test
+
+      - name: Test Kit against the renderer
+        run: |
+          # The posters app pulls in the console's //go:embed; any file will do.
+          mkdir -p web/app/dist web/console/dist
+          touch web/app/dist/index.html web/console/dist/index.html
+          make renderer-e2e
 
   # Deploys main to Dokku once the tests pass. The SSH key lives in the
   # "production" environment, which only main may use, so a workflow on a
@@ -85,7 +147,7 @@ jobs:
   # the old container serving if the new one fails to boot.
   deploy:
     name: Deploy
-    needs: test
+    needs: [check, go, renderer]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: production

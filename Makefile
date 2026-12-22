@@ -1,4 +1,4 @@
-.PHONY: help build test lint format clean up down db db-reset dev run stop restart prepush postpull init docker-build app-init app-dev app-build app-clean console-init console-dev console-build console-clean kiosk-reload renderer-init renderer-node renderer-build renderer-test renderer-typecheck renderer-clean hopsim hopcrowd hoppers-long-test dev-setup serve runner-dist runner-image dev-runner
+.PHONY: help build test lint format clean up down db db-reset dev run stop restart prepush postpull init docker-build app-init app-dev app-build app-clean console-init console-dev console-build console-clean kiosk-reload renderer-init renderer-node renderer-build renderer-test renderer-e2e renderer-typecheck renderer-clean hopsim hopcrowd hoppers-long-test dev-setup serve runner-dist runner-image dev-runner
 
 # Load .env so PG_PORT, REDIS_PORT, DATABASE_URL etc. are available to
 # both Make recipes and child processes (go test reads DATABASE_URL).
@@ -126,6 +126,11 @@ renderer-typecheck: renderer-node $(RENDERER_DIR)/node_modules ## Typecheck the 
 
 renderer-test: renderer-node $(RENDERER_DIR)/node_modules ## Run the poster renderer's tests (offline; builds first)
 	@$(RENDERER_NPM) test
+
+renderer-e2e: renderer-build ## Test Kit's Go side against the built renderer (fails if the test is skipped)
+	@go test -race -count=1 -v -run '^TestRendererEndToEnd$$' ./internal/apps/posters > $(RENDERER_DIR)/dist/e2e.log 2>&1; \
+	RESULT=$$?; cat $(RENDERER_DIR)/dist/e2e.log; \
+	[ $$RESULT -eq 0 ] && grep -q -- '--- PASS: TestRendererEndToEnd' $(RENDERER_DIR)/dist/e2e.log
 
 renderer-clean: ## Remove renderer build output + node_modules
 	@rm -rf $(RENDERER_DIR)/dist $(RENDERER_DIR)/node_modules
@@ -328,6 +333,6 @@ init: ## Initialize development environment (install tools, download deps)
 	@echo ""
 	@echo "✓ Development environment initialized"
 
-prepush: format lint test renderer-test build ## Run before pushing: format, lint, Go tests, renderer tests, build (CLAUDE.md promises tests here; skipping them let a failing test ship on 2026-10-11)
+prepush: format lint renderer-typecheck build ## Quick checks before pushing: format, lint, typecheck, build. CI runs every test, and deploys only if they pass
 
 postpull: init ## Run after pulling (install tools and download dependencies)
