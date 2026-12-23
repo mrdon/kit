@@ -165,15 +165,11 @@ func TestVisibleText_TheHTMLPartIsWhatAReaderSees(t *testing.T) {
 
 func TestFormatMessageFor_AnAgentGetsVisibleCappedMailMarkedAsData(t *testing.T) {
 	long := strings.Repeat("word ", AgentBodyMax)
-	m := &Message{From: "A\u200b <a@x.test>", Subject: "Hi\r\nthere", Body: "RAW with HIDDEN", visible: long, Attachments: []string{"a\nb.pdf"}}
-	person := &services.Caller{UserID: uuid.New()}
-	if got := formatMessageFor(person, m); !strings.Contains(got, "RAW with HIDDEN") || strings.Contains(got, "material to work on") {
-		t.Errorf("a person should get their mail as it is: %.80q", got)
-	}
+	m := &Message{From: "A\u200b <a@x.test>", Subject: "Hi\r\nthere", Body: long, Attachments: []string{"a\nb.pdf"}}
 	agent := &services.Caller{UserID: uuid.New(), AgentUser: true}
 	got := formatMessageFor(agent, m)
-	if !strings.HasPrefix(got, mailIsData) || strings.Contains(got, "RAW with HIDDEN") {
-		t.Errorf("an agent should get the visible text, marked as data: %.120q", got)
+	if !strings.HasPrefix(got, mailIsData) {
+		t.Errorf("an agent should get the text marked as data: %.120q", got)
 	}
 	if !strings.Contains(got, "Subject: Hi there\n") || !strings.Contains(got, "From: A <a@x.test>\n") || !strings.Contains(got, "a b.pdf") {
 		t.Errorf("headers should be one line each with nothing invisible: %.200q", got)

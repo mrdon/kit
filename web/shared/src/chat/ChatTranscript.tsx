@@ -1,7 +1,6 @@
 import type { ChatUsage } from './events';
 import { useEffect, useRef } from 'react';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
+import Markdown from './Markdown';
 import type { ChatTurn } from './useChatStream';
 import ChatStatusRow from './ChatStatusRow';
 
@@ -57,7 +56,7 @@ export default function ChatTranscript({ turns, onStop, onRetry }: Props) {
           />
           {t.response && (
             <div className="chat-bubble chat-bubble-assistant markdown">
-              <ReactMarkdown remarkPlugins={[remarkGfm]}>{t.response}</ReactMarkdown>
+              <Markdown>{t.response}</Markdown>
             </div>
           )}
           {!t.inFlight && t.toolCount > 0 && t.response && (

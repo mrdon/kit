@@ -18,6 +18,7 @@ import (
 	readability "codeberg.org/readeck/go-readability"
 	htmltomarkdown "github.com/JohannesKaufmann/html-to-markdown/v2"
 	"github.com/redis/go-redis/v9"
+	"golang.org/x/net/html"
 )
 
 const (
@@ -33,6 +34,8 @@ type Page struct {
 	URL      string    `json:"url"`
 	Title    string    `json:"title"`
 	Sections []Section `json:"sections"`
+	// Links are the addresses the page's content links to.
+	Links []string `json:"links,omitempty"`
 }
 
 // Section is a heading + its content.
@@ -201,6 +204,7 @@ func (f *Fetcher) Fetch(ctx context.Context, rawURL string) (*Page, error) {
 		URL:      rawURL,
 		Title:    article.Title,
 		Sections: splitSections(mdContent),
+		Links:    contentLinks(article.Content),
 	}
 
 	// Cache
@@ -210,6 +214,30 @@ func (f *Fetcher) Fetch(ctx context.Context, rawURL string) (*Page, error) {
 	}
 
 	return page, nil
+}
+
+// maxPageLinks bounds how many links are kept from one page.
+const maxPageLinks = 500
+
+// contentLinks returns the link targets in a page's extracted content,
+// which readability has already made absolute.
+func contentLinks(content string) []string {
+	var out []string
+	z := html.NewTokenizer(strings.NewReader(content))
+	for len(out) < maxPageLinks {
+		tt := z.Next()
+		if tt == html.ErrorToken {
+			return out
+		}
+		if tok := z.Token(); tt == html.StartTagToken && tok.Data == "a" {
+			for _, at := range tok.Attr {
+				if at.Key == "href" {
+					out = append(out, at.Val)
+				}
+			}
+		}
+	}
+	return out
 }
 
 // splitSections splits markdown content by headings into sections.

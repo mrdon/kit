@@ -7,8 +7,7 @@ import {
   useTransform,
   type PanInfo,
 } from 'framer-motion';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
+import { Markdown } from '@chat';
 import { api } from './api';
 import type { DetailResponse, StackItem, JobStatus } from './types';
 import { itemKey } from './types';
@@ -136,7 +135,7 @@ export default function StackItemDetail() {
       )}
       {item.body && (
         <div className="body markdown">
-          <ReactMarkdown remarkPlugins={[remarkGfm]}>{item.body}</ReactMarkdown>
+          <Markdown>{item.body}</Markdown>
         </div>
       )}
       {Detail && (

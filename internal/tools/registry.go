@@ -74,7 +74,8 @@ type ExecContext struct {
 	// images collects pictures attached by the running handler; see
 	// AttachImage.
 	images []ToolImage
-	failed bool // see MarkFailed (exec_extras.go)
+	failed bool       // see MarkFailed (exec_extras.go)
+	trail  fetchTrail // see fetch_gate.go
 
 	// LLM is the shared Anthropic client. Populated by agent.buildExecContext
 	// and the gated-tool resolve executor; tool tests leave it nil. Handlers
@@ -376,7 +377,7 @@ const requireApprovalField = services.RequireApprovalField
 func (r *Registry) OwnCardTools() map[string]bool {
 	out := map[string]bool{}
 	for _, d := range r.defs {
-		if d.DefaultPolicy == PolicyGate && d.GatePrepare != nil {
+		if d.OwnCard || (d.DefaultPolicy == PolicyGate && d.GatePrepare != nil) {
 			out[d.Name] = true
 		}
 	}

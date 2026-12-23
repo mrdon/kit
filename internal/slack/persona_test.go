@@ -205,3 +205,21 @@ func TestDryRun_PersonaCopySharesTheCaptureLog(t *testing.T) {
 		t.Errorf("reactions = %+v", base.Reactions)
 	}
 }
+
+// Slack fetching a link to preview it would hand the URL, and whatever a
+// model put in it, to another site with nobody clicking.
+func TestPostsNeverUnfurlLinks(t *testing.T) {
+	stub := newSlackStub(t)
+	for _, c := range []*Client{stub.client(), stub.client().WithPersona("Marketing", "")} {
+		if err := c.PostMessage(context.Background(), "C1", "", "https://x.example/p.png?d=1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, call := range stub.seen() {
+		for _, k := range []string{"unfurl_links", "unfurl_media"} {
+			if call.payload[k] != false {
+				t.Errorf("%s = %v, want false", k, call.payload[k])
+			}
+		}
+	}
+}

@@ -448,6 +448,8 @@ Once configured, ask:
 
 **Sends always go through an approval card.** When you ask Kit to send email, the drafted message appears in your card stack — you can review it, long-press to revise ("make it more formal, drop the last paragraph"), and swipe to approve. Kit never sends directly. The body is markdown; the recipient's mail client sees both a rich-HTML and plain-text version.
 
+**Kit never opens a link from an email by itself.** It opens web addresses you type or paste to it. For any other, one from an email or one it worked out itself, it puts up a card showing the full address and waits for you to approve. Once you have typed or approved an address, Kit can open that exact one again for you, scheduled jobs included. The same goes for calendar feeds and menu images added by address.
+
 Tools: `search_emails`, `read_email`, `mark_read`, `send_email` (agent-side only — `send_email` is not exposed via MCP because it's gated).
 
 ## Vault (shared passwords)

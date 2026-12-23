@@ -13,3 +13,4 @@ export {
   pickAudioMime,
   type AudioCaptureSession,
 } from './audioCapture';
+export { default as Markdown } from './Markdown';

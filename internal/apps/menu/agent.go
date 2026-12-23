@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/mrdon/kit/internal/services"
 	"github.com/mrdon/kit/internal/tools"
@@ -20,7 +21,15 @@ func registerAgentTools(_ context.Context, registerer any, caller *services.Call
 		if meta.AdminOnly && !isAdmin {
 			continue
 		}
+		var hooks tools.GateHooks
+		if meta.Name == "set_menu_asset" {
+			hooks = tools.FetchGate(assetURL)
+			// A decision card may offer a choice of library photos, which
+			// opens no address; MayFetch refuses one that would.
+			hooks.OwnCard = false
+		}
 		r.Register(tools.Def{
+			GateHooks:   hooks,
 			Name:        meta.Name,
 			Description: meta.Description,
 			Schema:      meta.Schema,
@@ -127,11 +136,26 @@ func handleSetPanels(a *App) tools.HandlerFunc {
 	}
 }
 
+// assetURL is the web address a set_menu_asset call would open, or "" for a
+// library or stock photo, which name an id rather than an address.
+func assetURL(raw json.RawMessage) string {
+	src := strings.TrimSpace(tools.URLArg(raw))
+	if strings.HasPrefix(src, photoRef) || strings.HasPrefix(src, stockRef) {
+		return ""
+	}
+	return src
+}
+
 func handleSetAsset(a *App) tools.HandlerFunc {
 	return func(ec *tools.ExecContext, raw json.RawMessage) (string, error) {
 		var args setAssetArgs
 		if err := decode(raw, &args, "set_menu_asset"); err != nil {
 			return "", err
+		}
+		if src := assetURL(raw); src != "" {
+			if err := ec.MayFetch(src); err != nil {
+				return "Not stored: " + err.Error(), nil
+			}
 		}
 		// Prefer the fetcher on the exec context: it is the one the agent
 		// runtime built for this request.

@@ -86,7 +86,7 @@ func TestSelfCreatedGatedCards_CannotBeCreatedOrSelfResolved(t *testing.T) {
 	policies, ownCard := snapshotTools(ctx)
 	svc.ConfigurePolicyLookup(toolPolicyLookup(policies))
 	svc.ConfigureOwnCardLookup(func(name string) bool { return ownCard[name] })
-	for _, tool := range []string{"send_email", "grant_delegation", "purge_kept_file"} {
+	for _, tool := range []string{"send_email", "grant_delegation", "purge_kept_file", "web_fetch", "configure_calendar"} {
 		if !ownCard[tool] {
 			t.Fatalf("%s is not among the tools that build their own card", tool)
 		}
@@ -111,7 +111,7 @@ func TestSelfCreatedGatedCards_CannotBeCreatedOrSelfResolved(t *testing.T) {
 		t.Fatalf("creating the card: %v", err)
 	}
 	// The agent tool and the MCP tool both resolve through this entry point.
-	if _, err := svc.ResolveDecisionFromAgent(ctx, caller, card.ID, "go", nil); !errors.Is(err, cards.ErrGatedResolveFromAgent) {
+	if _, err := svc.ResolveDecisionFromAgent(ctx, caller, card.ID, "go", nil, nil); !errors.Is(err, cards.ErrGatedResolveFromAgent) {
 		t.Fatalf("self-resolving a gated card: err = %v, want ErrGatedResolveFromAgent", err)
 	}
 }

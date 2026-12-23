@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -212,8 +211,7 @@ func imapFetch(ctx context.Context, acct *Account, uid uint32, folder string) (*
 		}
 	}
 	raw := m.FindBodySection(bodySec)
-	out.Body = extractPlainText(raw)
-	out.visible = visibleText(raw)
+	out.Body = visibleText(raw)
 	out.Attachments = extractAttachmentNames(m.BodyStructure)
 	return out, nil
 }
@@ -324,20 +322,7 @@ func summaryFromBuf(m *imapclient.FetchMessageBuffer, bodyPeek *imap.FetchItemBo
 	}
 	s.Unread = !slices.Contains(m.Flags, imap.FlagSeen)
 	raw := m.FindBodySection(bodyPeek)
-	s.Snippet = snippetFromBytes(raw)
-	s.visible = capRunes(collapseSpaces(visibleText(raw)), 200)
-	return s
-}
-
-var collapseWS = regexp.MustCompile(`\s+`)
-
-func snippetFromBytes(b []byte) string {
-	s := extractPlainText(b)
-	s = collapseWS.ReplaceAllString(s, " ")
-	s = strings.TrimSpace(s)
-	if len(s) > 200 {
-		s = s[:200] + "…"
-	}
+	s.Snippet = capRunes(collapseSpaces(visibleText(raw)), 200)
 	return s
 }
 

@@ -328,7 +328,7 @@ func handleResolveDecision(svc *CardService) tools.HandlerFunc {
 		if ec.Slack == nil {
 			return "Slack client unavailable — cannot resolve from this context.", nil
 		}
-		card, err := svc.ResolveDecisionFromAgent(ec.Ctx, ec.Caller(), cardID, inp.OptionID, ec.Slack)
+		card, err := svc.ResolveDecisionFromAgent(ec.Ctx, ec.Caller(), cardID, inp.OptionID, ec.JobPolicy, ec.Slack)
 		if err != nil {
 			if errors.Is(err, ErrGatedResolveFromAgent) {
 				return "That decision is gated — the user has to approve it on the card. Tell them it's queued for their review; don't retry.", nil

@@ -18,7 +18,12 @@ func registerCalendarAgentTools(r *tools.Registry, isAdmin bool, svc *CalendarSe
 		if meta.AdminOnly && !isAdmin {
 			continue
 		}
+		var hooks tools.GateHooks
+		if meta.Name == "configure_calendar" {
+			hooks = tools.FetchGate(tools.URLArg)
+		}
 		r.Register(tools.Def{
+			GateHooks:   hooks,
 			Name:        meta.Name,
 			Description: meta.Description,
 			Schema:      meta.Schema,
@@ -55,6 +60,9 @@ func handleConfigureCalendar(svc *CalendarService) tools.HandlerFunc {
 		}
 		if err := json.Unmarshal(input, &inp); err != nil {
 			return "", fmt.Errorf("parsing input: %w", err)
+		}
+		if err := ec.MayFetch(inp.URL); err != nil {
+			return "Not set up: " + err.Error(), nil
 		}
 		cal, err := svc.Configure(ec.Ctx, ec.Caller(), ConfigureOpts{
 			Name:       inp.Name,

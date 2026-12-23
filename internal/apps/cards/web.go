@@ -12,6 +12,7 @@ import (
 	"github.com/mrdon/kit/internal/auth"
 	"github.com/mrdon/kit/internal/auth/opaquetoken"
 	"github.com/mrdon/kit/internal/models"
+	"github.com/mrdon/kit/internal/web/chrome"
 	webapp "github.com/mrdon/kit/web/app"
 )
 
@@ -84,6 +85,7 @@ func handleSPA(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
+	chrome.LimitImages(w)
 	_, _ = w.Write(body)
 }
 

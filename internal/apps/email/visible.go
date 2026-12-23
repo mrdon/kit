@@ -1,7 +1,7 @@
 package email
 
-// What a person would actually see of a message. Mail read by a named
-// agent goes through here first: text an email hides from its reader
+// What a person would actually see of a message. Mail read by any model
+// (a person's own session, a named agent, MCP) goes through here first: text an email hides from its reader
 // (comments, zero-size or undisplayed elements, zero-width characters) is
 // a known way to slip instructions to a model, and has no honest use.
 
@@ -14,6 +14,7 @@ import (
 	"strings"
 	"unicode"
 
+	_ "github.com/emersion/go-message/charset" // register non-UTF-8 decoders
 	"github.com/emersion/go-message/mail"
 )
 
@@ -148,3 +149,16 @@ func capText(s string, limit int) string {
 }
 
 func isRuneStart(b byte) bool { return b&0xC0 != 0x80 }
+
+// fallbackBody is used when mail.CreateReader can't parse the input.
+// Strips the first header block (up to the first blank line) and
+// returns the rest.
+func fallbackBody(raw []byte) string {
+	s := string(raw)
+	if idx := strings.Index(s, "\r\n\r\n"); idx >= 0 {
+		s = s[idx+4:]
+	} else if idx := strings.Index(s, "\n\n"); idx >= 0 {
+		s = s[idx+2:]
+	}
+	return strings.TrimSpace(s)
+}

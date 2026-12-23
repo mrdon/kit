@@ -245,11 +245,12 @@ func TestTriage_AMailboxToolWorksOnlyInARunAboutItsOwner(t *testing.T) {
 	if out, err := m.loopTool(agentCaller, "read_email", map[string]any{"uid": 1}); err == nil && strings.Contains(out, "SECRET") {
 		t.Fatalf("a run about Omar read Maya's mail: %s", out)
 	}
-	// Maya herself, on both surfaces, still reads her own mail as it is.
-	if out, isErr := m.appMCP("email", m.maya, "read_email", map[string]any{"uid": 1}); isErr || !strings.Contains(out, "SECRETBODY") || strings.Contains(out, "material to work on") {
+	// Maya herself, on both surfaces, still reads her own mail, marked as
+	// a stranger's words there too.
+	if out, isErr := m.appMCP("email", m.maya, "read_email", map[string]any{"uid": 1}); isErr || !strings.Contains(out, "SECRETBODY") || !strings.Contains(out, "material to work on") {
 		t.Errorf("Maya reading her own mail over MCP: %s", out)
 	}
-	if out, err := m.loopTool(m.maya, "read_email", map[string]any{"uid": 1}); err != nil || !strings.Contains(out, "SECRETBODY") {
+	if out, err := m.loopTool(m.maya, "read_email", map[string]any{"uid": 1}); err != nil || !strings.Contains(out, "SECRETBODY") || !strings.Contains(out, "material to work on") {
 		t.Errorf("Maya reading her own mail in chat: %q, %v", out, err)
 	}
 	if out, isErr := m.appMCP("email", m.omar, "read_email", map[string]any{"uid": 1}); !isErr || strings.Contains(out, "SECRET") {

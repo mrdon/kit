@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
+import { Markdown } from '@chat';
 import { vaultApi, type Principal, type VaultEntryFull } from './api';
 import { b64ToBytes, bytesToB64, generatePassword, normalizeURL } from './crypto';
 import { decryptEntry, encryptEntry } from './worker';
@@ -319,7 +318,7 @@ export function RevealPanel({
                 <>
                   <dt>Notes</dt>
                   <dd className="md-body markdown">
-                    <ReactMarkdown remarkPlugins={[remarkGfm]}>{decoded.notes}</ReactMarkdown>
+                    <Markdown>{decoded.notes}</Markdown>
                   </dd>
                 </>
               )}

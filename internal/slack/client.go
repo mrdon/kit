@@ -114,10 +114,15 @@ func (c *Client) PostMessageReturningTS(ctx context.Context, channel, threadTS, 
 		c.capture(msg)
 		return "dry-run-ts", nil
 	}
-	payload := map[string]string{
+	payload := map[string]any{
 		"channel":   channel,
 		"thread_ts": threadTS,
 		"text":      text,
+		// Slack fetches a link to preview it, with nobody clicking. A model
+		// that read hostile text could put what it knows in the URL, so the
+		// preview itself would leak it.
+		"unfurl_links": false,
+		"unfurl_media": false,
 	}
 	resp, err := c.postAsPersona(ctx, payload)
 	if err != nil {

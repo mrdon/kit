@@ -427,7 +427,7 @@ func TestAgentCannotResolveGatedCard(t *testing.T) {
 	cardID := parseCardIDFromHalted(t, gateRes.Output)
 
 	// Agent path must refuse.
-	if _, err := f.svc.ResolveDecisionFromAgent(f.ctx, f.caller, cardID, "approve", &stubDM{}); !errors.Is(err, cards.ErrGatedResolveFromAgent) {
+	if _, err := f.svc.ResolveDecisionFromAgent(f.ctx, f.caller, cardID, "approve", nil, &stubDM{}); !errors.Is(err, cards.ErrGatedResolveFromAgent) {
 		t.Fatalf("expected ErrGatedResolveFromAgent, got %v", err)
 	}
 	// Handler must NOT have run.
@@ -435,7 +435,7 @@ func TestAgentCannotResolveGatedCard(t *testing.T) {
 		t.Fatalf("gated tool handler ran via agent resolve path")
 	}
 	// Empty option_id defaults to the recommended option; same refusal.
-	if _, err := f.svc.ResolveDecisionFromAgent(f.ctx, f.caller, cardID, "", &stubDM{}); !errors.Is(err, cards.ErrGatedResolveFromAgent) {
+	if _, err := f.svc.ResolveDecisionFromAgent(f.ctx, f.caller, cardID, "", nil, &stubDM{}); !errors.Is(err, cards.ErrGatedResolveFromAgent) {
 		t.Fatalf("expected ErrGatedResolveFromAgent with default option, got %v", err)
 	}
 
@@ -470,7 +470,7 @@ func TestAgentCanResolveNonGatedCard(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 
-	if _, err := f.svc.ResolveDecisionFromAgent(f.ctx, f.caller, card.ID, "ok", &stubDM{}); err != nil {
+	if _, err := f.svc.ResolveDecisionFromAgent(f.ctx, f.caller, card.ID, "ok", nil, &stubDM{}); err != nil {
 		t.Fatalf("non-gated agent resolve should succeed: %v", err)
 	}
 	resolved, _ := f.svc.Get(f.ctx, f.caller, card.ID)

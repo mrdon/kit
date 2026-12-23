@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import ReactMarkdown from 'react-markdown';
+import { Markdown } from '@chat';
 import type { ToolPreviewProps } from './index';
 
 type DMUserArgs = {
@@ -21,7 +21,7 @@ export function DMUserPreview({ args }: ToolPreviewProps) {
         <dd>{a.user_id ? `<@${a.user_id}>` : <em>(not set)</em>}</dd>
       </dl>
       <div className="tool-preview__body">
-        <ReactMarkdown>{shown}</ReactMarkdown>
+        <Markdown>{shown}</Markdown>
         {isLong && (
           <button
             type="button"

@@ -208,16 +208,23 @@ func (s *CardService) resolvePromptOnly(
 }
 
 // ResolveDecisionFromAgent is the agent-path wrapper around ResolveDecision.
-// It refuses to resolve any option whose tool_name is a PolicyGate tool, so
-// an agent cannot use resolve_decision to approve its own send_email (or
-// similar) card and bypass the registry gate. Non-gated resolves fall
-// through to ResolveDecision unchanged — the agent is still allowed to
-// resolve plain prompt-only or allow-policy-tool options.
+// It refuses to run any option's tool on a card that is an approval gate:
+// one whose tool is PolicyGate, and one minted because the call asked for
+// approval (require_approval) or a policy demanded it (force_gate), whose
+// tool is PolicyAllow by default. Otherwise a model could answer the card
+// that was put in front of a person. That holds in card chat too: the card's
+// own text is in that prompt and may come from an email. Skipping a gate
+// card, and options on cards that are not gates, fall through.
+//
+// policy is the calling run's job policy (nil when there is none). An option
+// may not run a tool the policy does not allow, forces through a gate or
+// pins arguments of: a run could otherwise write a card around that tool
+// with create_decision and resolve it itself.
 //
 // Gated tool_name is write-once at creation (ReviseDecisionOption refuses
 // to touch it), so a TOCTOU between this check and the eventual resolve
 // is not reachable through the service layer.
-func (s *CardService) ResolveDecisionFromAgent(ctx context.Context, c *services.Caller, cardID uuid.UUID, optionID string, dm DMOpener) (*Card, error) {
+func (s *CardService) ResolveDecisionFromAgent(ctx context.Context, c *services.Caller, cardID uuid.UUID, optionID string, policy *models.Policy, dm DMOpener) (*Card, error) {
 	card, err := s.Get(ctx, c, cardID)
 	if err != nil {
 		return nil, err
@@ -242,8 +249,12 @@ func (s *CardService) ResolveDecisionFromAgent(ctx context.Context, c *services.
 	if opt == nil {
 		return nil, ErrOptionNotFound
 	}
-	if opt.ToolName != "" && s.policyOf(opt.ToolName) == tools.PolicyGate {
-		return nil, ErrGatedResolveFromAgent
+	if opt.ToolName != "" {
+		gate := card.Decision.IsGateArtifact || s.policyOf(opt.ToolName) == tools.PolicyGate
+		held := !policy.IsAllowed(opt.ToolName) || policy.ForcesGate(opt.ToolName) || len(policy.PinnedFor(opt.ToolName)) > 0
+		if gate || held {
+			return nil, ErrGatedResolveFromAgent
+		}
 	}
 	return s.ResolveDecision(ctx, c, cardID, optionID, dm)
 }

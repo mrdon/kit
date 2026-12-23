@@ -2,9 +2,12 @@ package menu
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/google/uuid"
+
+	"github.com/mrdon/kit/internal/tools"
 )
 
 func TestImageSourceResolvesStockRefs(t *testing.T) {
@@ -49,5 +52,19 @@ func TestLibraryPhotoRefs(t *testing.T) {
 	}
 	if _, _, err := assetBytes(ctx, nil, uuid.New(), "photo:wicked-nebula"); err == nil {
 		t.Error("a photo ref that is not an id should fail")
+	}
+}
+
+// Storing an image by web address opens that address, so it takes a
+// person's say like web_fetch does. A library or stock photo is an id.
+func TestSetMenuAsset_AsksOnlyForAWebAddress(t *testing.T) {
+	gate := tools.FetchGate(assetURL)
+	for src, want := range map[string]bool{
+		"https://x.example/logo.png": true, " https://x.example/a": true, "photo:abc": false, "pixabay:1": false,
+	} {
+		args, _ := json.Marshal(map[string]string{"key": "logo", "url": src})
+		if got := gate.GateWhen(&tools.ExecContext{Ctx: t.Context()}, args); got != want {
+			t.Errorf("%q gated = %v, want %v", src, got, want)
+		}
 	}
 }

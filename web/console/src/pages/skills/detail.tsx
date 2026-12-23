@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
+import { Markdown } from '@chat';
 import { api, type SkillDetail as Skill, type SkillsMeta, type UpdateSkillBody } from '../../api';
 
 interface Props {
@@ -195,7 +194,7 @@ function EditableBody({
       onClick={() => editable && setEditing(true)}
     >
       {content ? (
-        <ReactMarkdown remarkPlugins={[remarkGfm]}>{content}</ReactMarkdown>
+        <Markdown>{content}</Markdown>
       ) : (
         <p className="muted">No content{editable ? ' — click to add.' : '.'}</p>
       )}

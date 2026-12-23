@@ -13,6 +13,7 @@ import (
 	"github.com/mrdon/kit/internal/buildinfo"
 	"github.com/mrdon/kit/internal/models"
 	"github.com/mrdon/kit/internal/services"
+	"github.com/mrdon/kit/internal/web/chrome"
 	consoleweb "github.com/mrdon/kit/web/console"
 )
 
@@ -37,6 +38,9 @@ func (a *App) handleShell(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
+	// Poster photos and logos show Drive's own thumbnails, which redirect to
+	// googleusercontent.com.
+	chrome.LimitImages(w, "https://drive.google.com", "https://*.googleusercontent.com")
 	_, _ = w.Write(body)
 }
 

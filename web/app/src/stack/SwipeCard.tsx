@@ -8,8 +8,7 @@ import {
   useTransform,
   type PanInfo,
 } from 'framer-motion';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
+import { Markdown } from '@chat';
 import type { StackAction, StackItem } from '../types';
 import { rendererFor } from '../kinds';
 
@@ -270,7 +269,7 @@ const SwipeCard = forwardRef<SwipeCardHandle, SwipeCardProps>(function SwipeCard
         <h2>{item.title}</h2>
         {item.body && (
           <div className="body markdown">
-            <ReactMarkdown remarkPlugins={[remarkGfm]}>{item.body}</ReactMarkdown>
+            <Markdown>{item.body}</Markdown>
           </div>
         )}
         {Face && <Face item={item} />}

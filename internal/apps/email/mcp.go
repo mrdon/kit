@@ -74,7 +74,7 @@ func mcpSearchEmails(a *App) mcpserver.ToolHandlerFunc {
 		if len(summaries) == 0 {
 			return mcp.NewToolResultText("No messages matched."), nil
 		}
-		return mcp.NewToolResultText(formatSummariesFor(caller, summaries)), nil
+		return mcp.NewToolResultText(formatSummariesFor(summaries)), nil
 	})
 }
 

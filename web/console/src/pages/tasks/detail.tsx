@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
+import { Markdown } from '@chat';
 import {
   api,
   type Task,
@@ -134,7 +133,7 @@ function EditableBody({ description, onSave }: { description: string; onSave: (v
   return (
     <div className="md-body markdown" title="Click to edit" onClick={() => setEditing(true)}>
       {description ? (
-        <ReactMarkdown remarkPlugins={[remarkGfm]}>{description}</ReactMarkdown>
+        <Markdown>{description}</Markdown>
       ) : (
         <p className="muted">No description — click to add one.</p>
       )}

@@ -1,4 +1,4 @@
-.PHONY: help build test lint format clean up down db db-reset dev run stop restart prepush postpull init docker-build app-init app-dev app-build app-clean console-init console-dev console-build console-clean kiosk-reload renderer-init renderer-node renderer-build renderer-test renderer-e2e renderer-typecheck renderer-clean hopsim hopcrowd hoppers-long-test dev-setup serve runner-dist runner-image dev-runner
+.PHONY: web-test help build test lint format clean up down db db-reset dev run stop restart prepush postpull init docker-build app-init app-dev app-build app-clean console-init console-dev console-build console-clean kiosk-reload renderer-init renderer-node renderer-build renderer-test renderer-e2e renderer-typecheck renderer-clean hopsim hopcrowd hoppers-long-test dev-setup serve runner-dist runner-image dev-runner
 
 # Load .env so PG_PORT, REDIS_PORT, DATABASE_URL etc. are available to
 # both Make recipes and child processes (go test reads DATABASE_URL).
@@ -131,6 +131,9 @@ renderer-e2e: renderer-build ## Test Kit's Go side against the built renderer (f
 	@go test -race -count=1 -v -run '^TestRendererEndToEnd$$' ./internal/apps/posters > $(RENDERER_DIR)/dist/e2e.log 2>&1; \
 	RESULT=$$?; cat $(RENDERER_DIR)/dist/e2e.log; \
 	[ $$RESULT -eq 0 ] && grep -q -- '--- PASS: TestRendererEndToEnd' $(RENDERER_DIR)/dist/e2e.log
+
+web-test: $(WEB_DIR)/node_modules ## Run the shared web components' tests (offline)
+	@npm test --prefix $(WEB_DIR)/shared
 
 renderer-clean: ## Remove renderer build output + node_modules
 	@rm -rf $(RENDERER_DIR)/dist $(RENDERER_DIR)/node_modules

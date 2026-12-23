@@ -57,6 +57,10 @@ func (a *Agent) prepareRun(ctx context.Context, in *RunInput) *runState {
 		st.status.update(ctx, "Thinking...")
 	}
 
+	if in.Job == nil && !in.WidgetMode {
+		st.ec.AllowTyped(in.TypedText)
+	}
+
 	// Append a cheap attachment manifest to the user text so the model
 	// knows what's attached and can fetch it via read_attachment. Folding
 	// it into UserText means it's both persisted (replay) and sent live.

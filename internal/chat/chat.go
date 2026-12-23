@@ -217,6 +217,7 @@ func Execute(ctx context.Context, in ExecuteInput, emit Emitter) error {
 		Channel:     SentinelChannel,
 		ThreadTS:    thread,
 		UserText:    in.Text,
+		TypedText:   in.Text,
 		Attachments: in.Attachments,
 
 		Responder: responder,

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import ReactMarkdown from 'react-markdown';
+import { Markdown } from '@chat';
 import type { ToolPreviewProps } from './index';
 
 type SendEmailArgs = {
@@ -62,7 +62,7 @@ export function SendEmailPreview({ args }: ToolPreviewProps) {
         )}
       </dl>
       <div className="tool-preview__body">
-        <ReactMarkdown>{shown}</ReactMarkdown>
+        <Markdown>{shown}</Markdown>
         {isLong && (
           <button
             type="button"

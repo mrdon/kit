@@ -83,12 +83,12 @@ func (c *Client) WithPersona(username, iconEmoji string) *Client {
 
 // postAsPersona calls chat.postMessage with the client's persona, if it
 // has one, and falls back to a plain post when the scope is missing.
-func (c *Client) postAsPersona(ctx context.Context, payload map[string]string) (map[string]any, error) {
+func (c *Client) postAsPersona(ctx context.Context, payload map[string]any) (map[string]any, error) {
 	p := c.persona
 	if p == nil || p.unavailable.Load() {
 		return c.apiCall(ctx, "chat.postMessage", payload)
 	}
-	withPersona := make(map[string]string, len(payload)+2)
+	withPersona := make(map[string]any, len(payload)+2)
 	maps.Copy(withPersona, payload)
 	withPersona["username"] = p.username
 	if p.iconEmoji != "" {

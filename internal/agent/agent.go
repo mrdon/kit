@@ -64,6 +64,11 @@ type RunInput struct {
 	ThreadTS string
 	UserText string
 
+	// TypedText is exactly what a person typed to start this run, with
+	// nothing added by code. The web addresses in it are ones Kit may open
+	// for them (tools.FetchGate). Set only where a person is talking to Kit.
+	TypedText string
+
 	// MessageTS is the Slack message that started this run, when there is
 	// one. Tools that record where work was asked for read it.
 	MessageTS string

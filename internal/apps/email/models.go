@@ -70,29 +70,25 @@ type Summary struct {
 	From    string
 	Subject string
 	Date    time.Time
+	// Snippet is an excerpt as its reader would see it, hidden text removed.
 	Snippet string
 	Unread  bool
-	// visible is the snippet as its reader would see it, hidden text
-	// removed. Shown to named agents in place of Snippet.
-	visible string
 }
 
 // Message is a fully-fetched message with body and attachment filenames.
 type Message struct {
-	UID         uint32
-	From        string
-	To          []string
-	Cc          []string
-	Subject     string
-	Date        time.Time
-	MessageID   string
-	InReplyTo   string
-	References  []string
+	UID        uint32
+	From       string
+	To         []string
+	Cc         []string
+	Subject    string
+	Date       time.Time
+	MessageID  string
+	InReplyTo  string
+	References []string
+	// Body is the text as its reader would see it, hidden text removed.
 	Body        string
 	Attachments []string
-	// visible is the body as its reader would see it, hidden text
-	// removed. Shown to named agents in place of Body.
-	visible string
 }
 
 // SendArgs is the input shape of the send_email tool.

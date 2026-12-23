@@ -24,6 +24,10 @@ type GateHooks struct {
 	// made; its text is the tool's answer. A plan with no title and no
 	// body falls back to GateCardPreview and the default framing.
 	GatePrepare func(ec *ExecContext, args json.RawMessage) (GatePlan, error)
+
+	// OwnCard marks a tool that is gated by GateWhen, not PolicyGate, and
+	// still may only run from the card it prepares (see OwnCardTools).
+	OwnCard bool
 }
 
 // GateScopes say who sees a gate card, in place of the run's

@@ -136,7 +136,7 @@ func handleSearchEmails(a *App) tools.HandlerFunc {
 		if len(summaries) == 0 {
 			return "No messages matched.", nil
 		}
-		return formatSummariesFor(caller, summaries), nil
+		return formatSummariesFor(summaries), nil
 	}
 }
 

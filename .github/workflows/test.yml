@@ -51,6 +51,9 @@ jobs:
           npm ci
           npm run build --workspaces --if-present
 
+      - name: Test the shared web components
+        run: npm test --prefix web/shared
+
       - name: Check formatting
         run: |
           if [ -n "$(gofmt -l .)" ]; then

@@ -206,6 +206,7 @@ func (a *App) HandleSlackEvent(teamID string, rawEvent json.RawMessage, eventTyp
 		ThreadTS:    evt.ThreadTS,
 		MessageTS:   evt.TriggerTS,
 		UserText:    text,
+		TypedText:   evt.Text,
 		Attachments: attachments,
 		Model:       anthropic.ModelSonnet(),
 	}
