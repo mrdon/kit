@@ -163,7 +163,7 @@ func TestApplyHappyHourMarksOnlyThePour(t *testing.T) {
 	}}
 	h := weekdayHH()
 	banner := applyHappyHour(b, &h, h.Until(at("2026-10-12 15:30"), denver))
-	if banner != "$5 pints · till 5pm" {
+	if banner != "$5 pints on select beers · till 5pm" {
 		t.Errorf("banner = %q", banner)
 	}
 	if b.Taps[0].HappyPrice != "5" {
@@ -185,7 +185,7 @@ func TestApplyHappyHourMarksOnlyThePour(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(html, `class="head-hh"`) || !strings.Contains(html2, "$5 pints · till 5pm") {
+	if strings.Contains(html, `class="head-hh"`) || !strings.Contains(html2, "$5 pints on select beers · till 5pm") {
 		t.Error("banner should render only when set")
 	}
 	if strings.Count(wideTaps(html2), `class="tap tap-on-hh"`) != 1 {
